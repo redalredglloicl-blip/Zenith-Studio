@@ -125,6 +125,13 @@ static int runToolOutput(NSArray<NSString *> *arguments, FILE *input, FILE *log,
 static int runTool(NSArray<NSString *> *arguments, FILE *input, FILE *log) {
     return runToolOutput(arguments, input, log, log);
 }
+int TMCRunCompilerTool(NSArray<NSString *> *arguments, NSString **output) {
+    FILE *log = tmpfile();
+    if (!log) return 127;
+    int status = runToolOutput(arguments, NULL, log, log);
+    if (output) { fflush(log); fseek(log, 0, SEEK_END); long length = ftell(log); fseek(log, 0, SEEK_SET); NSMutableData *data = [NSMutableData dataWithLength:length > 0 ? length : 0]; if (length > 0) fread(data.mutableBytes, 1, length, log); *output = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @""; }
+    fclose(log); return status;
+}
 
 static NSString *projectPath(NSString *root, NSString *relative) {
     if (![relative isKindOfClass:NSString.class] || relative.isAbsolutePath) return nil;

@@ -1,0 +1,479 @@
+#import "IPAStudio.h"
+#import "SDKResources.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/stat.h>
+
+static NSString *IPAProjectsRoot(void) {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *root = [docs stringByAppendingPathComponent:@"IPAProjects"];
+    [NSFileManager.defaultManager createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:nil];
+    return root;
+}
+static NSString *IPATrim(NSString *value) {
+    return [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+}
+static NSDictionary *IPAReadConfig(NSString *projectPath) {
+    NSData *data = [NSData dataWithContentsOfFile:[projectPath stringByAppendingPathComponent:@"IPAProject.json"]];
+    id object = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    return [object isKindOfClass:NSDictionary.class] ? object : @{};
+}
+static BOOL IPAWriteConfig(NSString *projectPath, NSDictionary *config, NSError **error) {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:config options:NSJSONWritingPrettyPrinted error:error];
+    if (!data) return NO;
+    return [data writeToFile:[projectPath stringByAppendingPathComponent:@"IPAProject.json"] options:NSDataWritingAtomic error:error];
+}
+static NSString *IPAConfigString(NSDictionary *config, NSString *key, NSString *fallback) {
+    id value = config[key];
+    return [value isKindOfClass:NSString.class] && [IPATrim(value) length] ? IPATrim(value) : fallback;
+}
+static NSArray<NSString *> *IPAListValue(NSString *text) {
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSString *part in [text componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@",;"]]) {
+        NSString *item = IPATrim(part);
+        if (item.length && ![items containsObject:item]) [items addObject:item];
+    }
+    return items;
+}
+static BOOL IPAValidBundleID(NSString *bundleID) {
+    NSArray *parts = [bundleID componentsSeparatedByString:@"."];
+    if (parts.count < 2) return NO;
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"];
+    for (NSString *part in parts) {
+        if (!part.length || [part hasPrefix:@"-"] || [part hasSuffix:@"-"]) return NO;
+        if ([part rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) return NO;
+    }
+    return YES;
+}
+static BOOL IPAValidVersion(NSString *version) {
+    if (!version.length) return NO;
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"0123456789."];
+    if ([version rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) return NO;
+    for (NSString *part in [version componentsSeparatedByString:@"."]) if (!part.length) return NO;
+    return YES;
+}
+static NSString *IPAExecutableName(NSString *displayName) {
+    NSMutableString *name = [NSMutableString string];
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_ "];
+    for (NSUInteger i = 0; i < displayName.length; i++) {
+        unichar c = [displayName characterAtIndex:i];
+        if ([allowed characterIsMember:c]) [name appendFormat:@"%C", c];
+    }
+    NSString *result = IPATrim(name);
+    return result.length ? result : @"ZenithApp";
+}
+static void IPAAppendLE16(NSMutableData *data, uint16_t value) { uint8_t b[2] = {value & 0xff, (value >> 8) & 0xff}; [data appendBytes:b length:2]; }
+static void IPAAppendLE32(NSMutableData *data, uint32_t value) { uint8_t b[4] = {value & 0xff, (value >> 8) & 0xff, (value >> 16) & 0xff, (value >> 24) & 0xff}; [data appendBytes:b length:4]; }
+static uint32_t IPACRC32(NSData *data) {
+    static uint32_t table[256]; static BOOL ready = NO;
+    if (!ready) { for (uint32_t i = 0; i < 256; i++) { uint32_t c = i; for (int k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320U ^ (c >> 1)) : (c >> 1); table[i] = c; } ready = YES; }
+    uint32_t crc = 0xffffffffU; const uint8_t *bytes = data.bytes;
+    for (NSUInteger i = 0; i < data.length; i++) crc = table[(crc ^ bytes[i]) & 0xff] ^ (crc >> 8);
+    return crc ^ 0xffffffffU;
+}
+static BOOL IPAWriteZip(NSString *payloadPath, NSString *zipPath, NSString **errorMessage) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray<NSString *> *relativeFiles = [NSMutableArray array];
+    NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:payloadPath];
+    NSString *relative = nil;
+    while ((relative = [enumerator nextObject])) {
+        NSString *full = [payloadPath stringByAppendingPathComponent:relative];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+        if ([attrs[NSFileType] isEqualToString:NSFileTypeSymbolicLink]) { *errorMessage = @"وُجد رابط رمزي داخل الحزمة، فتوقف التغليف."; return NO; }
+        if ([attrs[NSFileType] isEqualToString:NSFileTypeRegular]) [relativeFiles addObject:relative];
+    }
+    [relativeFiles sortUsingSelector:@selector(compare:)];
+    NSMutableData *zip = [NSMutableData data];
+    NSMutableData *central = [NSMutableData data];
+    for (NSString *rel in relativeFiles) {
+        NSString *full = [payloadPath stringByAppendingPathComponent:rel];
+        NSData *contents = [NSData dataWithContentsOfFile:full];
+        if (!contents) { *errorMessage = [NSString stringWithFormat:@"تعذر قراءة الملف: %@", rel]; return NO; }
+        NSString *entryName = [@"Payload" stringByAppendingPathComponent:rel];
+        NSData *nameData = [entryName dataUsingEncoding:NSUTF8StringEncoding];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+        uint32_t permissions = [attrs[NSFilePosixPermissions] unsignedIntValue];
+        if (!permissions) permissions = 0644;
+        uint32_t external = (0100000U | permissions) << 16;
+        uint32_t crc = IPACRC32(contents);
+        uint32_t offset = (uint32_t)zip.length;
+        IPAAppendLE32(zip, 0x04034b50U); IPAAppendLE16(zip, 20); IPAAppendLE16(zip, 0x0800);
+        IPAAppendLE16(zip, 0); IPAAppendLE16(zip, 0); IPAAppendLE16(zip, 0x21);
+        IPAAppendLE32(zip, crc); IPAAppendLE32(zip, (uint32_t)contents.length); IPAAppendLE32(zip, (uint32_t)contents.length);
+        IPAAppendLE16(zip, (uint16_t)nameData.length); IPAAppendLE16(zip, 0);
+        [zip appendData:nameData]; [zip appendData:contents];
+        IPAAppendLE32(central, 0x02014b50U); IPAAppendLE16(central, 0x031e); IPAAppendLE16(central, 20);
+        IPAAppendLE16(central, 0x0800); IPAAppendLE16(central, 0); IPAAppendLE16(central, 0); IPAAppendLE16(central, 0x21);
+        IPAAppendLE32(central, crc); IPAAppendLE32(central, (uint32_t)contents.length); IPAAppendLE32(central, (uint32_t)contents.length);
+        IPAAppendLE16(central, (uint16_t)nameData.length); IPAAppendLE16(central, 0); IPAAppendLE16(central, 0);
+        IPAAppendLE16(central, 0); IPAAppendLE16(central, 0); IPAAppendLE32(central, external); IPAAppendLE32(central, offset);
+        [central appendData:nameData];
+    }
+    uint32_t centralOffset = (uint32_t)zip.length;
+    [zip appendData:central];
+    IPAAppendLE32(zip, 0x06054b50U); IPAAppendLE16(zip, 0); IPAAppendLE16(zip, 0);
+    IPAAppendLE16(zip, (uint16_t)relativeFiles.count); IPAAppendLE16(zip, (uint16_t)relativeFiles.count);
+    IPAAppendLE32(zip, (uint32_t)central.length); IPAAppendLE32(zip, centralOffset); IPAAppendLE16(zip, 0);
+    NSError *error = nil;
+    if (![zip writeToFile:zipPath options:NSDataWritingAtomic error:&error]) { *errorMessage = error.localizedDescription; return NO; }
+    return YES;
+}
+static NSString *IPATestAppSource(void) {
+    return @"#import <UIKit/UIKit.h>\n"
+    "@interface ViewController : UIViewController\n@end\n"
+    "@implementation ViewController\n"
+    "- (void)viewDidLoad { [super viewDidLoad]; self.view.backgroundColor = UIColor.systemBackgroundColor; "
+    "UILabel *label = [UILabel new]; label.text = @\"مرحباً من Zenith Studio\"; label.font = [UIFont boldSystemFontOfSize:24]; label.textAlignment = NSTextAlignmentCenter; label.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:label]; "
+    "UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem]; [button setTitle:@\"اضغط هنا\" forState:UIControlStateNormal]; button.titleLabel.font = [UIFont systemFontOfSize:20]; button.translatesAutoresizingMaskIntoConstraints = NO; [button addTarget:self action:@selector(tapped:) forControlEvents:UIControlEventTouchUpInside]; [self.view addSubview:button]; "
+    "[NSLayoutConstraint activateConstraints:@[ [label.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor], [label.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor constant:-40], [button.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor], [button.topAnchor constraintEqualToAnchor:label.bottomAnchor constant:24] ]]; }\n"
+    "- (void)tapped:(UIButton *)sender { [sender setTitle:@\"اشتغل التطبيق بنجاح\" forState:UIControlStateNormal]; }\n@end\n"
+    "@interface AppDelegate : UIResponder <UIApplicationDelegate> @property (strong, nonatomic) UIWindow *window; @end\n"
+    "@implementation AppDelegate\n"
+    "- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options { self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds]; self.window.rootViewController = [ViewController new]; [self.window makeKeyAndVisible]; return YES; }\n@end\n"
+    "int main(int argc, char *argv[]) { @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(AppDelegate.class)); } }\n";
+}
+static BOOL IPACreateProject(NSString *name, BOOL testApp, NSString **createdPath, NSString **errorMessage) {
+    NSString *folder = IPAExecutableName(name);
+    NSString *path = [IPAProjectsRoot() stringByAppendingPathComponent:folder];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if ([fm fileExistsAtPath:path]) { *errorMessage = @"يوجد مشروع IPA بهذا الاسم. اختر اسماً آخر."; return NO; }
+    NSError *error = nil;
+    if (![fm createDirectoryAtPath:[path stringByAppendingPathComponent:@"Resources"] withIntermediateDirectories:YES attributes:nil error:&error]) { *errorMessage = error.localizedDescription; return NO; }
+    NSDictionary *config = @{@"displayName": name, @"bundleID": testApp ? @"com.zenith.testapp" : @"com.example.myapp", @"version": @"1.0", @"build": @"1", @"minimumIOS": @"15.0", @"frameworks": @"", @"libraries": @""};
+    if (!IPAWriteConfig(path, config, &error)) { *errorMessage = error.localizedDescription; return NO; }
+    NSString *source = testApp ? IPATestAppSource() : @"#import <UIKit/UIKit.h>\nint main(int argc, char *argv[]) { @autoreleasepool { return UIApplicationMain(argc, argv, nil, nil); } }\n";
+    if (![source writeToFile:[path stringByAppendingPathComponent:@"main.m"] atomically:YES encoding:NSUTF8StringEncoding error:&error]) { *errorMessage = error.localizedDescription; return NO; }
+    *createdPath = path; return YES;
+}
+typedef void (^IPALogBlock)(NSString *line);
+static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, NSString **outputIPA, NSString **errorMessage) {
+    NSDictionary *config = IPAReadConfig(projectPath);
+    NSString *displayName = IPAConfigString(config, @"displayName", projectPath.lastPathComponent);
+    NSString *bundleID = IPAConfigString(config, @"bundleID", @"");
+    NSString *version = IPAConfigString(config, @"version", @"1.0");
+    NSString *buildNumber = IPAConfigString(config, @"build", @"1");
+    NSString *minimum = IPAConfigString(config, @"minimumIOS", @"15.0");
+    if (!displayName.length) { *errorMessage = @"اسم التطبيق فارغ."; return NO; }
+    if (!IPAValidBundleID(bundleID)) { *errorMessage = @"معرّف الحزمة غير صحيح. مثال: com.example.myapp"; return NO; }
+    if (!IPAValidVersion(version) || !IPAValidVersion(buildNumber) || !IPAValidVersion(minimum)) { *errorMessage = @"الإصدار أو رقم البناء أو أقل iOS غير صحيح. استخدم أرقاماً ونقاطاً فقط."; return NO; }
+    NSString *executableName = IPAExecutableName(displayName);
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *buildDir = [projectPath stringByAppendingPathComponent:@".ipa-build"];
+    NSString *outputDir = [projectPath stringByAppendingPathComponent:@"Output"];
+    [fm removeItemAtPath:buildDir error:nil];
+    NSError *error = nil;
+    if (![fm createDirectoryAtPath:buildDir withIntermediateDirectories:YES attributes:nil error:&error] || ![fm createDirectoryAtPath:outputDir withIntermediateDirectories:YES attributes:nil error:&error]) { *errorMessage = error.localizedDescription; return NO; }
+    NSString *ipaName = [executableName stringByAppendingPathExtension:@"ipa"];
+    NSString *finalIPA = [outputDir stringByAppendingPathComponent:ipaName];
+    [fm removeItemAtPath:finalIPA error:nil];
+    NSSet *extensions = [NSSet setWithArray:@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"C"]];
+    NSMutableArray<NSString *> *sources = [NSMutableArray array];
+    NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:projectPath];
+    NSString *relative = nil;
+    while ((relative = [enumerator nextObject])) {
+        if ([relative hasPrefix:@".ipa-build/"] || [relative hasPrefix:@"Output/"] || [relative hasPrefix:@"Resources/"]) continue;
+        NSString *full = [projectPath stringByAppendingPathComponent:relative];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+        if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
+        if ([extensions containsObject:full.pathExtension]) [sources addObject:full];
+    }
+    [sources sortUsingSelector:@selector(compare:)];
+    if (!sources.count) { *errorMessage = @"لا توجد ملفات مصدر (.m أو .mm أو .c أو .cpp) في المشروع."; return NO; }
+    log([NSString stringWithFormat:@"بدء بناء IPA: %@ (%@)", displayName, bundleID]);
+    log([NSString stringWithFormat:@"عدد ملفات المصدر: %lu", (unsigned long)sources.count]);
+    NSMutableDictionary *sdkConfig = [config mutableCopy]; sdkConfig[@"deploymentTarget"] = minimum; NSDictionary *sdkSettings = TMCSDKBuildSettings(sdkConfig, NSUserDefaults.standardUserDefaults, &error);
+    if (!sdkSettings) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز إعدادات SDK: %@", error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
+    NSString *sdkVersion = sdkSettings[@"sdkVersion"] ?: @"16.4";
+    NSString *cacheRoot = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *sdk = TMCPrepareSelectedSDK(NSBundle.mainBundle, cacheRoot, sdkVersion, &error);
+    if (!sdk.length) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز SDK %@: %@", sdkVersion, error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
+    log([NSString stringWithFormat:@"SDK: %@ — أقل iOS: %@ — arm64", sdkVersion, minimum]);
+    NSString *headers = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"ClangInclude"];
+    NSString *include = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Include"];
+    NSString *vendorFrameworks = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"VendorFrameworks"];
+    NSMutableArray<NSString *> *objects = [NSMutableArray array];
+    for (NSUInteger index = 0; index < sources.count; index++) {
+        NSString *source = sources[index];
+        NSString *ext = source.pathExtension;
+        BOOL cpp = [@[@"mm", @"cpp", @"cc", @"cxx", @"C"] containsObject:ext];
+        BOOL objc = [@[@"m", @"mm"] containsObject:ext];
+        NSString *object = [buildDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%lu.o", (unsigned long)index]];
+        NSMutableArray *arguments = [@[@"clang", @"-cc1", @"-fdiagnostics-parseable-fixits", @"-triple", [NSString stringWithFormat:@"arm64-apple-ios%@", minimum], @"-emit-obj", @"-target-cpu", @"apple-a7", @"-target-feature", @"+neon", @"-target-feature", @"+fp-armv8", @"-target-abi", @"darwinpcs", @"-fgnuc-version=4.2.1", @"-mrelocation-model", @"pic", @"-pic-level", @"2", @"-fblocks", @"-isysroot", sdk, @"-internal-isystem", headers, @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"], @"-I", include, @"-I", projectPath, @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-mframe-pointer=non-leaf", @"-funwind-tables=1"] mutableCopy];
+        if ([sdkVersion isEqualToString:@"26.0"]) [arguments addObjectsFromArray:@[@"-DTARGET_OS_IPHONE=1", @"-DTARGET_OS_IOS=1", @"-DTARGET_OS_MAC=1", @"-DTARGET_OS_OSX=0", @"-DTARGET_OS_MACCATALYST=0", @"-F", [sdk stringByAppendingPathComponent:@"System/Library/SubFrameworks"]]];
+        [arguments addObjectsFromArray:@[@"-fcolor-diagnostics", @"-fno-signed-char", @"-fvisibility=hidden", @"-O2"]];
+        if (cpp) [arguments addObjectsFromArray:@[@"-x", objc ? @"objective-c++" : @"c++", @"-std=c++17", @"-stdlib=libc++", @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include/c++/v1"]]];
+        else if (objc) [arguments addObjectsFromArray:@[@"-x", @"objective-c"]];
+        else [arguments addObjectsFromArray:@[@"-x", @"c"]];
+        if (objc) [arguments addObjectsFromArray:@[@"-fobjc-arc", [NSString stringWithFormat:@"-fobjc-runtime=ios-%@", minimum], @"-fobjc-exceptions", @"-fexceptions"]];
+        else if (cpp) [arguments addObject:@"-fexceptions"];
+        [arguments addObjectsFromArray:@[@"-o", object, source]];
+        log([NSString stringWithFormat:@"تجميع %lu/%lu: %@", (unsigned long)(index + 1), (unsigned long)sources.count, source.lastPathComponent]);
+        NSString *toolOutput = nil;
+        int status = TMCRunCompilerTool(arguments, &toolOutput);
+        if (toolOutput.length) log(toolOutput);
+        if (status != 0 || ![fm fileExistsAtPath:object]) { *errorMessage = [NSString stringWithFormat:@"فشل تجميع %@. راجع سجل البناء.", source.lastPathComponent]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+        [objects addObject:object];
+    }
+    NSString *payloadDir = [buildDir stringByAppendingPathComponent:@"Payload"];
+    NSString *appDir = [payloadDir stringByAppendingPathComponent:[executableName stringByAppendingPathExtension:@"app"]];
+    if (![fm createDirectoryAtPath:appDir withIntermediateDirectories:YES attributes:nil error:&error]) { *errorMessage = error.localizedDescription; return NO; }
+    NSString *executablePath = [appDir stringByAppendingPathComponent:executableName];
+    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", sdk, @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
+    for (NSString *framework in IPAListValue(IPAConfigString(config, @"frameworks", @""))) [linkArguments addObjectsFromArray:@[@"-framework", framework]];
+    for (NSString *library in IPAListValue(IPAConfigString(config, @"libraries", @""))) [linkArguments addObject:[@"-l" stringByAppendingString:library]];
+    [linkArguments addObjectsFromArray:objects];
+    [linkArguments addObjectsFromArray:@[@"-o", executablePath]];
+    log(@"ربط الملف التنفيذي arm64...");
+    NSString *linkOutput = nil;
+    int linkStatus = TMCRunCompilerTool(linkArguments, &linkOutput);
+    if (linkOutput.length) log(linkOutput);
+    if (linkStatus != 0 || ![fm fileExistsAtPath:executablePath]) { *errorMessage = @"فشل ربط الملف التنفيذي. تأكد من وجود main ومن الإطارات والمكتبات. راجع سجل البناء."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    [fm setAttributes:@{NSFilePosixPermissions: @0755} ofItemAtPath:executablePath error:nil];
+    NSString *resourcesDir = [projectPath stringByAppendingPathComponent:@"Resources"];
+    for (NSString *item in [fm contentsOfDirectoryAtPath:resourcesDir error:nil] ?: @[]) {
+        NSString *from = [resourcesDir stringByAppendingPathComponent:item];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:from error:nil];
+        if ([attrs[NSFileType] isEqualToString:NSFileTypeSymbolicLink]) { *errorMessage = @"يوجد رابط رمزي داخل Resources. احذفه ثم أعد البناء."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+        if (![fm copyItemAtPath:from toPath:[appDir stringByAppendingPathComponent:item] error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر نسخ المورد %@: %@", item, error.localizedDescription]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    }
+    BOOL hasIcon = [fm fileExistsAtPath:[appDir stringByAppendingPathComponent:@"AppIcon.png"]];
+    if (!hasIcon) {
+        NSString *icon = [projectPath stringByAppendingPathComponent:@"AppIcon.png"];
+        if ([fm fileExistsAtPath:icon]) { [fm copyItemAtPath:icon toPath:[appDir stringByAppendingPathComponent:@"AppIcon.png"] error:nil]; hasIcon = [fm fileExistsAtPath:[appDir stringByAppendingPathComponent:@"AppIcon.png"]]; }
+    }
+    NSMutableDictionary *plist = [@{@"CFBundleExecutable": executableName, @"CFBundleIdentifier": bundleID, @"CFBundleName": displayName, @"CFBundleDisplayName": displayName, @"CFBundleShortVersionString": version, @"CFBundleVersion": buildNumber, @"CFBundlePackageType": @"APPL", @"CFBundleInfoDictionaryVersion": @"6.0", @"MinimumOSVersion": minimum, @"UIDeviceFamily": @[@1, @2], @"UIRequiredDeviceCapabilities": @[@"arm64"], @"UISupportedInterfaceOrientations": @[@"UIInterfaceOrientationPortrait", @"UIInterfaceOrientationLandscapeLeft", @"UIInterfaceOrientationLandscapeRight"], @"CFBundleDevelopmentRegion": @"ar"} mutableCopy];
+    if (hasIcon) plist[@"CFBundleIcons"] = @{@"CFBundlePrimaryIcon": @{@"CFBundleIconFiles": @[@"AppIcon"], @"UIPrerenderedIcon": @NO}};
+    NSData *plistData = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListXMLFormat_v1_0 options:0 error:&error];
+    if (!plistData || ![plistData writeToFile:[appDir stringByAppendingPathComponent:@"Info.plist"] options:NSDataWritingAtomic error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر كتابة Info.plist: %@", error.localizedDescription ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    log(@"تغليف Payload داخل IPA بدون روابط رمزية...");
+    NSString *zipError = nil;
+    NSString *temporaryIPA = [buildDir stringByAppendingPathComponent:ipaName];
+    if (!IPAWriteZip(payloadDir, temporaryIPA, &zipError)) { *errorMessage = [NSString stringWithFormat:@"فشل تغليف IPA: %@", zipError ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    if (![fm moveItemAtPath:temporaryIPA toPath:finalIPA error:&error]) { *errorMessage = error.localizedDescription; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    unsigned long long size = [fm attributesOfItemAtPath:finalIPA error:nil][NSFileSize] ? [[fm attributesOfItemAtPath:finalIPA error:nil][NSFileSize] unsignedLongLongValue] : 0;
+    log([NSString stringWithFormat:@"اكتمل بناء IPA بنجاح: %@ (%llu بايت)", ipaName, size]);
+    *outputIPA = finalIPA; return YES;
+}
+static void IPAShowAlert(UIViewController *presenter, NSString *title, NSString *message) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"حسناً" style:UIAlertActionStyleDefault handler:nil]];
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+@interface IPAFileEditorViewController : UIViewController
+@property (nonatomic, copy) NSString *filePath;
+@end
+@implementation IPAFileEditorViewController { UITextView *_textView; }
+- (void)viewDidLoad {
+    [super viewDidLoad]; self.title = self.filePath.lastPathComponent; self.view.backgroundColor = UIColor.systemBackgroundColor;
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"حفظ" style:UIBarButtonItemStyleDone target:self action:@selector(save)];
+    _textView = [[UITextView alloc] initWithFrame:self.view.bounds]; _textView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _textView.font = [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular]; _textView.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
+    _textView.autocorrectionType = UITextAutocorrectionTypeNo; _textView.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    _textView.text = [NSString stringWithContentsOfFile:self.filePath encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    [self.view addSubview:_textView];
+}
+- (void)save {
+    NSError *error = nil;
+    if ([_textView.text writeToFile:self.filePath atomically:YES encoding:NSUTF8StringEncoding error:&error]) IPAShowAlert(self, @"تم الحفظ", @"حُفظ الملف بنجاح.");
+    else IPAShowAlert(self, @"تعذر الحفظ", error.localizedDescription ?: @"خطأ غير معروف");
+}
+@end
+@interface IPAFileListViewController : UITableViewController
+@property (nonatomic, copy) NSString *projectPath;
+@end
+@implementation IPAFileListViewController { NSArray<NSString *> *_files; }
+- (void)viewDidLoad {
+    [super viewDidLoad]; self.title = @"ملفات المشروع";
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(addFile)];
+    [self reload];
+}
+- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self reload]; }
+- (void)reload {
+    NSMutableArray *files = [NSMutableArray array]; NSFileManager *fm = NSFileManager.defaultManager;
+    NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:self.projectPath]; NSString *relative = nil;
+    while ((relative = [enumerator nextObject])) {
+        if ([relative hasPrefix:@".ipa-build"] || [relative hasPrefix:@"Output"]) continue;
+        NSDictionary *attrs = [fm attributesOfItemAtPath:[self.projectPath stringByAppendingPathComponent:relative] error:nil];
+        if ([attrs[NSFileType] isEqualToString:NSFileTypeRegular]) [files addObject:relative];
+    }
+    [files sortUsingSelector:@selector(compare:)]; _files = files; [self.tableView reloadData];
+}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return _files.count; }
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"file"] ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"file"];
+    cell.textLabel.text = _files[indexPath.row]; cell.textLabel.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight; cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator; return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSString *path = [self.projectPath stringByAppendingPathComponent:_files[indexPath.row]];
+    if (![NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil]) { IPAShowAlert(self, @"ملف ثنائي", @"هذا الملف لا يمكن تحريره كنص."); return; }
+    IPAFileEditorViewController *editor = [IPAFileEditorViewController new]; editor.filePath = path;
+    [self.navigationController pushViewController:editor animated:YES];
+}
+- (void)addFile {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"ملف جديد" message:@"مثال: Helper.m أو Helper.cpp أو Resources/data.txt" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder = @"اسم الملف"; field.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight; }];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"إنشاء" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *name = IPATrim(alert.textFields.firstObject.text ?: @"");
+        if (!name.length || [name containsString:@".."]) { IPAShowAlert(weakSelf, @"اسم غير صحيح", @"أدخل اسم ملف صحيحاً."); return; }
+        NSString *path = [weakSelf.projectPath stringByAppendingPathComponent:name];
+        [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        if ([NSFileManager.defaultManager fileExistsAtPath:path]) { IPAShowAlert(weakSelf, @"الملف موجود", @"يوجد ملف بهذا الاسم."); return; }
+        [@"" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil]; [weakSelf reload];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+@end
+@interface IPAProjectViewController : UIViewController <UIDocumentPickerDelegate>
+@property (nonatomic, copy) NSString *projectPath;
+@end
+@implementation IPAProjectViewController {
+    UITextField *_nameField; UITextField *_bundleField; UITextField *_versionField; UITextField *_buildField;
+    UITextField *_minimumField; UITextField *_frameworksField; UITextField *_librariesField;
+    UITextView *_logView; UIButton *_buildButton; UIButton *_shareButton; NSString *_lastIPA;
+}
+- (UITextField *)fieldWithTitle:(NSString *)title value:(NSString *)value stack:(UIStackView *)stack ltr:(BOOL)ltr {
+    UILabel *label = [UILabel new]; label.text = title; label.font = [UIFont boldSystemFontOfSize:15]; [stack addArrangedSubview:label];
+    UITextField *field = [UITextField new]; field.text = value; field.borderStyle = UITextBorderStyleRoundedRect;
+    field.autocorrectionType = UITextAutocorrectionTypeNo; field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    if (ltr) { field.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight; field.textAlignment = NSTextAlignmentLeft; }
+    [field.heightAnchor constraintEqualToConstant:44].active = YES; [stack addArrangedSubview:field]; return field;
+}
+- (UIButton *)buttonWithTitle:(NSString *)title action:(SEL)action stack:(UIStackView *)stack {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem]; [button setTitle:title forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont boldSystemFontOfSize:17]; [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [button.heightAnchor constraintEqualToConstant:48].active = YES; [stack addArrangedSubview:button]; return button;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad]; self.title = @"إعدادات IPA"; self.view.backgroundColor = UIColor.systemBackgroundColor;
+    NSDictionary *config = IPAReadConfig(self.projectPath);
+    UIScrollView *scroll = [UIScrollView new]; scroll.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:scroll];
+    UIStackView *stack = [UIStackView new]; stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 10;
+    stack.translatesAutoresizingMaskIntoConstraints = NO; [scroll addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[[scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor], [scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor], [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor], [scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor], [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:16], [stack.leadingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.leadingAnchor constant:16], [stack.trailingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.trailingAnchor constant:-16], [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-16]]];
+    _nameField = [self fieldWithTitle:@"اسم التطبيق" value:IPAConfigString(config, @"displayName", self.projectPath.lastPathComponent) stack:stack ltr:NO];
+    _bundleField = [self fieldWithTitle:@"معرّف الحزمة (Bundle ID)" value:IPAConfigString(config, @"bundleID", @"com.example.myapp") stack:stack ltr:YES];
+    _versionField = [self fieldWithTitle:@"الإصدار" value:IPAConfigString(config, @"version", @"1.0") stack:stack ltr:YES];
+    _buildField = [self fieldWithTitle:@"رقم البناء" value:IPAConfigString(config, @"build", @"1") stack:stack ltr:YES];
+    _minimumField = [self fieldWithTitle:@"أقل إصدار iOS" value:IPAConfigString(config, @"minimumIOS", @"15.0") stack:stack ltr:YES];
+    _frameworksField = [self fieldWithTitle:@"إطارات إضافية (افصل بفاصلة)" value:IPAConfigString(config, @"frameworks", @"") stack:stack ltr:YES];
+    _librariesField = [self fieldWithTitle:@"مكتبات إضافية بدون -l (افصل بفاصلة)" value:IPAConfigString(config, @"libraries", @"") stack:stack ltr:YES];
+    [self buttonWithTitle:@"حفظ الإعدادات" action:@selector(saveSettings) stack:stack];
+    [self buttonWithTitle:@"ملفات المشروع" action:@selector(openFiles) stack:stack];
+    [self buttonWithTitle:@"استيراد أيقونة PNG" action:@selector(importIcon) stack:stack];
+    _buildButton = [self buttonWithTitle:@"بناء IPA" action:@selector(buildIPA) stack:stack];
+    _shareButton = [self buttonWithTitle:@"مشاركة / تصدير IPA" action:@selector(shareIPA) stack:stack]; _shareButton.enabled = NO;
+    UILabel *logLabel = [UILabel new]; logLabel.text = @"سجل البناء"; logLabel.font = [UIFont boldSystemFontOfSize:15]; [stack addArrangedSubview:logLabel];
+    _logView = [UITextView new]; _logView.editable = NO; _logView.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    _logView.backgroundColor = UIColor.secondarySystemBackgroundColor; [_logView.heightAnchor constraintEqualToConstant:260].active = YES; [stack addArrangedSubview:_logView];
+}
+- (BOOL)saveSettings {
+    NSDictionary *config = @{@"displayName": IPATrim(_nameField.text ?: @""), @"bundleID": IPATrim(_bundleField.text ?: @""), @"version": IPATrim(_versionField.text ?: @""), @"build": IPATrim(_buildField.text ?: @""), @"minimumIOS": IPATrim(_minimumField.text ?: @""), @"frameworks": IPATrim(_frameworksField.text ?: @""), @"libraries": IPATrim(_librariesField.text ?: @"")};
+    if (![config[@"displayName"] length]) { IPAShowAlert(self, @"اسم التطبيق فارغ", @"أدخل اسماً للتطبيق."); return NO; }
+    if (!IPAValidBundleID(config[@"bundleID"])) { IPAShowAlert(self, @"معرّف حزمة غير صحيح", @"استخدم صيغة مثل com.example.myapp"); return NO; }
+    if (!IPAValidVersion(config[@"version"]) || !IPAValidVersion(config[@"build"]) || !IPAValidVersion(config[@"minimumIOS"])) { IPAShowAlert(self, @"قيم غير صحيحة", @"الإصدار ورقم البناء وأقل iOS يجب أن تكون أرقاماً ونقاطاً فقط."); return NO; }
+    NSError *error = nil;
+    if (!IPAWriteConfig(self.projectPath, config, &error)) { IPAShowAlert(self, @"تعذر الحفظ", error.localizedDescription ?: @"خطأ غير معروف"); return NO; }
+    return YES;
+}
+- (void)openFiles { IPAFileListViewController *files = [IPAFileListViewController new]; files.projectPath = self.projectPath; [self.navigationController pushViewController:files animated:YES]; }
+- (void)importIcon {
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypePNG] asCopy:YES];
+    picker.delegate = self; picker.allowsMultipleSelection = NO; [self presentViewController:picker animated:YES completion:nil];
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSURL *url = urls.firstObject; if (!url) return;
+    NSString *destination = [self.projectPath stringByAppendingPathComponent:@"AppIcon.png"];
+    [NSFileManager.defaultManager removeItemAtPath:destination error:nil];
+    NSError *error = nil;
+    if ([NSFileManager.defaultManager copyItemAtPath:url.path toPath:destination error:&error]) IPAShowAlert(self, @"تم استيراد الأيقونة", @"ستُنسخ الأيقونة إلى حزمة التطبيق عند البناء.");
+    else IPAShowAlert(self, @"تعذر استيراد الأيقونة", error.localizedDescription ?: @"خطأ غير معروف");
+}
+- (void)appendLog:(NSString *)line {
+    dispatch_async(dispatch_get_main_queue(), ^{ self->_logView.text = [self->_logView.text stringByAppendingFormat:@"%@\n", line]; [self->_logView scrollRangeToVisible:NSMakeRange(self->_logView.text.length, 0)]; });
+}
+- (void)buildIPA {
+    if (![self saveSettings]) return;
+    if (TMCBuildIsRunning()) { IPAShowAlert(self, @"بناء قيد التشغيل", @"يوجد بناء آخر قيد التشغيل. انتظر حتى ينتهي."); return; }
+    _buildButton.enabled = NO; _shareButton.enabled = NO; _logView.text = @""; _lastIPA = nil;
+    NSString *projectPath = self.projectPath;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *output = nil; NSString *errorMessage = nil;
+        BOOL ok = IPABuildProject(projectPath, ^(NSString *line) { [weakSelf appendLog:line]; }, &output, &errorMessage);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            weakSelf->_buildButton.enabled = YES;
+            if (ok) { weakSelf->_lastIPA = output; weakSelf->_shareButton.enabled = YES; IPAShowAlert(weakSelf, @"اكتمل بناء IPA", [NSString stringWithFormat:@"الملف جاهز للمشاركة أو التصدير: %@", output.lastPathComponent]); }
+            else { [weakSelf appendLog:[NSString stringWithFormat:@"فشل البناء: %@", errorMessage ?: @"خطأ غير معروف"]]; IPAShowAlert(weakSelf, @"فشل بناء IPA", errorMessage ?: @"خطأ غير معروف"); }
+        });
+    });
+}
+- (void)shareIPA {
+    if (!_lastIPA.length || ![NSFileManager.defaultManager fileExistsAtPath:_lastIPA]) { IPAShowAlert(self, @"لا يوجد IPA", @"ابنِ المشروع أولاً ثم شارك الملف الناتج."); return; }
+    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:_lastIPA]] applicationActivities:nil];
+    share.popoverPresentationController.sourceView = _shareButton; share.popoverPresentationController.sourceRect = _shareButton.bounds;
+    [self presentViewController:share animated:YES completion:nil];
+}
+@end
+@interface IPAProjectListViewController : UITableViewController
+@end
+@implementation IPAProjectListViewController { NSArray<NSString *> *_projects; }
+- (void)viewDidLoad {
+    [super viewDidLoad]; self.title = @"بناء IPA";
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(createProject)];
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"تطبيق تجريبي" style:UIBarButtonItemStylePlain target:self action:@selector(createTestApp)];
+    [self reload];
+}
+- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self reload]; }
+- (void)reload {
+    NSMutableArray *projects = [NSMutableArray array]; NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *name in [fm contentsOfDirectoryAtPath:IPAProjectsRoot() error:nil] ?: @[]) {
+        NSString *path = [IPAProjectsRoot() stringByAppendingPathComponent:name]; BOOL isDir = NO;
+        if ([fm fileExistsAtPath:path isDirectory:&isDir] && isDir) [projects addObject:path];
+    }
+    [projects sortUsingSelector:@selector(compare:)]; _projects = projects; [self.tableView reloadData];
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 1; }
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return _projects.count ? @"مشاريع IPA" : @"لا توجد مشاريع IPA بعد. أنشئ مشروعاً أو التطبيق التجريبي."; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return _projects.count; }
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"ipa"] ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"ipa"];
+    NSString *path = _projects[indexPath.row]; NSDictionary *config = IPAReadConfig(path);
+    cell.textLabel.text = IPAConfigString(config, @"displayName", path.lastPathComponent);
+    cell.detailTextLabel.text = IPAConfigString(config, @"bundleID", @"");
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator; return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    IPAProjectViewController *detail = [IPAProjectViewController new]; detail.projectPath = _projects[indexPath.row];
+    [self.navigationController pushViewController:detail animated:YES];
+}
+- (void)openProjectAtPath:(NSString *)path { IPAProjectViewController *detail = [IPAProjectViewController new]; detail.projectPath = path; [self.navigationController pushViewController:detail animated:YES]; }
+- (void)createTestApp {
+    NSString *path = nil; NSString *errorMessage = nil;
+    if (IPACreateProject(@"ZenithTestApp", YES, &path, &errorMessage)) { [self reload]; [self openProjectAtPath:path]; }
+    else {
+        NSString *existing = [IPAProjectsRoot() stringByAppendingPathComponent:@"ZenithTestApp"];
+        if ([NSFileManager.defaultManager fileExistsAtPath:existing]) [self openProjectAtPath:existing];
+        else IPAShowAlert(self, @"تعذر إنشاء التطبيق التجريبي", errorMessage ?: @"خطأ غير معروف");
+    }
+}
+- (void)createProject {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"مشروع IPA جديد" message:@"أدخل اسم التطبيق" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder = @"اسم التطبيق"; }];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"إنشاء" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *name = IPATrim(alert.textFields.firstObject.text ?: @"");
+        if (!name.length) { IPAShowAlert(weakSelf, @"اسم فارغ", @"أدخل اسماً للتطبيق."); return; }
+        NSString *path = nil; NSString *errorMessage = nil;
+        if (IPACreateProject(name, NO, &path, &errorMessage)) { [weakSelf reload]; [weakSelf openProjectAtPath:path]; }
+        else IPAShowAlert(weakSelf, @"تعذر إنشاء المشروع", errorMessage ?: @"خطأ غير معروف");
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+@end
+UIViewController *TMCIPAStudioRoot(void) { return [IPAProjectListViewController new]; }
