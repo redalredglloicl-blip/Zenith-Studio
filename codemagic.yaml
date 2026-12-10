@@ -12,12 +12,12 @@ workflows:
       - name: Install build tools
         script: |
           set -euo pipefail
-          brew install cmake meson ninja llvm
+          brew install cmake meson ninja llvm lld
           if ! command -v rustup >/dev/null 2>&1; then curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain stable; fi
-          export PATH="$HOME/.cargo/bin:$PATH"
+          export PATH="/opt/homebrew/opt/llvm/bin:$HOME/.cargo/bin:$PATH"
           rustup default stable
           rustup target add aarch64-apple-ios x86_64-apple-ios
-          python3 --version; cmake --version; cargo --version; xcodebuild -version
+          python3 --version; cmake --version; cargo --version; xcodebuild -version; ld.lld --version
       - name: Fetch vendored toolchain
         script: |
           set -euo pipefail
@@ -26,7 +26,7 @@ workflows:
       - name: Build unsigned Zenith-Studio.ipa
         script: |
           set -euo pipefail
-          export PATH="$HOME/.cargo/bin:$PATH"
+          export PATH="/opt/homebrew/opt/llvm/bin:$HOME/.cargo/bin:$PATH"
           python3 scripts/build.py --bundle-id com.zenith.studio
           IPA=$(find build -name "Zenith-Studio-*.ipa" -type f | head -n 1)
           test -n "$IPA"
