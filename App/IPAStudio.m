@@ -405,8 +405,8 @@ static void IPAShowAlert(UIViewController *presenter, NSString *title, NSString 
         NSString *output = nil; NSString *errorMessage = nil;
         BOOL ok = IPABuildProject(projectPath, ^(NSString *line) { [weakSelf appendLog:line]; }, &output, &errorMessage);
         dispatch_async(dispatch_get_main_queue(), ^{
-            weakSelf->_buildButton.enabled = YES;
-            if (ok) { weakSelf->_lastIPA = output; weakSelf->_shareButton.enabled = YES; IPAShowAlert(weakSelf, @"اكتمل بناء IPA", [NSString stringWithFormat:@"الملف جاهز للمشاركة أو التصدير: %@", output.lastPathComponent]); }
+            IPAProjectViewController *strongSelf = weakSelf; if (!strongSelf) return; strongSelf->_buildButton.enabled = YES;
+            if (ok) { strongSelf->_lastIPA = output; strongSelf->_shareButton.enabled = YES; IPAShowAlert(weakSelf, @"اكتمل بناء IPA", [NSString stringWithFormat:@"الملف جاهز للمشاركة أو التصدير: %@", output.lastPathComponent]); }
             else { [weakSelf appendLog:[NSString stringWithFormat:@"فشل البناء: %@", errorMessage ?: @"خطأ غير معروف"]]; IPAShowAlert(weakSelf, @"فشل بناء IPA", errorMessage ?: @"خطأ غير معروف"); }
         });
     });
