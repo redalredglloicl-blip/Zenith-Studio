@@ -28,9 +28,9 @@ struct TFActivityWidget: Widget {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(context.state.stage).font(.subheadline).lineLimit(2)
                         HStack {
-                            Text(context.state.count > 1 ? "\( Contact.state.count)" : "محادثة الذكاء الاصطناعي")
+                            Text(context.state.count > 1 ? "\(context.state.count) محادثة قيد المعالجة" : "محادثة ذكاء اصطناعي")
                             Spacer()
-                            Text("مجهزة من طراز \(")
+                            Text("الخطوات المنجزة \(context.state.steps)")
                         }.font(.caption).foregroundStyle(.secondary)
                     }.padding(.top, 4)
                 }
