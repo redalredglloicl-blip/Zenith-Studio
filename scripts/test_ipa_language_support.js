@@ -207,5 +207,10 @@ assert.ok(studio.includes("field.layer.cornerRadius = 12"));
 assert.ok(studio.includes("button.layer.cornerRadius=12"));
 assert.ok(studio.includes("UIColor.systemGroupedBackgroundColor"));
 assert.ok(studio.includes("settingsButtonPressed"));
+assert.ok(studio.includes("NSError *loadError = nil"));
+assert.ok(!studio.includes("weakSelf->_"));
+assert.ok(!studio.includes("weakSelf->"));
+assert.ok(fs.readFileSync(path.join(root, "App/AI/Core/TFAIDeveloperPrompt.h"), "utf8").includes('@\"【Objective-C结构与命名】'));
+assert.ok(fs.readFileSync(path.join(root, "App/main.m"), "utf8").includes('TMCLog(log,"%s %lu'));
 
 console.log("IPA language/OAuth tests passed.");

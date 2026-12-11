@@ -199,7 +199,7 @@ extern UIViewController *TMCStorageBackup258Regression(void);
 @end
 @implementation TMCArchiveProjectList
 - (void)viewDidLoad {
-    [super viewDidLoad];self.title=[NSString stringWithFormat:@"المشاريع المختارة (%l u)",(unsigned long)self.projects.count];
+    [super viewDidLoad];self.title=[NSString stringWithFormat:@"المشاريع المختارة (%lu)",(unsigned long)self.projects.count];
     self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel target:self action:@selector(cancel)];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section{return @"Multiple projects found in الأرشيف, select one import";}
@@ -434,7 +434,7 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         NSError *error=nil;__block NSTimeInterval updated=0;
         BOOL ok=TMCExtractArchive([NSURL fileURLWithPath:input],[NSURL fileURLWithPath:expanded],password,progress,^(NSUInteger files,unsigned long long bytes){
             NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;if(now-updated<.15)return;updated=now;
-            dispatch_async(dispatch_get_main_queue(),^{if(self.archiveProgress==progress)self.archiveHUD.label.text=[NSString stringWithFormat:@"%l u Entry %@",(unsigned long)files,[NSByteCountFormatter stringFromByteCount:(long long)bytes countStyle:NSByteCountFormatterCountStyleFile]];});
+            dispatch_async(dispatch_get_main_queue(),^{if(self.archiveProgress==progress)self.archiveHUD.label.text=[NSString stringWithFormat:@"%lu Entry %@",(unsigned long)files,[NSByteCountFormatter stringFromByteCount:(long long)bytes countStyle:NSByteCountFormatterCountStyleFile]];});
         },&error);
         NSArray *projects=ok?TMCArchiveProjects(expanded,progress,&error):nil;
         dispatch_async(dispatch_get_main_queue(),^{
@@ -448,8 +448,8 @@ extern UIViewController *TMCStorageBackup258Regression(void);
             [self hideArchiveHUD];
             TMCArchiveProjectList *list=[[TMCArchiveProjectList alloc] initWithStyle:UITableViewStyleInsetGrouped];list.projects=projects;
             __weak typeof(self) weakSelf=self;
-            list.selected=^(NSDictionary *project){[weakSelf importArchiveProject:project];};
-            list.cancelled=^{weakSelf.importInProgress=NO;[weakSelf cleanupArchive];};
+            list.selected=^(NSDictionary *project){typeof(self) strongSelf=weakSelf;if(strongSelf)[strongSelf importArchiveProject:project];};
+            list.cancelled=^{typeof(self) strongSelf=weakSelf;if(strongSelf){strongSelf.importInProgress=NO;[strongSelf cleanupArchive];}};
             [[self importHost] presentViewController:[[TMCNavigationController alloc] initWithRootViewController:list] animated:YES completion:nil];
         });
     });
@@ -881,7 +881,7 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         report[@"startedAt"]=@(startedAt);
         report[@"finishedAt"]=@(NSDate.date.timeIntervalSince1970);
         report[@"durationSeconds"]=@(NSProcessInfo.processInfo.systemUptime-startedUptime);
-        TMCLog(log,"%s %l u الشفرة المصدرية. %.2f seconds \n",[report[@"success"] boolValue]?"نجح البناء":"فشل البناء",(unsigned long)projectSources.count,[report[@"durationSeconds"] doubleValue]);
+        TMCLog(log,"%s %lu الشفرة المصدرية. %.2f seconds\n",[report[@"success"] boolValue]?"نجح البناء":"فشل البناء",(unsigned long)projectSources.count,[report[@"durationSeconds"] doubleValue]);
         for(NSString *artifact in namedArtifacts){NSDictionary *a=[NSFileManager.defaultManager attributesOfItemAtPath:[build stringByAppendingPathComponent:artifact] error:nil];TMCLog(log,"هيئة توليد: %s · %s\n",artifact.UTF8String,[NSByteCountFormatter stringFromByteCount:a.fileSize countStyle:NSByteCountFormatterCountStyleFile].UTF8String);}
         TMCLog(log,"التوقيع: تم التحقق من صحة جميع المكتبات الدينامية المصدرة بنجاح من خلال صفحة التوقيع على الإعلان؛ لا يزال تحميل المعدات يتطلب قياسات بيئية مستهدفة. \n");
         NSData *json = [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:nil];
@@ -892,7 +892,7 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         TMCDocumentPublishBuild(documents,build,nil);
         dispatch_async(dispatch_get_main_queue(), ^{
             TFScreenAwakeSet(@"build",NO);
-            self.console.text = [NSString stringWithFormat:@"%@ %l u الشفرة المصدرية \n logs and products save to export the full file.", [report[@"success"] boolValue] ? @"نجح البناء" : @"فشل البناء", (unsigned long)projectSources.count];
+            self.console.text = [NSString stringWithFormat:@"%@ %lu الشفرة المصدرية \n logs and products save to export the full file.", [report[@"success"] boolValue] ? @"نجح البناء" : @"فشل البناء", (unsigned long)projectSources.count];
             self.navigationItem.rightBarButtonItem.enabled = YES;
             self.navigationItem.leftBarButtonItem.enabled = YES;
             ((UIBarButtonItem *)self.toolbarItems.firstObject).enabled = YES;
