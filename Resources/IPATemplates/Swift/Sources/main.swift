@@ -1,6 +1,6 @@
 // Zenith Swift subset, transpiled to JavaScriptCore; this is not native swiftc.
 var count: Int = 0
-let countLabel = Zenith.label("اضغط الزر لزيادة العداد")
+let countLabel = Zenith.label(greetingText())
 
 func increment() {
     count += 1

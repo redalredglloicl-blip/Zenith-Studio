@@ -1,0 +1,36 @@
+from pathlib import Path
+import unittest
+
+ROOT=Path(__file__).resolve().parent
+def read(p): return (ROOT/p).read_text(encoding="utf-8")
+
+class GitHub401TemplatesTest(unittest.TestCase):
+ def test_github_reauth(self):
+  ipa=read("App/IPAStudio.m");gh=read("App/GitHubRepositories.m");hdr=read("App/GitHubRepositories.h")
+  for marker in ["validateIPAToken","isAuthError","Bad credentials","ZenithGitHubAuthInvalidNotification"]: self.assertIn(marker,gh+hdr)
+  for marker in ["ensureGitHubSessionForAction","gitHubOnly","chooseGitHubRepositoryWithToken","performUploadGitHub","performDownloadGitHubWithToken","scope=repo","ربط GitHub"]: self.assertIn(marker,ipa)
+  self.assertNotIn("تسجيل دخول GitHub واختيار",ipa)
+ def test_error_limit_and_logs(self):
+  for p in ["App/IPAStudio.m","App/main.m"]: self.assertIn("-ferror-limit=20",read(p),p)
+  for p in ["App/IPAStudio.m","App/Studio.m"]:
+   s=read(p);self.assertIn("120000",s,p);self.assertIn("ZenithStudio-BuildLog.txt",s,p);self.assertIn("تصدير السجل",s,p)
+ def test_templates_multi_file(self):
+  ipa=read("App/IPAStudio.m")
+  for marker in ["IPATemplateFiles","Sources/AppDelegate","Sources/ViewController","Sources/Models/Greeting","README.md","Resources/README.txt","IPAProject.json","Sources/main.mm","<vector>","<string>","<algorithm>","greetingText","ZenithGreetingText","UIApplicationMain"]: self.assertIn(marker,ipa)
+  for lang,main,greet in [("Swift","main.swift","Greeting.swift"),("Dart","main.dart","Greeting.dart"),("JavaScript","main.js","Greeting.js")]:
+   base=ROOT/"Resources/IPATemplates"/lang
+   self.assertTrue((base/"Sources"/main).exists(),lang);self.assertTrue((base/"Sources/Models"/greet).exists(),lang);self.assertTrue((base/"Resources/README.txt").exists(),lang)
+   self.assertIn("greetingText",(base/"Sources"/main).read_text(encoding="utf-8"))
+ def test_language_detection(self):
+  for p in ["App/IPAStudio.m","App/main.m"]:
+   s=read(p)
+   for marker in ["@interface","@implementation","IBOutlet","objective-c++"]: self.assertIn(marker,s,p)
+ def test_file_browsers(self):
+  for p in ["App/IPAStudio.m","App/Studio.m"]:
+   s=read(p)
+   for marker in ["currentFolder","createFile","createFolder","importFile","validEntryName","إنشاء ملف","إنشاء مجلد","استيراد"]: self.assertIn(marker,s,p)
+ def test_tab_icons(self):
+  s=read("App/Studio.m")
+  self.assertIn("CGSizeMake(28,28)",s);self.assertIn("ZenithFillPolygon",s);self.assertIn("CGRectMake(2.5,2.5,23,23)",s)
+
+if __name__=="__main__": unittest.main()

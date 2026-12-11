@@ -206,6 +206,8 @@ static NSArray<NSString *> *sourcePaths(NSString *root) {
 - (void)viewDidDisappear:(BOOL)animated {[super viewDidDisappear:animated];if(!self.completed&&(!self.navigationController.presentingViewController||self.navigationController.isBeingDismissed)){self.completed=YES;if(self.cancelled)self.cancelled();}}
 @end
 
+
+static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSString *t=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];for(NSString *k in keys)if([t containsString:k])return YES;return NO;}
 @implementation CompilerController
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -719,12 +721,10 @@ static NSArray<NSString *> *sourcePaths(NSString *root) {
         NSMutableArray *compileSources = [NSMutableArray array];
         for (NSUInteger index = 0; index < projectSources.count; index++) {
             NSString *inputSource = projectSources[index];
-            NSString *ext = inputSource.pathExtension.lowercaseString;
-            BOOL cpp = [@[@"mm", @"cpp"] containsObject:ext];
-            BOOL objc = [@[@"m", @"mm"] containsObject:ext];
+            NSString *ext=inputSource.pathExtension.lowercaseString;BOOL extCxx=[inputSource.pathExtension isEqualToString:@"C"]||[@[@"mm",@"cpp",@"cc",@"cxx"] containsObject:ext];BOOL extObjc=[@[@"m",@"mm"] containsObject:ext];BOOL hasObjc=TFFileContainsAny(inputSource,@[@"@interface",@"@implementation",@"@protocol",@"@end",@"@property",@"@autoreleasepool",@"IBOutlet",@"IBAction",@"#import <"]);BOOL hasCxx=extCxx||TFFileContainsAny(inputSource,@[@"std::",@"namespace ",@"template<",@"template <",@"#include <vector>",@"#include <string>",@"#include <algorithm>",@"#include <memory>",@"#include <iostream>"]);BOOL cpp=hasCxx;BOOL objc=extObjc||hasObjc;
             NSString *language = objc ? (cpp ? @"objective-c++" : @"objective-c") : (cpp ? @"c++" : @"c");
             NSString *object = [build stringByAppendingPathComponent:[NSString stringWithFormat:@"source-%03lu.o", (unsigned long)index]];
-            NSMutableArray *arguments = [@[@"clang", @"-cc1", @"-fdiagnostics-parseable-fixits", @"-triple",  [NSString stringWithFormat:@"%@-apple-ios%@",cpu,minimum], @"-emit-obj", @"-target-cpu", [cpu isEqual:@"arm64e"]?@"apple-a12":@"apple-a7", @"-target-feature", @"+neon", @"-target-feature", @"+fp-armv8", @"-target-abi", @"darwinpcs", @"-fgnuc-version=4.2.1", @"-mrelocation-model", @"pic", @"-pic-level", @"2", @"-fblocks", @"-isysroot", sdk, @"-internal-isystem", headers, @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"], @"-I", include, @"-I", projectDirectory, @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"]] mutableCopy];
+            NSMutableArray *arguments = [@[@"clang", @"-cc1", @"-ferror-limit=20", @"-fdiagnostics-parseable-fixits", @"-triple",  [NSString stringWithFormat:@"%@-apple-ios%@",cpu,minimum], @"-emit-obj", @"-target-cpu", [cpu isEqual:@"arm64e"]?@"apple-a12":@"apple-a7", @"-target-feature", @"+neon", @"-target-feature", @"+fp-armv8", @"-target-abi", @"darwinpcs", @"-fgnuc-version=4.2.1", @"-mrelocation-model", @"pic", @"-pic-level", @"2", @"-fblocks", @"-isysroot", sdk, @"-internal-isystem", headers, @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"], @"-I", include, @"-I", projectDirectory, @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"]] mutableCopy];
             // Direct cc1 calls bypass Darwin driver defaults. Without a frame
             // pointer, ARM64 EH falls back to DWARF FDEs that bundled LLD 14
             // misrelocates. Preserve exceptions and emit normal Darwin unwind.

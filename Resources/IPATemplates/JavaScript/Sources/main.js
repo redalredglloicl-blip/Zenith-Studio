@@ -1,7 +1,7 @@
 // JavaScriptCore app. See LANGUAGES.md for the native Zenith bridge and require().
 Zenith.setTitle("عداد Zenith");
 var count = 0;
-var countLabel = Zenith.label("اضغط الزر لزيادة العداد");
+var countLabel = Zenith.label(greetingText());
 var input = Zenith.textField("اكتب اسمك");
 Zenith.button("زيادة العداد", function () {
     count += 1;
