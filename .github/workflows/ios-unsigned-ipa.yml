@@ -6,7 +6,7 @@ name: Build unsigned IPA
     - main
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-14
     env:
       TOOLCHAINS: com.apple.dt.toolchain.XcodeDefault
       DYLIX_LLD: /opt/homebrew/opt/llvm/bin/ld.lld
