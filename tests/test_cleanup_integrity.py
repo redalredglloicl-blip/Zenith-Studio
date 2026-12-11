@@ -72,7 +72,7 @@ class CleanupIntegrityTests(unittest.TestCase):
             text=True,
         )
         result = json.loads(output)
-        self.assertGreater(result["chinese_strings"], 0)
+        self.assertEqual(result["chinese_strings"], 0)
         for example in result["chinese_examples"]:
             self.assertTrue((ROOT / example["file"]).is_file(), example["file"])
             self.assertFalse(example["file"].startswith("App/AI/"), example["file"])

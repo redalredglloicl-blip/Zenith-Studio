@@ -31,7 +31,7 @@ NSDictionary *ZSTerminalDirectorySigningChecks(NSString *bundleID,NSDictionary *
   @"teamMatchesApplicationIdentifier":team.length&&appid.length?@([appid hasPrefix:[team stringByAppendingString:@"."]]):NSNull.null,
   @"profileMetadataAvailable":@(rights.count>0),
   @"profileAllowsSignedApplicationIdentifier":allowed.length&&appid.length?@(Allows(allowed,appid)):NSNull.null,
-  @"note":@"仅核对安装包声明的标识关系，不验证签名信任，不包含证书、密钥、设备标识或书签。null 表示无法判定。"
+  @"note":@"يتم التحقق فقط من علاقة الهوية التي أعلنتها حزمة التثبيت، ولم يتم التحقق من ثقة التوقيع، ولا تتضمن الشهادات أو المفاتيح أو معرفات الأجهزة أو الإشارات المرجعية. null يعني أنه لا يمكن تحديده."
  } mutableCopy];
  r[@"bundleID"]=bundleID?:@"";
  r[@"profileMatchesBundleID"]=profileMatches;
@@ -41,17 +41,17 @@ NSDictionary *ZSTerminalDirectorySigningChecks(NSString *bundleID,NSDictionary *
  r[@"profileApplicationIdentifier"]=allowed;
  BOOL mismatch=[profileMatches isEqual:@NO]||[r[@"applicationIdentifierMatchesBundleID"] isEqual:@NO]||[r[@"profileAllowsSignedApplicationIdentifier"] isEqual:@NO];
  r[@"identityStatus"]=mismatch?@"mismatch":(appid.length&&allowed.length?@"metadata_consistent":@"unknown");
- r[@"signingAdvice"]=mismatch?@"重签名时必须使主应用 Bundle ID、application-identifier 和描述文件授权匹配；分享/灵动岛扩展也需各自匹配的描述文件。优先保留原 Bundle ID。更换 Bundle ID 会建立新沙盒，请先备份；App Group 可用不能替代标识校验。此异常尚不能单独证明目录选择失败的根因。":@"这里只核对签名元数据；应用标识前缀可能与 Team ID 不同，需以描述文件为准。";
+ r[@"signingAdvice"]=mismatch?@"عند إعادة التوقيع، يجب أن يتطابق معرف حزمة التطبيق الرئيسي ومعرف التطبيق وتفويض ملف الوصف؛ تحتاج ملحقات المشاركة/Smart Island أيضًا إلى ملفات الوصف المطابقة الخاصة بها. تعطى الأولوية للاحتفاظ بمعرف الحزمة الأصلي. سيؤدي تغيير معرف الحزمة إلى إنشاء صندوق حماية جديد، يرجى نسخه احتياطيًا أولاً؛ لا يمكن أن يحل توفر مجموعة التطبيقات محل التحقق من الهوية. هذا الاستثناء وحده لا يثبت السبب الجذري لفشل اختيار الدليل.":@"يتم التحقق هنا فقط من بيانات تعريف التوقيع؛ قد تكون بادئة معرف التطبيق مختلفة عن معرف الفريق، ويجب أن يكون ملف الوصف هو السائد.";
  return r;
 }
 NSString *ZSTerminalDirectorySigningWarning(NSDictionary *checks){
  BOOL mismatch=[checks[@"profileMatchesBundleID"] isEqual:@NO]||[checks[@"applicationIdentifierMatchesBundleID"] isEqual:@NO]||[checks[@"profileAllowsSignedApplicationIdentifier"] isEqual:@NO];
  if(!mismatch)return nil;
  NSString *bundle=String(checks[@"bundleID"]),*suggested=String(checks[@"suggestedBundleIdentifier"]);
- NSMutableString *message=[NSMutableString stringWithFormat:@"检测到当前软件 Bundle ID 与签名或描述文件的应用标识不一致，可能导致系统文件夹点“打开”无反应。\n\n当前 Bundle ID：%@",bundle.length?bundle:@"未读取到"];
- if(suggested.length)[message appendFormat:@"\n描述文件对应的 Bundle ID：%@\n\n请在签名软件中把软件的 Bundle ID 改成 %@ 后重新签名安装，不要带前面的 App ID 前缀。",suggested,suggested];
- else [message appendString:@"\n\n请让签名软件同步软件 Bundle ID、签名应用标识和描述文件的授权范围。通配描述文件不需要改成字面上的 *。"];
- [message appendString:@"\n\n分享和灵动岛扩展也需匹配。更改 Bundle ID 可能成为新应用，请先备份项目和会话。"];
+ NSMutableString *message=[NSMutableString stringWithFormat:@"تم اكتشاف أن معرف حزمة البرنامج الحالي غير متوافق مع معرف التطبيق الخاص بالتوقيع أو ملف الوصف، مما قد يتسبب في قيام مجلد النظام بالنقر فوق \"فتح\" ليصبح غير مستجيب. \n\n معرف الحزمة الحالي: %@",bundle.length?bundle:@"لا تقرأ"];
+ if(suggested.length)[message appendFormat:@"معرف الحزمة المطابق لملف وصف \n: %@\n\n يرجى تغيير معرف الحزمة الخاص بالبرنامج إلى %@ في البرنامج الموقع ثم إعادة التوقيع عليه وتثبيته بدون بادئة معرف التطبيق السابقة.",suggested,suggested];
+ else [message appendString:@"\n\n يرجى السماح لبرنامج التوقيع بمزامنة معرف حزمة البرنامج ومعرف تطبيق التوقيع ونطاق الترخيص لملف الوصف. لا يلزم تغيير ملفات وصف أحرف البدل إلى ملفات * ."];
+ [message appendString:@"يجب أيضًا أن تتطابق مشاركة \n\n وتوسيع Smart Island. قد يصبح تغيير معرف الحزمة تطبيقًا جديدًا، يرجى عمل نسخة احتياطية للمشروع والجلسة أولاً."];
  return message;
 }
 static NSData *BoundedFile(NSString *path,uint64_t limit){

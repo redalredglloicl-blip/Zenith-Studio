@@ -39,7 +39,7 @@
   if(removing&&!ok&&installed&&!package)[NSUserDefaults.standardUserDefaults setBool:YES forKey:[identifier isEqual:@"developer-tools"]?@"DylixISHDeveloperToolsAutoload":@"DylixISHReverseToolsAutoload"];
   NSString *tail=job?[[NSString alloc]initWithData:job.tail encoding:NSUTF8StringEncoding]:nil;
   if(package&&ok){NSMutableArray *selected=[[NSUserDefaults.standardUserDefaults arrayForKey:@"DylixISHSelectedPackages"] mutableCopy]?:[NSMutableArray new];if(removing)[selected removeObject:identifier];else if(![selected containsObject:identifier])[selected addObject:identifier];[NSUserDefaults.standardUserDefaults setObject:selected forKey:@"DylixISHSelectedPackages"];}
-  self.toolOperations[key]=@{@"state":ok?(removing?@"notInstalled":@"installed"):@"failed",@"process_id":processID,@"error":ok?@"":([tail length]? [tail substringFromIndex:tail.length>800?tail.length-800:0]:@"安装/卸载未完成，请查看任务输出或重试。")};
+  self.toolOperations[key]=@{@"state":ok?(removing?@"notInstalled":@"installed"):@"failed",@"process_id":processID,@"error":ok?@"":([tail length]? [tail substringFromIndex:tail.length>800?tail.length-800:0]:@"التثبيت/إلغاء التثبيت لم يكتمل، يرجى التحقق من نتائج المهمة أو المحاولة مرة أخرى.")};
   [self autoInstallForSession:session];
  });
 }
@@ -47,12 +47,12 @@
  dispatch_async(self.queue,^{
   if(!self.toolOperations)self.toolOperations=[NSMutableDictionary new];NSString *key=[ToolKey(session) stringByAppendingString:identifier];NSDictionary *old=self.toolOperations[key];
   if([@[@"checking",@"downloading",@"installing",@"uninstalling"] containsObject:old[@"state"]]){Main(^{completion(old,nil);});return;}
-  for(NSString *other in self.toolOperations)if([other hasPrefix:ToolKey(session)]&&[@[@"checking",@"downloading",@"installing",@"uninstalling"] containsObject:self.toolOperations[other][@"state"]]){Main(^{completion(nil,ISHError(@"共享环境有安装任务，请完成后再操作。"));});return;}
+  for(NSString *other in self.toolOperations)if([other hasPrefix:ToolKey(session)]&&[@[@"checking",@"downloading",@"installing",@"uninstalling"] containsObject:self.toolOperations[other][@"state"]]){Main(^{completion(nil,ISHError(@"توجد مهام تثبيت في البيئة المشتركة، يرجى إكمالها قبل المتابعة."));});return;}
   NSError *error=nil;if(![self prepare:session error:&error]){Main(^{completion(nil,error);});return;}
   if([self toolInstalledOnQueue:identifier session:session]){[NSUserDefaults.standardUserDefaults setBool:YES forKey:[identifier isEqual:@"developer-tools"]?@"DylixISHDeveloperToolsAutoload":@"DylixISHReverseToolsAutoload"];[( [identifier isEqual:@"developer-tools"]?self.autoDeveloperSessions:self.autoReverseSessions) addObject:ToolKey(session)];self.toolOperations[key]=@{@"state":@"installed",@"installed":@YES};Main(^{completion(@{@"installed":@YES,@"state":@"installed"},nil);});return;}
   self.toolOperations[key]=@{@"state":@"downloading"};
   void(^downloaded)(NSString *,NSError *)=^(NSString *path,NSError *failure){
-   if(!path){dispatch_async(self.queue,^{self.toolOperations[key]=@{@"state":@"failed",@"error":failure.localizedDescription?:@"工具下载失败"};[( [identifier isEqual:@"developer-tools"]?self.autoDeveloperSessions:self.autoReverseSessions) removeObject:ToolKey(session)];});completion(nil,failure);return;}
+   if(!path){dispatch_async(self.queue,^{self.toolOperations[key]=@{@"state":@"failed",@"error":failure.localizedDescription?:@"فشل تنزيل الأداة"};[( [identifier isEqual:@"developer-tools"]?self.autoDeveloperSessions:self.autoReverseSessions) removeObject:ToolKey(session)];});completion(nil,failure);return;}
    dispatch_async(self.queue,^{self.toolOperations[key]=@{@"state":@"installing"};});
    void(^started)(NSDictionary *,NSError *)=^(NSDictionary *r,NSError *e){if(!e)[self retainToolProcess:r[@"process_id"]];dispatch_async(self.queue,^{
     self.toolOperations[key]=e?@{@"state":@"failed",@"error":e.localizedDescription}:@{@"state":@"installing",@"process_id":r[@"process_id"]?:@""};
@@ -68,9 +68,9 @@
 - (void)installReverseTools:(NSString *)session completion:(void(^)(NSDictionary *,NSError *))completion{[self installToolResource:@"reverse-tools" session:session completion:completion];}
 - (void)uninstallTool:(NSString *)identifier session:(NSString *)session completion:(void(^)(NSDictionary *,NSError *))completion{
  if(DXLinuxPackage(identifier)){[self changePackage:identifier removing:YES session:session completion:completion];return;}
- dispatch_async(self.queue,^{if(![@[@"developer-tools",@"reverse-tools"] containsObject:identifier]){Main(^{completion(nil,ISHError(@"工具标识无效"));});return;}
-  NSString *key=[ToolKey(session) stringByAppendingString:identifier];if([@[@"checking",@"downloading",@"installing",@"uninstalling"] containsObject:self.toolOperations[key][@"state"]]){Main(^{completion(nil,ISHError(@"该工具正在处理，请稍后再试。"));});return;}
-  for(NSString *other in self.toolOperations)if([other hasPrefix:ToolKey(session)]&&[@[@"checking",@"downloading",@"installing",@"uninstalling"] containsObject:self.toolOperations[other][@"state"]]){Main(^{completion(nil,ISHError(@"共享环境有安装任务，请完成后再操作。"));});return;}
+ dispatch_async(self.queue,^{if(![@[@"developer-tools",@"reverse-tools"] containsObject:identifier]){Main(^{completion(nil,ISHError(@"معرف الأداة غير صالح"));});return;}
+  NSString *key=[ToolKey(session) stringByAppendingString:identifier];if([@[@"checking",@"downloading",@"installing",@"uninstalling"] containsObject:self.toolOperations[key][@"state"]]){Main(^{completion(nil,ISHError(@"الأداة قيد المعالجة، يرجى المحاولة مرة أخرى لاحقًا."));});return;}
+  for(NSString *other in self.toolOperations)if([other hasPrefix:ToolKey(session)]&&[@[@"checking",@"downloading",@"installing",@"uninstalling"] containsObject:self.toolOperations[other][@"state"]]){Main(^{completion(nil,ISHError(@"توجد مهام تثبيت في البيئة المشتركة، يرجى إكمالها قبل المتابعة."));});return;}
   BOOL developer=[identifier isEqual:@"developer-tools"];NSString *preference=developer?@"DylixISHDeveloperToolsAutoload":@"DylixISHReverseToolsAutoload";
   [NSUserDefaults.standardUserDefaults setBool:NO forKey:preference];[(developer?self.autoDeveloperSessions:self.autoReverseSessions) removeObject:ToolKey(session)];self.toolOperations[key]=@{@"state":@"uninstalling"};
   NSString *command=developer?@"set -e; if apk info -e .dylix-developer-tools >/dev/null 2>&1; then apk del .dylix-developer-tools; else printf 'Legacy tool installation has no ownership record; refusing to remove user packages. Rebuild this Linux environment to reclaim it.\\n'; exit 2; fi; rm -f /usr/local/bin/ldid /usr/local/bin/lipo /usr/local/bin/otool /usr/local/bin/nm; rm -rf /opt/dylix-tools":@"set -e; rm -rf /opt/dylix-reverse /opt/dylix-reverse-packages";
@@ -86,11 +86,11 @@
  for(NSString *identifier in [NSUserDefaults.standardUserDefaults arrayForKey:@"DylixISHSelectedPackages"])if(DXLinuxPackage(identifier)&&!self.toolOperations[[key stringByAppendingString:identifier]]&&![self packageOwnedOnQueue:identifier session:session]){[self changePackage:identifier removing:NO session:session completion:^(NSDictionary *r,NSError *e){}];return;}
 }
 - (void)changePackage:(NSString *)identifier removing:(BOOL)removing session:(NSString *)session completion:(void(^)(NSDictionary *,NSError *))completion{
- NSString *command=DXLinuxPackageCommand(identifier,removing);if(!command){Main(^{completion(nil,ISHError(@"未知的工具标识"));});return;}
+ NSString *command=DXLinuxPackageCommand(identifier,removing);if(!command){Main(^{completion(nil,ISHError(@"معرف الأداة غير معروف"));});return;}
  dispatch_async(self.queue,^{
  NSString *key=[ToolKey(session) stringByAppendingString:identifier];
  if([@[@"installing",@"uninstalling"] containsObject:self.toolOperations[key][@"state"]]){Main(^{completion(self.toolOperations[key],nil);});return;}
- for(NSString *other in self.toolOperations)if([other hasPrefix:ToolKey(session)]&&[@[@"checking",@"downloading",@"installing",@"uninstalling"] containsObject:self.toolOperations[other][@"state"]]){Main(^{completion(nil,ISHError(@"当前环境有安装任务，请完成后再安装下一项。"));});return;}
+ for(NSString *other in self.toolOperations)if([other hasPrefix:ToolKey(session)]&&[@[@"checking",@"downloading",@"installing",@"uninstalling"] containsObject:self.toolOperations[other][@"state"]]){Main(^{completion(nil,ISHError(@"هناك مهام التثبيت في البيئة الحالية. يرجى إكمالها قبل تثبيت البرنامج التالي."));});return;}
  self.toolOperations[key]=@{@"state":removing?@"uninstalling":@"installing"};
  [self performProcess:@"start" arguments:@{@"command":command,@"timeout":@600} session:session completion:^(NSDictionary *r,NSError *e){if(!e)[self retainToolProcess:r[@"process_id"]];dispatch_async(self.queue,^{self.toolOperations[key]=e?@{@"state":@"failed",@"error":e.localizedDescription}:@{@"state":removing?@"uninstalling":@"installing",@"process_id":r[@"process_id"]?:@""};if(!e&&[r[@"process_id"] length])[self observeToolProcess:r[@"process_id"] identifier:identifier session:session removing:removing deadline:NSProcessInfo.processInfo.systemUptime+620];});completion(r,e);}];
  });
