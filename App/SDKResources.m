@@ -9,8 +9,7 @@ NSDictionary *TMCSDKBuildSettings(NSDictionary *config,NSUserDefaults *defaults,
  id minimum=config[@"deploymentTarget"]?:[defaults objectForKey:@"StudioDeploymentTarget"]?:@"15.0";
  if(![sdk isKindOfClass:NSString.class]||![@[@"16.4",@"26.0"] containsObject:sdk]){if(error)*error=SDKError(@"SDK يرجى الاختيار iOS 16.4 أو 26.0");return nil;}
  NSRegularExpression *versionPattern=[NSRegularExpression regularExpressionWithPattern:@"^[0-9]{1,2}\\.[0-9]{1,2}(?:\\.[0-9]{1,2})?$" options:0 error:nil];
- if(![minimum isKindOfClass:NSString.class]||![versionPattern firstMatchInString:minimum options:0 range:NSMakeRange(0,[minimum length])]){if(error)*error=SDKError(@"صيغة الحد الأدنى للنظام، 16.4 أو 26.0");return nil;}
- if([minimum compare:@"15.0" options:NSNumericSearch]==NSOrderedAscending||[minimum compare:sdk options:NSNumericSearch]==NSOrderedDescending){if(error)*error=SDKError([NSString stringWithFormat:@"الحد الأدنى للنظام version should be between 15.0 and %@؛ وهذا هو النطاق الحالي لدعم سلسلة الأدوات المدمجة..",sdk]);return nil;}
+ if(![minimum isKindOfClass:NSString.class]||![versionPattern firstMatchInString:minimum options:0 range:NSMakeRange(0,[minimum length])])minimum=@"15.0"; if([minimum compare:@"12.0" options:NSNumericSearch]==NSOrderedAscending)minimum=@"12.0"; if([minimum compare:sdk options:NSNumericSearch]==NSOrderedDescending)minimum=sdk;
  return @{@"sdkVersion":sdk,@"deploymentTarget":minimum};
 }
 NSString *TMCPrepareSDK(NSBundle *bundle,NSString *cacheRoot,NSError **error){return TMCPrepareSelectedSDK(bundle,cacheRoot,@"16.4",error);}
