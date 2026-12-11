@@ -66,14 +66,14 @@
 -(void)highlight{NSString *text=self.editor.text?:@"";if(text.length>250000)return;NSRange sel=self.editor.selectedRange;CGPoint offset=self.editor.contentOffset;
  NSMutableAttributedString *attr=[[NSMutableAttributedString alloc] initWithString:text attributes:@{NSFontAttributeName:self.editor.font?:[UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular],NSForegroundColorAttributeName:UIColor.whiteColor}];
  NSArray *rules=@[
-  @[@"(?m)^\\s*#.*$",UIColor.systemPinkColor],
+  @[@"(?m)^\\s*#.*$",UIColor.systemRedColor],
   @[@"\\b(if|else|for|while|do|switch|case|break|continue|return|void|int|long|short|char|float|double|bool|BOOL|YES|NO|nil|NULL|self|super|new|class|struct|enum|typedef|static|const|extern|@interface|@implementation|@end|@property|@synthesize|@selector|@protocol|@autoreleasepool|import|include)\\b",UIColor.systemRedColor],
-  @[@"\\b(NSString|NSMutableString|NSArray|NSMutableArray|NSDictionary|NSMutableDictionary|NSData|NSError|NSURL|UIView|UIViewController|UIButton|UILabel|UIColor|UIFont|NSUInteger|NSInteger|CGFloat|CGRect|CGPoint|CGSize|id|instancetype)\\b",UIColor.systemTealColor],
-  @[@"\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.systemPurpleColor],
-  @[@"@?\"([^\"\\\\]|\\\\.)*\"",UIColor.systemYellowColor],
-  @[@"'([^'\\\\]|\\\\.)*'",UIColor.systemYellowColor],
-  @[@"//.*",UIColor.systemGreenColor],
-  @[@"/\\*[\\s\\S]*?\\*/",UIColor.systemGreenColor]];
+  @[@"\\b(NSString|NSMutableString|NSArray|NSMutableArray|NSDictionary|NSMutableDictionary|NSData|NSError|NSURL|UIView|UIViewController|UIButton|UILabel|UIColor|UIFont|NSUInteger|NSInteger|CGFloat|CGRect|CGPoint|CGSize|id|instancetype)\\b",UIColor.systemRedColor],
+  @[@"\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.systemRedColor],
+  @[@"@?\"([^\"\\\\]|\\\\.)*\"",UIColor.systemRedColor],
+  @[@"'([^'\\\\]|\\\\.)*'",UIColor.systemRedColor],
+  @[@"//.*",UIColor.systemGrayColor],
+  @[@"/\\*[\\s\\S]*?\\*/",UIColor.systemGrayColor]];
  for(NSArray *rule in rules){NSRegularExpression *regex=[NSRegularExpression regularExpressionWithPattern:rule[0] options:0 error:nil];
   [regex enumerateMatchesInString:text options:0 range:NSMakeRange(0,text.length) usingBlock:^(NSTextCheckingResult *result,NSMatchingFlags flags,BOOL *stop){[attr addAttribute:NSForegroundColorAttributeName value:rule[1] range:result.range];}];}
  if(sel.location<=text.length){NSRange lineRange=[text lineRangeForRange:NSMakeRange(MIN(sel.location,text.length),0)];if(lineRange.length)[attr addAttribute:NSBackgroundColorAttributeName value:[UIColor colorWithWhite:1 alpha:0.07] range:lineRange];}

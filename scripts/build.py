@@ -147,7 +147,7 @@ info = {
     'CFBundleURLTypes': [{'CFBundleURLName':'Dylix Incoming','CFBundleURLSchemes':['dylix', 'tweakforge']}],
     'BGTaskSchedulerPermittedIdentifiers': [args.bundle_id + '.ai.processing'],
     'UIBackgroundModes': ['processing', 'audio'],
-    'NSSupportsLiveActivities': True,
+    'NSSupportsLiveActivities': True, 'GitHubOAuthClientID': '',
     'UIApplicationSceneManifest': {
         'UIApplicationSupportsMultipleScenes': False,
         'UISceneConfigurations': {
