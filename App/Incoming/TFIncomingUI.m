@@ -88,7 +88,7 @@ static void IncomingAlert(UIViewController *host, NSString *title, NSString *mes
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath{
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if(!indexPath.row){NSURL *url=[NSURL fileURLWithPath:self.zsEntry[@"path"]];UIActivityViewController *share=[[UIActivityViewController alloc]initWithActivityItems:@[url] applicationActivities:nil];share.popoverPresentationController.sourceView=[tableView cellForRowAtIndexPath:indexPath];[self presentViewController:share animated:YES completion:nil];return;}
-    if([self.zsEntry[@"kind"] isEqual:@"binary"]){ZSTerminalBinaryWorkbench *page=[ZSTerminalBinaryWorkbench new];page.zsEntry=self.zsEntry;[self.navigationController pushViewController:page animated:YES];}
+    if([self.zsEntry[@"kind"] isEqual:@"binary"]{ZSTerminalBinaryWorkbench *page=[ZSTerminalBinaryWorkbench new];page.zsEntry=self.zsEntry;[self.navigationController pushViewController:page animated:YES];}
     else [self.navigationController pushViewController:ZSTerminalClassDumpController() animated:YES];
 }
 @end
