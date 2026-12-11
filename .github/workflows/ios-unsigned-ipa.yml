@@ -13,6 +13,11 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@v4
+    - name: Select newest Xcode (iOS 26 SDK)
+      run: ls -d /Applications/Xcode*.app; XCODE=$(ls -d /Applications/Xcode_2*.app
+        /Applications/Xcode.app 2>/dev/null | sort -V | tail -1); echo Selected $XCODE;
+        echo DEVELOPER_DIR=$XCODE/Contents/Developer >> $GITHUB_ENV; export DEVELOPER_DIR=$XCODE/Contents/Developer;
+        xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version
     - name: Install build tools
       run: 'set -euo pipefail
 
