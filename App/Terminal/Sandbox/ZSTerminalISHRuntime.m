@@ -157,6 +157,7 @@ static NSDictionary *GuestAdvanced(NSString *operation,NSString *path,NSDictiona
 
 #if DYLIX_HAS_ISH
 static struct task *DylixInit;
+struct fs_ops; int do_mount(const struct fs_ops *fs, const char *source, const char *point, const char *info, int flags);
 // Raw guest pipes: no shell interpolation, PTY echo, or stderr/protocol mixing.
 static ssize_t RawRead(struct fd *fd,void *buf,size_t size){for(;;){ssize_t n=read(fd->real_fd,buf,size);if(n>=0)return n;if(errno!=EINTR)return errno_map();lock(&current->sighand->lock);BOOL pending=!!(current->pending&~current->blocked);unlock(&current->sighand->lock);if(pending)return _EINTR;}}
 static ssize_t RawWrite(struct fd *fd,const void *buf,size_t size){for(;;){ssize_t n=write(fd->real_fd,buf,size);if(n>=0)return n;if(errno!=EINTR)return errno_map();lock(&current->sighand->lock);BOOL pending=!!(current->pending&~current->blocked);unlock(&current->sighand->lock);if(pending)return _EINTR;}}

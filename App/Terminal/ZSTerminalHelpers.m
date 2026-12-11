@@ -10,3 +10,5 @@ NSString *ZSTerminalSafePath(NSString *root, NSString *relative, BOOL allowRoot,
  BOOL inside=[resolved isEqualToString:base]||[resolved hasPrefix:[base stringByAppendingString:@"/"]];
  if(!inside||(!allowRoot&&[resolved isEqualToString:base])){if(error)*error=ZSTerminalError(1,@"مسار غير صالح");return nil;}
  return path;}
+
+BOOL ZSTerminalContainsSecret(NSString *text){if(!text.length)return NO;NSArray<NSString*>*p=@[@"api[_-]?key",@"secret",@"password",@"token\s*[:=]",@"ghp_[A-Za-z0-9]",@"sk-[A-Za-z0-9]",@"BEGIN [A-Z ]*PRIVATE KEY"];for(NSString *x in p){if([text rangeOfString:x options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location!=NSNotFound)return YES;}return NO;}
