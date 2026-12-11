@@ -9,6 +9,7 @@
 // see Vendor/iSH/DYLIX-NOTICE.md for pinned source, patches and licenses.
 #import "ZSTerminalISHRuntime.h"
 #import "ZSTerminalISHEnvironment.h"
+#import "../ZSTerminalHelpers.h"
 #import <TargetConditionals.h>
 #import <math.h>
 #include <fcntl.h>
@@ -420,6 +421,7 @@ static void DiscardUnstartedTask(struct task *task){
         }
     });
 }
+- (void)drainStdio:(DylixISHJob *)job{int fds[2]={job.rawOut,job.rawErr};for(int i=0;i<2;i++){int fd=fds[i];if(fd<0)continue;char buf[8192];ssize_t n;while((n=read(fd,buf,sizeof(buf)))>0){NSData *d=[NSData dataWithBytes:buf length:(NSUInteger)n];if(i==0)[job.rawBuffer appendData:d];else[job.rawErrors appendData:d];}}}
 - (void)complete:(DylixISHJob *)job status:(int)status error:(NSError *)error{
     if(job.done)return;job.environment=nil;if(job.raw){[self drainStdio:job];if(job.rawIn>=0){close(job.rawIn);job.rawIn=-1;}}[self flushOutput:job];job.done=YES;[self kill:job];job.exitStatus=(status&127)?128+(status&127):(status>>8)&255;job.finishedAt=NSProcessInfo.processInfo.systemUptime;[job.listeners removeAllObjects];[self.jobs removeObjectForKey:@(job.pid)];
 #if DYLIX_HAS_ISH

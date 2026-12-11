@@ -132,14 +132,14 @@
                 return;
             }
             UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
-            share.popoverPresentationController.sourceView = tableView.cellForRowAtIndexPath(indexPath);
-            share.popoverPresentationController.sourceRect = tableView.cellForRowAtIndexPath(indexPath).bounds;
+            share.popoverPresentationController.sourceView = [tableView cellForRowAtIndexPath:indexPath];
+            share.popoverPresentationController.sourceRect = [tableView cellForRowAtIndexPath:indexPath].bounds;
             [self presentViewController:share animated:YES completion:nil];
         }];
     }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
-    menu.popoverPresentationController.sourceView = tableView.cellForRowAtIndexPath(indexPath);
-    menu.popoverPresentationController.sourceRect = tableView.cellForRowAtIndexPath(indexPath).bounds;
+    menu.popoverPresentationController.sourceView = [tableView cellForRowAtIndexPath:indexPath];
+    menu.popoverPresentationController.sourceRect = [tableView cellForRowAtIndexPath:indexPath].bounds;
     [self presentViewController:menu animated:YES completion:nil];
 }
 - (void)add {

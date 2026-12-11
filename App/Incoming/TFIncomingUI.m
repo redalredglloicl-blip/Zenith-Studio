@@ -83,12 +83,12 @@ static void IncomingAlert(UIViewController *host, NSString *title, NSString *mes
 @end
 @implementation TFIncomingDetail
 - (void)viewDidLoad{[super viewDidLoad];self.title=@"الملف الوارد";self.tableView.backgroundColor=UIColor.systemBackgroundColor;}
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section{return 1+([self.record[@"kind"] isEqual:@"binary"]?1:0)+([self.record[@"kind"] isEqual:@"ipa"]?1:0);}
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath{UITableViewCell *cell=[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];if(!indexPath.row){cell.textLabel.text=self.record[@"name"];cell.detailTextLabel.text=[NSString stringWithFormat:@"%@ · %@",self.record[@"detail"],[NSByteCountFormatter stringFromByteCount:[self.record[@"bytes"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile]];cell.selectionStyle=UITableViewCellSelectionStyleNone;}else cell.textLabel.text=[self.record[@"kind"] isEqual:@"binary"]?@"تحليل الملف":"استخراج ترويسات IPA";return cell;}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section{return 1+([[self.record[@"kind"] isEqual:@"binary"]]?1:0)+([self.record[@"kind"] isEqual:@"ipa"]?1:0);}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath{UITableViewCell *cell=[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];if(!indexPath.row){cell.textLabel.text=self.record[@"name"];cell.detailTextLabel.text=[NSString stringWithFormat:@"%@ · %@",self.record[@"detail"],[NSByteCountFormatter stringFromByteCount:[self.record[@"bytes"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile]];cell.selectionStyle=UITableViewCellSelectionStyleNone;}else cell.textLabel.text=[[self.record[@"kind"] isEqual:@"binary"]]?@"تحليل الملف":"استخراج ترويسات IPA";return cell;}
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath{
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if(!indexPath.row){NSURL *url=[NSURL fileURLWithPath:self.record[@"path"]];UIActivityViewController *share=[[UIActivityViewController alloc]initWithActivityItems:@[url] applicationActivities:nil];share.popoverPresentationController.sourceView=[tableView cellForRowAtIndexPath:indexPath];[self presentViewController:share animated:YES completion:nil];return;}
-    if([self.record[@"kind"] isEqual:@"binary"]){ZSTerminalBinaryWorkbench *page=[ZSTerminalBinaryWorkbench new];page.entry=self.record;[self.navigationController pushViewController:page animated:YES];}
+    if([[self.record[@"kind"] isEqual:@"binary"]]){ZSTerminalBinaryWorkbench *page=[ZSTerminalBinaryWorkbench new];page.entry=self.record;[self.navigationController pushViewController:page animated:YES];}
     else [self.navigationController pushViewController:ZSTerminalClassDumpController() animated:YES];
 }
 @end
