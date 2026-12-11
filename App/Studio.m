@@ -1433,7 +1433,7 @@ static void OpenLinuxProjectTerminal(UIViewController *host,NSString *root){
 NSArray<NSDictionary *> *TFAIInternalProjects(void) {
  NSMutableArray *items=[NSMutableArray new];NSFileManager *fm=NSFileManager.defaultManager;
  // Match the home screen: created projects and legacy imported projects.
- for(NSString *base in @[Projects(),Docs(),Join(Docs(),@"IPAProjects")])for(NSString *name in [fm contentsOfDirectoryAtPath:base error:nil]){
+ for(NSString *base in @[Projects(),Docs(),[Docs() stringByAppendingPathComponent:@"IPAProjects"]])for(NSString *name in [fm contentsOfDirectoryAtPath:base error:nil]){
   if([name hasPrefix:@"."]||([base isEqual:Docs()]&&![name hasPrefix:@"Imported-"]))continue;
   NSString *root=Child(base,name);NSDictionary *a=root?[fm attributesOfItemAtPath:root error:nil]:nil;
   if(![a[NSFileType] isEqual:NSFileTypeDirectory])continue;
