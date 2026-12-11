@@ -201,12 +201,12 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, NSString **o
         NSString *object = [buildDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%lu.o", (unsigned long)index]];
         NSMutableArray *arguments = [@[@"clang", @"-cc1", @"-fdiagnostics-parseable-fixits", @"-triple", [NSString stringWithFormat:@"arm64-apple-ios%@", minimum], @"-emit-obj", @"-target-cpu", @"apple-a7", @"-target-feature", @"+neon", @"-target-feature", @"+fp-armv8", @"-target-abi", @"darwinpcs", @"-fgnuc-version=4.2.1", @"-mrelocation-model", @"pic", @"-pic-level", @"2", @"-fblocks", @"-isysroot", sdk, @"-internal-isystem", headers, @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"], @"-I", include, @"-I", projectPath, @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-mframe-pointer=non-leaf", @"-funwind-tables=1"] mutableCopy];
         if ([sdkVersion isEqualToString:@"26.0"]) [arguments addObjectsFromArray:@[@"-DTARGET_OS_IPHONE=1", @"-DTARGET_OS_IOS=1", @"-DTARGET_OS_MAC=1", @"-DTARGET_OS_OSX=0", @"-DTARGET_OS_MACCATALYST=0", @"-F", [sdk stringByAppendingPathComponent:@"System/Library/SubFrameworks"]]];
-        [arguments addObjectsFromArray:@[@"-fcolor-diagnostics", @"-fno-signed-char", @"-fvisibility=hidden", @"-O2"]];
-        if (cpp) [arguments addObjectsFromArray:@[@"-x", objc ? @"objective-c++" : @"c++", @"-std=c++17", @"-stdlib=libc++", @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include/c++/v1"]]];
+        [arguments addObjectsFromArray:@[@"-O2"]];
+        if (cpp) [arguments addObjectsFromArray:@[@"-x", objc ? @"objective-c++" : @"c++", @"-std=c++17", @"-fcxx-exceptions", @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include/c++/v1"]]];
         else if (objc) [arguments addObjectsFromArray:@[@"-x", @"objective-c"]];
         else [arguments addObjectsFromArray:@[@"-x", @"c"]];
         if (objc) [arguments addObjectsFromArray:@[@"-fobjc-arc", [NSString stringWithFormat:@"-fobjc-runtime=ios-%@", minimum], @"-fobjc-exceptions", @"-fexceptions"]];
-        else if (cpp) [arguments addObject:@"-fexceptions"];
+        if (cpp) [arguments addObject:@"-fexceptions"];
         [arguments addObjectsFromArray:@[@"-o", object, source]];
         log([NSString stringWithFormat:@"تجميع %lu/%lu: %@", (unsigned long)(index + 1), (unsigned long)sources.count, source.lastPathComponent]);
         NSString *toolOutput = nil;
@@ -219,7 +219,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, NSString **o
     NSString *appDir = [payloadDir stringByAppendingPathComponent:[executableName stringByAppendingPathExtension:@"app"]];
     if (![fm createDirectoryAtPath:appDir withIntermediateDirectories:YES attributes:nil error:&error]) { *errorMessage = error.localizedDescription; return NO; }
     NSString *executablePath = [appDir stringByAppendingPathComponent:executableName];
-    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", sdk, @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
+    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-pie", @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", sdk, @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
     for (NSString *framework in IPAListValue(IPAConfigString(config, @"frameworks", @""))) [linkArguments addObjectsFromArray:@[@"-framework", framework]];
     for (NSString *library in IPAListValue(IPAConfigString(config, @"libraries", @""))) [linkArguments addObject:[@"-l" stringByAppendingString:library]];
     [linkArguments addObjectsFromArray:objects];
@@ -231,7 +231,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, NSString **o
     if (linkStatus != 0 || ![fm fileExistsAtPath:executablePath]) { *errorMessage = @"فشل ربط الملف التنفيذي. تأكد من وجود main ومن الإطارات والمكتبات. راجع سجل البناء."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     [fm setAttributes:@{NSFilePosixPermissions: @0755} ofItemAtPath:executablePath error:nil];
     NSString *resourcesDir = [projectPath stringByAppendingPathComponent:@"Resources"];
-    for (NSString *item in [fm contentsOfDirectoryAtPath:resourcesDir error:nil] ?: @[]) {
+    for (NSString *item in [fm contentsOfDirectoryAtPath:resourcesDir error:nil] ?: @[]) {        if ([item isEqualToString:@"Info.plist"] || [item isEqualToString:executableName]) continue;
         NSString *from = [resourcesDir stringByAppendingPathComponent:item];
         NSDictionary *attrs = [fm attributesOfItemAtPath:from error:nil];
         if ([attrs[NSFileType] isEqualToString:NSFileTypeSymbolicLink]) { *errorMessage = @"يوجد رابط رمزي داخل Resources. احذفه ثم أعد البناء."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
@@ -242,7 +242,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, NSString **o
         NSString *icon = [projectPath stringByAppendingPathComponent:@"AppIcon.png"];
         if ([fm fileExistsAtPath:icon]) { [fm copyItemAtPath:icon toPath:[appDir stringByAppendingPathComponent:@"AppIcon.png"] error:nil]; hasIcon = [fm fileExistsAtPath:[appDir stringByAppendingPathComponent:@"AppIcon.png"]]; }
     }
-    NSMutableDictionary *plist = [@{@"CFBundleExecutable": executableName, @"CFBundleIdentifier": bundleID, @"CFBundleName": displayName, @"CFBundleDisplayName": displayName, @"CFBundleShortVersionString": version, @"CFBundleVersion": buildNumber, @"CFBundlePackageType": @"APPL", @"CFBundleInfoDictionaryVersion": @"6.0", @"MinimumOSVersion": minimum, @"UIDeviceFamily": @[@1, @2], @"UIRequiredDeviceCapabilities": @[@"arm64"], @"UISupportedInterfaceOrientations": @[@"UIInterfaceOrientationPortrait", @"UIInterfaceOrientationLandscapeLeft", @"UIInterfaceOrientationLandscapeRight"], @"CFBundleDevelopmentRegion": @"ar"} mutableCopy];
+    NSMutableDictionary *plist = [@{@"CFBundleExecutable": executableName, @"CFBundleIdentifier": bundleID, @"CFBundleName": displayName, @"CFBundleDisplayName": displayName, @"CFBundleShortVersionString": version, @"CFBundleVersion": buildNumber, @"CFBundlePackageType": @"APPL", @"LSRequiresIPhoneOS": @YES, @"CFBundleInfoDictionaryVersion": @"6.0", @"MinimumOSVersion": minimum, @"UIDeviceFamily": @[@1, @2], @"UIRequiredDeviceCapabilities": @[@"arm64"], @"UISupportedInterfaceOrientations": @[@"UIInterfaceOrientationPortrait", @"UIInterfaceOrientationLandscapeLeft", @"UIInterfaceOrientationLandscapeRight"], @"CFBundleDevelopmentRegion": @"ar"} mutableCopy];
     if (hasIcon) plist[@"CFBundleIcons"] = @{@"CFBundlePrimaryIcon": @{@"CFBundleIconFiles": @[@"AppIcon"], @"UIPrerenderedIcon": @NO}};
     NSData *plistData = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListXMLFormat_v1_0 options:0 error:&error];
     if (!plistData || ![plistData writeToFile:[appDir stringByAppendingPathComponent:@"Info.plist"] options:NSDataWritingAtomic error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر كتابة Info.plist: %@", error.localizedDescription ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
