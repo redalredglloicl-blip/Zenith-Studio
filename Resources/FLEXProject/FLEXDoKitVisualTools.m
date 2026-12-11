@@ -176,14 +176,14 @@
     // 垂直线（每10点一条）
     for (int x = 0; x <= screenWidth; x += 10) {
         UIView *line = [[UIView alloc] initWithFrame:CGRectMake(x, 0, 1, screenHeight)];
-        line.backgroundColor = (x % 50 == 0) ? [UIColor redColor] : [[UIColor redColor] colorWithAlphaComponent:0.3];
+        line.backgroundColor = (x % 50 == 0) ? [UIColor grayColor] : [[UIColor grayColor] colorWithAlphaComponent:0.3];
         [self.rulerView addSubview:line];
     }
     
     // 水平线（每10点一条）
     for (int y = 0; y <= screenHeight; y += 10) {
         UIView *line = [[UIView alloc] initWithFrame:CGRectMake(0, y, screenWidth, 1)];
-        line.backgroundColor = (y % 50 == 0) ? [UIColor redColor] : [[UIColor redColor] colorWithAlphaComponent:0.3];
+        line.backgroundColor = (y % 50 == 0) ? [UIColor grayColor] : [[UIColor grayColor] colorWithAlphaComponent:0.3];
         [self.rulerView addSubview:line];
     }
 }
@@ -217,7 +217,7 @@
     // 添加边框
     UIView *borderView = [[UIView alloc] initWithFrame:view.frame];
     borderView.layer.borderWidth = 1;
-    borderView.layer.borderColor = [UIColor redColor].CGColor;
+    borderView.layer.borderColor = [UIColor grayColor].CGColor;
     borderView.backgroundColor = [UIColor clearColor];
     
     // 转换坐标系

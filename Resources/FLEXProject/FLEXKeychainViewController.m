@@ -32,7 +32,7 @@
     
     [self addToolbarItems:@[
         FLEXBarButtonItemSystem(Add, self, @selector(addPressed)),
-        [FLEXBarButtonItemSystem(Trash, self, @selector(trashPressed:)) flex_withTintColor:UIColor.redColor],
+        [FLEXBarButtonItemSystem(Trash, self, @selector(trashPressed:)) flex_withTintColor:UIColor.grayColor],
     ]];
 
     [self reloadData];

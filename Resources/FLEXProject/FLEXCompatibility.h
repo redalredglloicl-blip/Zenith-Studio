@@ -14,19 +14,19 @@
     (FLEX_AT_LEAST_IOS13 ? [UIColor systemBlueColor] : [UIColor colorWithRed:0.0 green:0.478 blue:1.0 alpha:1.0])
 
 #define FLEXSystemRedColor \
-    (FLEX_AT_LEAST_IOS13 ? [UIColor systemRedColor] : [UIColor redColor])
+    (FLEX_AT_LEAST_IOS13 ? [UIColor systemGrayColor] : [UIColor grayColor])
 
 #define FLEXSystemGreenColor \
     (FLEX_AT_LEAST_IOS13 ? [UIColor systemGreenColor] : [UIColor colorWithRed:0.0 green:0.8 blue:0.0 alpha:1.0])
 
 #define FLEXSystemOrangeColor \
-    (FLEX_AT_LEAST_IOS13 ? [UIColor systemOrangeColor] : [UIColor orangeColor])
+    (FLEX_AT_LEAST_IOS13 ? [UIColor systemGrayColor] : [UIColor grayColor])
 
 #define FLEXSystemGrayColor \
     (FLEX_AT_LEAST_IOS13 ? [UIColor systemGrayColor] : [UIColor colorWithWhite:0.6 alpha:1.0])
 
 #define FLEXSystemYellowColor \
-    (FLEX_AT_LEAST_IOS13 ? [UIColor systemYellowColor] : [UIColor yellowColor])
+    (FLEX_AT_LEAST_IOS13 ? [UIColor systemGrayColor] : [UIColor grayColor])
 
 #define FLEXSystemPurpleColor \
     (FLEX_AT_LEAST_IOS13 ? [UIColor systemPurpleColor] : [UIColor purpleColor])

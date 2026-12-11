@@ -51,7 +51,7 @@
     
     // 垂直线层
     self.verSolidLinesLayer = [CAShapeLayer layer];
-    self.verSolidLinesLayer.strokeColor = [UIColor systemOrangeColor].CGColor;
+    self.verSolidLinesLayer.strokeColor = [UIColor systemGrayColor].CGColor;
     self.verSolidLinesLayer.lineWidth = 1.0;
     self.verSolidLinesLayer.hidden = YES;
     [self.layer addSublayer:self.verSolidLinesLayer];

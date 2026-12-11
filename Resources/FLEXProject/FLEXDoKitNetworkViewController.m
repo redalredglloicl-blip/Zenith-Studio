@@ -349,9 +349,9 @@
         if (statusCode >= 200 && statusCode < 300) {
             cell.textLabel.textColor = [UIColor systemGreenColor];
         } else if (statusCode >= 400) {
-            cell.textLabel.textColor = [UIColor systemRedColor];
+            cell.textLabel.textColor = [UIColor systemGrayColor];
         } else {
-            cell.textLabel.textColor = [UIColor systemOrangeColor];
+            cell.textLabel.textColor = [UIColor systemGrayColor];
         }
     } else {
         cell.textLabel.textColor = FLEXLabelColor;

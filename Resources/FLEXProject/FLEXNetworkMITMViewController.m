@@ -95,7 +95,7 @@ typedef NS_ENUM(NSInteger, FLEXNetworkObserverMode) {
           flex_systemItem:UIBarButtonSystemItemTrash
           target:self
           action:@selector(trashButtonTapped:)
-        ] flex_withTintColor:UIColor.redColor]
+        ] flex_withTintColor:UIColor.grayColor]
     ]];
 
     [self.tableView

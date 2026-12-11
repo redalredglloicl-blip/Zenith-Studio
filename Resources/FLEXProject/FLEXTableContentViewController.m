@@ -271,7 +271,7 @@
         UIBarButtonItem.flex_flexibleSpace,
         addButton,
         UIBarButtonItem.flex_flexibleSpace,
-        [trashButton flex_withTintColor:UIColor.redColor],
+        [trashButton flex_withTintColor:UIColor.grayColor],
     ];
 }
 

@@ -608,8 +608,8 @@
     
     // 添加高亮效果
     view3D.layer.borderWidth = 3;
-    view3D.layer.borderColor = [UIColor systemRedColor].CGColor;
-    view3D.backgroundColor = [[UIColor systemRedColor] colorWithAlphaComponent:0.3];
+    view3D.layer.borderColor = [UIColor systemGrayColor].CGColor;
+    view3D.backgroundColor = [[UIColor systemGrayColor] colorWithAlphaComponent:0.3];
 }
 
 - (void)clearAll3DHighlights {

@@ -130,7 +130,7 @@
 }
 
 + (UIColor *)destructiveColor {
-    return FLEXDynamicColor(systemRedColor, redColor);
+    return FLEXDynamicColor(systemGrayColor, grayColor);
 }
 
 @end

@@ -75,7 +75,7 @@ static const UIEdgeInsets kFLEXLogMessageCellInsets = {10.0, 10.0, 10.0, 10.0};
     if (highlightedText.length > 0) {
         NSMutableAttributedString *mutableAttributedText = attributedText.mutableCopy;
         NSMutableDictionary<NSString *, id> *highlightAttributes = attributes.mutableCopy;
-        highlightAttributes[NSBackgroundColorAttributeName] = UIColor.yellowColor;
+        highlightAttributes[NSBackgroundColorAttributeName] = UIColor.grayColor;
         
         NSRange remainingSearchRange = NSMakeRange(0, text.length);
         while (remainingSearchRange.location < text.length) {

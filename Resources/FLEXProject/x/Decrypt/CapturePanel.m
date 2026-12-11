@@ -382,7 +382,7 @@ typedef NS_ENUM(NSInteger, CaptureTab) {
             cell.backgroundColor = FLEXColor.primaryBackgroundColor;
         }
         cell.textLabel.text = @"清除所有本地数据";
-        cell.textLabel.textColor = UIColor.redColor;
+        cell.textLabel.textColor = UIColor.grayColor;
         cell.textLabel.textAlignment = NSTextAlignmentCenter;
         return cell;
     }
@@ -955,7 +955,7 @@ typedef NS_ENUM(NSInteger, CaptureTab) {
         initWithBarButtonSystemItem:UIBarButtonSystemItemTrash
         target:self
         action:@selector(trashTapped)];
-    trash.tintColor = UIColor.redColor;
+    trash.tintColor = UIColor.grayColor;
     
     self.navigationItem.rightBarButtonItems = @[trash, settings];
 }

@@ -270,7 +270,7 @@
         if (indexPath.row >= self.filteredLogs.count) {
             UITableViewCell *errorCell = [[UITableViewCell alloc] init];
             errorCell.textLabel.text = @"⚠️ 数据索引错误";
-            errorCell.textLabel.textColor = [UIColor systemRedColor];
+            errorCell.textLabel.textColor = [UIColor systemGrayColor];
             return errorCell;
         }
         
@@ -287,9 +287,9 @@
         
         // 根据日志级别设置颜色
         if ([level isEqualToString:@"ERROR"]) {
-            cell.textLabel.textColor = [UIColor systemRedColor];
+            cell.textLabel.textColor = [UIColor systemGrayColor];
         } else if ([level isEqualToString:@"WARNING"]) {
-            cell.textLabel.textColor = [UIColor systemOrangeColor];
+            cell.textLabel.textColor = [UIColor systemGrayColor];
         } else {
             cell.textLabel.textColor = [UIColor labelColor];
         }

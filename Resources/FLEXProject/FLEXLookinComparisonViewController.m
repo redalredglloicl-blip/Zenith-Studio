@@ -165,10 +165,10 @@
         cell.textLabel.textColor = [UIColor systemGreenColor];
         cell.detailTextLabel.text = [NSString stringWithFormat:@"Frame: %@", NSStringFromCGRect(node.frame)];
     } else if ([type isEqualToString:@"删除"]) {
-        cell.textLabel.textColor = [UIColor systemRedColor];
+        cell.textLabel.textColor = [UIColor systemGrayColor];
         cell.detailTextLabel.text = [NSString stringWithFormat:@"Frame: %@", NSStringFromCGRect(node.frame)];
     } else if ([type isEqualToString:@"修改"]) {
-        cell.textLabel.textColor = [UIColor systemOrangeColor];
+        cell.textLabel.textColor = [UIColor systemGrayColor];
         FLEXLookinViewNode *baseNode = result[@"baseNode"];
         cell.detailTextLabel.text = [NSString stringWithFormat:@"Frame: %@ → %@", 
                                    NSStringFromCGRect(baseNode.frame), 

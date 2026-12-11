@@ -13,7 +13,7 @@ static inline NSString *TMCDocumentSafeName(NSString *name){
 }
 static inline BOOL TMCDocumentHide(NSString *path){if(!TMCRegularDocument(path,YES)&&!TMCRegularDocument(path,NO))return NO;return [[NSURL fileURLWithPath:path] setResourceValue:@YES forKey:NSURLIsHiddenKey error:nil];}
 static inline BOOL TMCDocumentWorkspace(NSString *name){
- if([@[@"AIClassDumpInputs",@"Incoming",@"ClassDumpExports"] containsObject:name])return YES;
+ if([@[@"TerminalAnalysisInputs",@"Incoming",@"ClassDumpExports"] containsObject:name])return YES;
  for(NSString *prefix in @[@"Build-",@"Snapshot-",@"Imported-",@"ClassDump-"])if([name hasPrefix:prefix]){NSString *suffix=[name substringFromIndex:prefix.length];if(TMCDocumentUUID(suffix))return YES;if([prefix isEqual:@"ClassDump-"]&&suffix.length==82&&TMCDocumentUUID([suffix substringToIndex:36])&&[[suffix substringFromIndex:36] hasPrefix:@".previous-"]&&TMCDocumentUUID([suffix substringFromIndex:46]))return YES;}
  return NO;
 }
@@ -30,11 +30,11 @@ static inline NSString *TMCDocumentProjectName(NSString *root){
  return [root.lastPathComponent hasPrefix:@"Imported-"]?@"التاريخاستيراد مشروع":root.lastPathComponent;
 }
 static inline NSString *TMCDocumentInputName(NSString *docs,NSString *identifier){
- NSDictionary *meta=TMCDocumentJSON([[[docs stringByAppendingPathComponent:@"AIClassDumpInputs"] stringByAppendingPathComponent:identifier] stringByAppendingPathComponent:@"metadata.json"]);
+ NSDictionary *meta=TMCDocumentJSON([[[docs stringByAppendingPathComponent:@"TerminalAnalysisInputs"] stringByAppendingPathComponent:identifier] stringByAppendingPathComponent:@"metadata.json"]);
  NSString *name=meta[@"name"];if([name isKindOfClass:NSString.class]&&name.length)return name;
  meta=TMCDocumentJSON([[docs stringByAppendingPathComponent:[@"ClassDump-" stringByAppendingString:identifier]] stringByAppendingPathComponent:@".tweakforge-display-name.json"]);name=meta[@"name"];if([name isKindOfClass:NSString.class]&&name.length)return name;
  NSString *support=NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,NSUserDomainMask,YES).firstObject;
- meta=TMCDocumentJSON([[[support stringByAppendingPathComponent:@"TweakForgeAI/Binaries"] stringByAppendingPathComponent:identifier] stringByAppendingPathComponent:@"metadata.json"]);name=meta[@"name"];return [name isKindOfClass:NSString.class]&&name.length?name:@"التطبيق";
+ meta=TMCDocumentJSON([[[support stringByAppendingPathComponent:@"ZenithStudio/Terminal/Binaries"] stringByAppendingPathComponent:identifier] stringByAppendingPathComponent:@"metadata.json"]);name=meta[@"name"];return [name isKindOfClass:NSString.class]&&name.length?name:@"التطبيق";
 }
 static inline NSString *TMCDocumentDisplayName(NSString *path){
  NSString *raw=path.lastPathComponent;NSDictionary *meta=TMCDocumentJSON([path stringByAppendingPathComponent:@"receipt.json"]);NSString *name=meta[@"name"];if([name isKindOfClass:NSString.class]&&name.length)return name;

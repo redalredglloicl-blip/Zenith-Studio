@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import zipfile
 import hashlib
-import gzip
 import json
 from build_sdk import select_sdk
 from signing_profiles import load_profile, signing_plan
@@ -20,18 +19,17 @@ parser.add_argument('--sdk-root', type=pathlib.Path, help='Real platform SDK use
 parser.add_argument('--identity', default='-')
 parser.add_argument('--profile', type=pathlib.Path)
 parser.add_argument('--share-profile', type=pathlib.Path, help='Provisioning profile for the Share Extension')
-parser.add_argument('--activity-profile', type=pathlib.Path, help='Provisioning profile for the Live Activity Extension')
 parser.add_argument('--bundle-id', default='com.zenith.studio')
 args = parser.parse_args()
 profile_rights = None
 if not args.simulator and args.identity != '-':
-    if not all([args.profile, args.share_profile, args.activity_profile]):
-        parser.error('证书签名必须提供 --profile、--share-profile 和 --activity-profile；主应用和扩展需要分别匹配的描述文件。')
+    if not all([args.profile, args.share_profile]):
+        parser.error('证书签名必须提供 --profile 和 --share-profile；主应用和分享扩展需要分别匹配的描述文件。')
     try:
-        profile_rights = signing_plan(args.bundle_id, *[load_profile(p) for p in [args.profile, args.share_profile, args.activity_profile]])
+        profile_rights = signing_plan(args.bundle_id, *[load_profile(p) for p in [args.profile, args.share_profile]])
     except (ValueError, subprocess.CalledProcessError, plistlib.InvalidFileException) as error:
         parser.error(str(error))
-elif any([args.profile, args.share_profile, args.activity_profile]):
+elif any([args.profile, args.share_profile]):
     parser.error('描述文件仅用于真实证书签名，请同时设置 --identity；模拟器/待重签名包不嵌入描述文件。')
 platform = 'simulator' if args.simulator else 'device'
 sdk = 'iphonesimulator' if args.simulator else 'iphoneos'
@@ -100,7 +98,7 @@ resource_headers = ROOT / 'Resources/ClangInclude'
 shutil.copytree(resource_headers, app / 'ClangInclude', dirs_exist_ok=True)
 perl_config = (ROOT / 'Resources/Perl/Config.pm').read_text()
 assert '$^V eq 5.34.0' in perl_config and "dlsrc => 'dl_none.xs'" in perl_config, 'Expected iOS Perl 5.34.0 modules'
-resources = ['CompatibilityRules', 'ThirdPartyNotices', 'GitHelp', 'HelpArticles', 'Editor', 'IPATemplates', 'GitDiff', 'RemoteWeb', 'Personas', 'AIProviders', 'AgentSkills', 'logos', 'Include', 'Perl', 'SampleProject', 'SampleObjectiveC', 'SampleMultiProject', 'FLEXProject', 'VendorFrameworks', 'Terminal']
+resources = ['CompatibilityRules', 'ThirdPartyNotices', 'Editor', 'IPATemplates', 'GitDiff', 'logos', 'Include', 'Perl', 'SampleProject', 'SampleObjectiveC', 'SampleMultiProject', 'FLEXProject', 'VendorFrameworks', 'Terminal']
 if args.simulator:
     resources.append('SampleLogosGenerated')
     resources.append('SampleMultiObjectiveC')
@@ -133,21 +131,13 @@ for entry in flex_manifest['files'].values():
 shutil.copy2(flex_source / 'manifest.json', flex_dest / 'manifest.json')
 if args.profile:
     shutil.copy2(args.profile, app / 'embedded.mobileprovision')
-# Precompressed offline editor assets reduce LAN transfer latency.
-for asset in (app / 'RemoteWeb' / 'monaco').rglob('*'):
-    if asset.suffix in ('.js', '.css') and asset.stat().st_size > 1024:
-        asset.with_name(asset.name + '.gz').write_bytes(gzip.compress(asset.read_bytes(), compresslevel=6, mtime=0))
-
 info = {
     'CFBundleExecutable': 'TheosMobileCompiler', 'CFBundleIdentifier': args.bundle_id,
-    'CFBundleName': 'Zenith Studio', 'CFBundleDisplayName': 'Zenith Studio', 'CFBundleDisplayName': 'Zenith Studio',
+    'CFBundleName': 'Zenith Studio', 'CFBundleDisplayName': 'Zenith Studio',
     'CFBundleDevelopmentRegion': 'ar', 'CFBundleLocalizations': ['ar', 'en'],
-    'NSCameraUsageDescription': 'التقاط صورة لتحديدها كمرفق مرجعي ترسله إلى النموذج.', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.1.4', 'CFBundleVersion': '284', 'DylixEdition': 'opensource',
-    'CFBundleDocumentTypes': [{'CFBundleTypeName':'Dylix Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
-    'CFBundleURLTypes': [{'CFBundleURLName':'Dylix Incoming','CFBundleURLSchemes':['dylix', 'tweakforge']}],
-    'BGTaskSchedulerPermittedIdentifiers': [args.bundle_id + '.ai.processing'],
-    'UIBackgroundModes': ['processing', 'audio'],
-    'NSSupportsLiveActivities': True, 'GitHubOAuthClientID': 'Ov23liyxpCZhzjWRYrJY',
+    'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.1.4', 'CFBundleVersion': '284', 'DylixEdition': 'opensource',
+    'CFBundleDocumentTypes': [{'CFBundleTypeName':'Zenith Studio Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
+    'CFBundleURLTypes': [{'CFBundleURLName':'Zenith Studio Incoming','CFBundleURLSchemes':['zenithstudio']}],
     'UIApplicationSceneManifest': {
         'UIApplicationSupportsMultipleScenes': False,
         'UISceneConfigurations': {
@@ -160,7 +150,6 @@ info = {
     },
     'MinimumOSVersion': '15.0', 'UIDeviceFamily': [1, 2],
     'NSAppTransportSecurity': {'NSAllowsArbitraryLoads': True},
-    'NSLocalNetworkUsageDescription': 'عند تفعيل منصة التطوير عن بُعد عبر الشبكة المحلية أو إعداد خدمة ذكاء اصطناعي عبر الشبكة المحلية، يتيح ذلك للأجهزة المقترنة على شبكة Wi-Fi نفسها الوصول.',
     'UILaunchScreen': {}, 'UIFileSharingEnabled': True, 'LSSupportsOpeningDocumentsInPlace': True,
     'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait', 'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight'],
     'CFBundleSupportedPlatforms': ['iPhoneSimulator' if args.simulator else 'iPhoneOS'],
@@ -182,12 +171,6 @@ if asset_result.returncode:
     print('actool failed; reused unchanged Assets.car from the previous IPA', flush=True)
 info.update(plistlib.loads(icon_info.read_bytes()))
 (app / 'Info.plist').write_bytes(plistlib.dumps(info))
-if args.simulator:
-    # Disposable ARM64 fixture is data only, used by offline AI tool regression.
-    fixture = ROOT / 'build' / 'classdump-fixture.dylib'
-    subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64', '-miphoneos-version-min=15.0', '-fobjc-arc', '-dynamiclib', '-Wl,-no_objc_category_merging', '-framework', 'Foundation', str(ROOT / 'tests/TFClassDumpFixture.m'), '-o', str(fixture)], check=True)
-    with zipfile.ZipFile(app / 'AIClassDumpFixture.ipa', 'w', zipfile.ZIP_DEFLATED) as archive:
-        archive.write(fixture, 'Payload/Fixture.app/Fixture')
 sdk_version = sdk_settings['Version']
 if args.sdk_root and sdk not in sdk_settings.get('SupportedTargets', {}):
     parser.error('SDK platform does not match build target: ' + sdk)
@@ -205,7 +188,7 @@ cmd = ['xcrun', '--sdk', sdk, 'clang', '-arch', arch, '-isysroot', sysroot,
        '-fobjc-arc', '-fmodules', '-framework', 'Network', '-framework', 'CoreImage', '-I' + str(ROOT / 'Vendor/libgit2/include'), '-weak_framework', 'BackgroundTasks', '-framework', 'AVFoundation', '-framework', 'UserNotifications', '-framework', 'AuthenticationServices', '-framework', 'Security', '-framework', 'CoreFoundation', '-liconv', '-framework', 'UIKit', '-framework', 'CoreGraphics', '-framework', 'QuartzCore', '-framework', 'Foundation', '-framework', 'UniformTypeIdentifiers', '-framework', 'WebKit', '-framework', 'JavaScriptCore', '-larchive',
        '-F' + str(frameworks), '-framework', 'ios_system',
        '-Wl,-needed_framework,libLLVM',
-       '-Wl,-rpath,@executable_path/Frameworks', str(ROOT / 'App/main.m'), str(ROOT / 'App/RuntimeDiagnostics.m'), str(ROOT / 'App/ArchiveImport.m'), str(ROOT / 'App/TheosMakefile.m'), str(ROOT / 'App/DebPackage.m'), str(ROOT / 'App/OutputNaming.m'), str(ROOT / 'App/CompatibilityRepair.m'), str(ROOT / 'App/Studio.m'), str(ROOT / 'App/IPAStudio.m'), str(ROOT / 'App/IPAProEditor.m'), str(ROOT / 'App/StorageSpace.m'), str(ROOT / 'App/ProjectSafety.m'), str(ROOT / 'App/ProjectTrash.m'), str(ROOT / 'App/GlassSupport.m'), str(ROOT / 'App/GitService.m'), str(ROOT / 'App/GitUI.m'), str(ROOT / 'App/GitHubRepositories.m'), str(ROOT / 'App/GitPATGuide.m'), str(ROOT / 'App/LinkSupport.m'), str(ROOT / 'App/HelpArticle.m'), str(ROOT / 'App/GitAutomation.m'), str(ROOT / 'App/GitDiffView.m'), str(gitlib), str(ROOT / 'Vendor/MBProgressHUD/MBProgressHUD.m'), '-o', str(app / 'TheosMobileCompiler')]
+       '-Wl,-rpath,@executable_path/Frameworks', str(ROOT / 'App/main.m'), str(ROOT / 'App/Build/TMCBuildCheckpoint.m'), str(ROOT / 'App/Build/TFScreenAwake.m'), str(ROOT / 'App/Build/ZSBuildBackground.m'), str(ROOT / 'App/RuntimeDiagnostics.m'), str(ROOT / 'App/ArchiveImport.m'), str(ROOT / 'App/TheosMakefile.m'), str(ROOT / 'App/DebPackage.m'), str(ROOT / 'App/OutputNaming.m'), str(ROOT / 'App/CompatibilityRepair.m'), str(ROOT / 'App/Studio.m'), str(ROOT / 'App/IPAStudio.m'), str(ROOT / 'App/IPAProEditor.m'), str(ROOT / 'App/ProjectSafety.m'), str(ROOT / 'App/ProjectTrash.m'), str(ROOT / 'App/GlassSupport.m'), str(ROOT / 'App/GitService.m'), str(ROOT / 'App/GitUI.m'), str(ROOT / 'App/GitHubRepositories.m'), str(ROOT / 'App/GitPATGuide.m'), str(ROOT / 'App/LinkSupport.m'), str(ROOT / 'App/GitAutomation.m'), str(ROOT / 'App/GitDiffView.m'), str(gitlib), str(ROOT / 'Vendor/MBProgressHUD/MBProgressHUD.m'), '-o', str(app / 'TheosMobileCompiler')]
 # iSH host objects are ARM64 only; never link macOS or device archives into a simulator.
 ish_enabled = arch == 'arm64'
 if ish_enabled:
@@ -230,15 +213,33 @@ if ish_enabled:
     shutil.copy2(manifest_path, app / 'iSH/runtime-manifest.json')
 else:
     cmd.append('-DDYLIX_HAS_ISH=0')
-cmd.extend(str(p) for p in sorted((ROOT / 'App/AI').rglob('*.m')))
-if args.simulator:
-    for regression in ['Integration165IOSRegression.m', 'AgentIOSRegression.m', 'ToolRegistryIOSRegression.m']:
-        source = ROOT / 'tests' / regression
-        if source.exists():
-            cmd.append(str(source))
-            if regression == 'Integration165IOSRegression.m':
-                cmd.append('-DDYLIX_HAS_INTEGRATION165=1')
-cmd.extend(str(p) for p in sorted((ROOT / 'App/Remote').glob('*.m')))
+application_sources = [
+    'App/Terminal/Analysis/Binary/ZSTerminalBinary.m',
+    'App/Terminal/Analysis/ClassDump/ZSTerminalClassDump.m',
+    'App/Terminal/Analysis/ClassDump/ZSTerminalClassDumpExecution.m',
+    'App/Terminal/DXResourceStore.m',
+    'App/Terminal/Sandbox/DXLinuxToolBatch.m',
+    'App/Terminal/Sandbox/ZSTerminalISHEnvironment.m',
+    'App/Terminal/Sandbox/ZSTerminalISHEnvironmentUI.m',
+    'App/Terminal/Sandbox/ZSTerminalISHExports.m',
+    'App/Terminal/Sandbox/ZSTerminalISHFiles.m',
+    'App/Terminal/Sandbox/ZSTerminalISHHub.m',
+    'App/Terminal/Sandbox/ZSTerminalISHMirrors.m',
+    'App/Terminal/Sandbox/ZSTerminalISHPreview.m',
+    'App/Terminal/Sandbox/ZSTerminalISHRootCatalog.m',
+    'App/Terminal/Sandbox/ZSTerminalISHRootCatalogUI.m',
+    'App/Terminal/Sandbox/ZSTerminalISHRuntime.m',
+    'App/Terminal/Sandbox/ZSTerminalISHTerminal.m',
+    'App/Terminal/ZSTerminalDirectoryAccess.m',
+    'App/Terminal/ZSTerminalArtifactInspection.m',
+    'App/Terminal/ZSTerminalDirectoryPickerDiagnostics.m',
+    'App/Terminal/ZSTerminalDirectoryRegistry.m',
+    'App/Terminal/ZSTerminalDirectoryRegistryUI.m',
+]
+missing_sources = [source for source in application_sources if not (ROOT / source).is_file()]
+if missing_sources:
+    raise SystemExit('Missing application source(s): ' + ', '.join(missing_sources))
+cmd.extend(str(ROOT / source) for source in application_sources)
 cmd.append(str(ROOT / 'App/SDKResources.m'))
 cmd.extend(str(p) for p in sorted((ROOT / 'App/Incoming').glob('*.m')))
 cmd.extend([str(classdumplib), '-framework', 'PhotosUI', '-framework', 'ImageIO'])
@@ -290,16 +291,11 @@ share_entitlements=ROOT / 'build' / platform / 'share-entitlements.plist'
 share_entitlements.write_bytes(plistlib.dumps(profile_rights[1] if profile_rights else {'com.apple.security.application-groups':['group.com.zenith.studio.share']}))
 sign_flags=[] if args.simulator else ['--entitlements',str(share_entitlements)]
 subprocess.run(['codesign','--force','--sign',args.identity,*sign_flags,str(share)],check=True)
-activity_flags=[]
 main_sign_flags=sign_flags
 if profile_rights:
     main_rights=ROOT / 'build' / platform / 'main-entitlements.plist'
-    activity_rights=ROOT / 'build' / platform / 'activity-entitlements.plist'
     main_rights.write_bytes(plistlib.dumps(profile_rights[0]))
-    activity_rights.write_bytes(plistlib.dumps(profile_rights[2]))
     main_sign_flags=['--entitlements',str(main_rights)]
-    activity_flags=['--profile',str(args.activity_profile),'--entitlements',str(activity_rights)]
-subprocess.run(['python3',str(ROOT / 'scripts/build_live_activity.py'),'--app',str(app),'--build',info['CFBundleVersion'],'--identity',args.identity,'--bundle-id',args.bundle_id + '.activity']+activity_flags+(['--simulator'] if args.simulator else []),check=True)
 subprocess.run(['codesign','--force','--sign',args.identity,*main_sign_flags,str(app)],check=True)
 if not args.simulator:
     package_kind = 'signed' if profile_rights else 'unsigned'

@@ -24,16 +24,16 @@
  self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"حفظ" style:UIBarButtonItemStyleDone target:self action:@selector(saveFile)];
  self.toolbar=[UIScrollView new];self.toolbar.showsHorizontalScrollIndicator=NO;self.toolbar.backgroundColor=[UIColor colorWithWhite:0.13 alpha:1];[self.view addSubview:self.toolbar];
  NSArray *titles=@[@"بحث",@"الكل",@"نسخ",@"قص",@"لصق",@"حذف",@"تراجع",@"إعادة",@"سطر",@"تعليق",@"تكرار سطر",@"حذف سطر",@"نقل لأعلى",@"نقل لأسفل",@"إزاحة",@"إلغاء إزاحة",@"مقتطفات",@"بحث المشروع",@"خط +",@"خط −",@"التفاف",@"إعادة تسمية",@"مشاركة"];
- CGFloat x=8;for(NSUInteger i=0;i<titles.count;i++){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];b.tag=i+1;[b setTitle:titles[i] forState:UIControlStateNormal];b.titleLabel.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];b.tintColor=UIColor.systemRedColor;b.backgroundColor=[UIColor colorWithWhite:0.2 alpha:1];b.layer.cornerRadius=8;[b sizeToFit];CGRect f=b.frame;f.origin=CGPointMake(x,6);f.size.width+=18;f.size.height=34;b.frame=f;x+=f.size.width+8;[b addTarget:self action:@selector(toolTapped:) forControlEvents:UIControlEventTouchUpInside];[self.toolbar addSubview:b];}
+ CGFloat x=8;for(NSUInteger i=0;i<titles.count;i++){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];b.tag=i+1;[b setTitle:titles[i] forState:UIControlStateNormal];b.titleLabel.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];b.tintColor=UIColor.secondaryLabelColor;b.backgroundColor=[UIColor colorWithWhite:0.2 alpha:1];b.layer.cornerRadius=8;[b sizeToFit];CGRect f=b.frame;f.origin=CGPointMake(x,6);f.size.width+=18;f.size.height=34;b.frame=f;x+=f.size.width+8;[b addTarget:self action:@selector(toolTapped:) forControlEvents:UIControlEventTouchUpInside];[self.toolbar addSubview:b];}
  self.toolbar.contentSize=CGSizeMake(x,46);
  self.searchBar=[UIView new];self.searchBar.backgroundColor=[UIColor colorWithWhite:0.13 alpha:1];self.searchBar.hidden=YES;[self.view addSubview:self.searchBar];
  self.searchField=[self makeField:@"بحث"];self.replaceField=[self makeField:@"استبدال بـ"];
  [self.searchBar addSubview:self.searchField];[self.searchBar addSubview:self.replaceField];
  self.countLabel=[UILabel new];self.countLabel.textColor=UIColor.whiteColor;self.countLabel.font=[UIFont systemFontOfSize:13];self.countLabel.textAlignment=NSTextAlignmentCenter;[self.searchBar addSubview:self.countLabel];
  NSArray *searchTitles=@[@"السابق",@"التالي",@"استبدال",@"الكل"];
- for(NSUInteger i=0;i<searchTitles.count;i++){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];b.tag=101+i;[b setTitle:searchTitles[i] forState:UIControlStateNormal];b.tintColor=UIColor.systemRedColor;[b addTarget:self action:@selector(searchTapped:) forControlEvents:UIControlEventTouchUpInside];[self.searchBar addSubview:b];}
+ for(NSUInteger i=0;i<searchTitles.count;i++){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];b.tag=101+i;[b setTitle:searchTitles[i] forState:UIControlStateNormal];b.tintColor=UIColor.secondaryLabelColor;[b addTarget:self action:@selector(searchTapped:) forControlEvents:UIControlEventTouchUpInside];[self.searchBar addSubview:b];}
  self.gutter=[UITextView new];self.gutter.editable=NO;self.gutter.selectable=NO;self.gutter.scrollEnabled=YES;self.gutter.backgroundColor=[UIColor colorWithWhite:0.1 alpha:1];self.gutter.textColor=UIColor.grayColor;self.gutter.textAlignment=NSTextAlignmentRight;self.gutter.semanticContentAttribute=UISemanticContentAttributeForceLeftToRight;[self.view addSubview:self.gutter];
- self.editor=[UITextView new];self.editor.delegate=self;self.editor.backgroundColor=[UIColor colorWithWhite:0.07 alpha:1];self.editor.textColor=UIColor.whiteColor;self.editor.tintColor=UIColor.systemRedColor;self.editor.semanticContentAttribute=UISemanticContentAttributeForceLeftToRight;self.editor.autocorrectionType=UITextAutocorrectionTypeNo;self.editor.autocapitalizationType=UITextAutocapitalizationTypeNone;self.editor.smartQuotesType=UITextSmartQuotesTypeNo;self.editor.smartDashesType=UITextSmartDashesTypeNo;self.editor.keyboardDismissMode=UIScrollViewKeyboardDismissModeInteractive;self.editor.alwaysBounceVertical=YES;[self.view addSubview:self.editor];
+ self.editor=[UITextView new];self.editor.delegate=self;self.editor.backgroundColor=[UIColor colorWithWhite:0.07 alpha:1];self.editor.textColor=UIColor.whiteColor;self.editor.tintColor=UIColor.secondaryLabelColor;self.editor.semanticContentAttribute=UISemanticContentAttributeForceLeftToRight;self.editor.autocorrectionType=UITextAutocorrectionTypeNo;self.editor.autocapitalizationType=UITextAutocapitalizationTypeNone;self.editor.smartQuotesType=UITextSmartQuotesTypeNo;self.editor.smartDashesType=UITextSmartDashesTypeNo;self.editor.keyboardDismissMode=UIScrollViewKeyboardDismissModeInteractive;self.editor.alwaysBounceVertical=YES;[self.view addSubview:self.editor];
  self.statusLabel=[UILabel new];self.statusLabel.backgroundColor=[UIColor colorWithWhite:0.13 alpha:1];self.statusLabel.textColor=UIColor.whiteColor;self.statusLabel.font=[UIFont systemFontOfSize:13];self.statusLabel.textAlignment=NSTextAlignmentCenter;[self.view addSubview:self.statusLabel];
  [self installSymbolBar];[self applyFont];
  NSError *error=nil;NSString *text=[NSString stringWithContentsOfFile:self.filePath encoding:NSUTF8StringEncoding error:&error];
@@ -53,7 +53,7 @@
 -(void)installSymbolBar{UILabel *hint=nil;(void)hint;UIScrollView *bar=[[UIScrollView alloc] initWithFrame:CGRectMake(0,0,self.view.bounds.size.width,44)];bar.backgroundColor=[UIColor colorWithWhite:0.16 alpha:1];bar.showsHorizontalScrollIndicator=NO;
  NSArray *symbols=@[@"{",@"}",@"[",@"]",@"(",@")",@"@",@"\"",@"'",@";",@":",@"=",@"<",@">",@"/",@"*",@"+",@"-",@"_",@".",@",",@"#",@"$",@"%",@"&",@"|",@"!",@"?",@"\\"];
  CGFloat x=6;for(NSString *s in symbols){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];[b setTitle:s forState:UIControlStateNormal];b.titleLabel.font=[UIFont monospacedSystemFontOfSize:17 weight:UIFontWeightMedium];b.tintColor=UIColor.whiteColor;b.backgroundColor=[UIColor colorWithWhite:0.25 alpha:1];b.layer.cornerRadius=7;b.frame=CGRectMake(x,5,38,34);x+=44;[b addTarget:self action:@selector(symbolTapped:) forControlEvents:UIControlEventTouchUpInside];[bar addSubview:b];}
- UIButton *hide=[UIButton buttonWithType:UIButtonTypeSystem];[hide setTitle:@"إخفاء" forState:UIControlStateNormal];hide.tintColor=UIColor.systemRedColor;hide.frame=CGRectMake(x,5,62,34);[hide addTarget:self action:@selector(hideKeyboard) forControlEvents:UIControlEventTouchUpInside];[bar addSubview:hide];x+=68;
+ UIButton *hide=[UIButton buttonWithType:UIButtonTypeSystem];[hide setTitle:@"إخفاء" forState:UIControlStateNormal];hide.tintColor=UIColor.secondaryLabelColor;hide.frame=CGRectMake(x,5,62,34);[hide addTarget:self action:@selector(hideKeyboard) forControlEvents:UIControlEventTouchUpInside];[bar addSubview:hide];x+=68;
  bar.contentSize=CGSizeMake(x,44);self.editor.inputAccessoryView=bar;}
 -(void)hideKeyboard{[self.view endEditing:YES];}
 -(void)symbolTapped:(UIButton *)sender{[self insertText:sender.currentTitle];}
@@ -68,51 +68,51 @@
  NSString *language=self.filePath.pathExtension.lowercaseString;
  NSArray *rules=nil;
  if([@[@"swift"] containsObject:language])rules=@[
-  @[@"\\b(import|let|var|func|class|struct|enum|protocol|extension|if|else|for|in|while|switch|case|guard|return|throw|try|catch|defer|self|Self|static|final|public|private|internal|async|await|true|false|nil)\\b",UIColor.systemRedColor],
-  @[@"\\b(String|Int|Double|Float|Bool|Void|Array|Dictionary|Set|Any|Character|Optional|Zenith)\\b",UIColor.systemRedColor],
-  @[@"\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.systemRedColor],
-  @[@"\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.systemRedColor],
+  @[@"\\b(import|let|var|func|class|struct|enum|protocol|extension|if|else|for|in|while|switch|case|guard|return|throw|try|catch|defer|self|Self|static|final|public|private|internal|async|await|true|false|nil)\\b",UIColor.secondaryLabelColor],
+  @[@"\\b(String|Int|Double|Float|Bool|Void|Array|Dictionary|Set|Any|Character|Optional|Zenith)\\b",UIColor.secondaryLabelColor],
+  @[@"\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.secondaryLabelColor],
+  @[@"\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.secondaryLabelColor],
   @[@"//.*|/\\*[\\s\\S]*?\\*/",UIColor.systemGrayColor]];
  else if([@[@"dart"] containsObject:language])rules=@[
-  @[@"\\b(import|export|part|class|extends|implements|with|abstract|static|final|const|var|late|void|if|else|for|in|while|switch|case|break|continue|return|throw|try|catch|async|await|true|false|null|this|new|Zenith)\\b",UIColor.systemRedColor],
-  @[@"\\b(String|int|double|num|bool|dynamic|Object|List|Map|Set|Future|Widget)\\b",UIColor.systemRedColor],
-  @[@"\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.systemRedColor],
-  @[@"\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.systemRedColor],
+  @[@"\\b(import|export|part|class|extends|implements|with|abstract|static|final|const|var|late|void|if|else|for|in|while|switch|case|break|continue|return|throw|try|catch|async|await|true|false|null|this|new|Zenith)\\b",UIColor.secondaryLabelColor],
+  @[@"\\b(String|int|double|num|bool|dynamic|Object|List|Map|Set|Future|Widget)\\b",UIColor.secondaryLabelColor],
+  @[@"\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.secondaryLabelColor],
+  @[@"\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.secondaryLabelColor],
   @[@"//.*|/\\*[\\s\\S]*?\\*/",UIColor.systemGrayColor]];
  else if([@[@"js",@"mjs"] containsObject:language])rules=@[
-  @[@"\\b(const|let|var|function|class|new|if|else|for|of|in|while|switch|case|break|continue|return|throw|try|catch|finally|async|await|import|export|from|default|true|false|null|undefined|this|typeof|instanceof|Zenith)\\b",UIColor.systemRedColor],
-  @[@"\\b(Array|Object|String|Number|Boolean|Promise|Map|Set|JSON|Math|Date|Error)\\b",UIColor.systemRedColor],
-  @[@"\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.systemRedColor],
-  @[@"`([^`\\\\]|\\\\.)*`|\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.systemRedColor],
+  @[@"\\b(const|let|var|function|class|new|if|else|for|of|in|while|switch|case|break|continue|return|throw|try|catch|finally|async|await|import|export|from|default|true|false|null|undefined|this|typeof|instanceof|Zenith)\\b",UIColor.secondaryLabelColor],
+  @[@"\\b(Array|Object|String|Number|Boolean|Promise|Map|Set|JSON|Math|Date|Error)\\b",UIColor.secondaryLabelColor],
+  @[@"\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.secondaryLabelColor],
+  @[@"`([^`\\\\]|\\\\.)*`|\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.secondaryLabelColor],
   @[@"//.*|/\\*[\\s\\S]*?\\*/",UIColor.systemGrayColor]];
  else if([language isEqual:@"json"])rules=@[
-  @[@"\"([^\"\\\\]|\\\\.)*\"(?=\\s*:)",UIColor.systemRedColor],
-  @[@"\\b(true|false|null)\\b|\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.systemRedColor],
-  @[@"\"([^\"\\\\]|\\\\.)*\"",UIColor.systemRedColor]];
+  @[@"\"([^\"\\\\]|\\\\.)*\"(?=\\s*:)",UIColor.secondaryLabelColor],
+  @[@"\\b(true|false|null)\\b|\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.secondaryLabelColor],
+  @[@"\"([^\"\\\\]|\\\\.)*\"",UIColor.secondaryLabelColor]];
  else if([language isEqual:@"html"])rules=@[
   @[@"<!--([\\s\\S]*?)-->",UIColor.systemGrayColor],
-  @[@"</?[A-Za-z][A-Za-z0-9:-]*|/?>",UIColor.systemRedColor],
-  @[@"\\b[A-Za-z_:][-A-Za-z0-9_:.]*(?=\\s*=)",UIColor.systemRedColor],
-  @[@"\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.systemRedColor]];
+  @[@"</?[A-Za-z][A-Za-z0-9:-]*|/?>",UIColor.secondaryLabelColor],
+  @[@"\\b[A-Za-z_:][-A-Za-z0-9_:.]*(?=\\s*=)",UIColor.secondaryLabelColor],
+  @[@"\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.secondaryLabelColor]];
  else if([language isEqual:@"css"])rules=@[
-  @[@"[^{}]+(?=\\s*\\{)",UIColor.systemRedColor],
-  @[@"\\b[a-zA-Z-]+(?=\\s*:)",UIColor.systemRedColor],
-  @[@"#[0-9A-Fa-f]{3,8}\\b|\\b[0-9]+(?:\\.[0-9]+)?(?:px|em|rem|vh|vw|%)?\\b",UIColor.systemRedColor],
-  @[@"\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.systemRedColor],
+  @[@"[^{}]+(?=\\s*\\{)",UIColor.secondaryLabelColor],
+  @[@"\\b[a-zA-Z-]+(?=\\s*:)",UIColor.secondaryLabelColor],
+  @[@"#[0-9A-Fa-f]{3,8}\\b|\\b[0-9]+(?:\\.[0-9]+)?(?:px|em|rem|vh|vw|%)?\\b",UIColor.secondaryLabelColor],
+  @[@"\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.secondaryLabelColor],
   @[@"/\\*[\\s\\S]*?\\*/",UIColor.systemGrayColor]];
  else rules=@[
-  @[@"(?m)^\\s*#.*$",UIColor.systemRedColor],
-  @[@"\\b(if|else|for|while|do|switch|case|break|continue|return|void|int|long|short|char|float|double|bool|BOOL|YES|NO|nil|NULL|self|super|new|class|struct|enum|typedef|static|const|extern|@interface|@implementation|@end|@property|@synthesize|@selector|@protocol|@autoreleasepool|import|include)\\b",UIColor.systemRedColor],
-  @[@"\\b(NSString|NSMutableString|NSArray|NSMutableArray|NSDictionary|NSMutableDictionary|NSData|NSError|NSURL|UIView|UIViewController|UIButton|UILabel|UIColor|UIFont|NSUInteger|NSInteger|CGFloat|CGRect|CGPoint|CGSize|id|instancetype)\\b",UIColor.systemRedColor],
-  @[@"\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.systemRedColor],
-  @[@"@?\"([^\"\\\\]|\\\\.)*\"",UIColor.systemRedColor],
-  @[@"'([^'\\\\]|\\\\.)*'",UIColor.systemRedColor],
+  @[@"(?m)^\\s*#.*$",UIColor.secondaryLabelColor],
+  @[@"\\b(if|else|for|while|do|switch|case|break|continue|return|void|int|long|short|char|float|double|bool|BOOL|YES|NO|nil|NULL|self|super|new|class|struct|enum|typedef|static|const|extern|@interface|@implementation|@end|@property|@synthesize|@selector|@protocol|@autoreleasepool|import|include)\\b",UIColor.secondaryLabelColor],
+  @[@"\\b(NSString|NSMutableString|NSArray|NSMutableArray|NSDictionary|NSMutableDictionary|NSData|NSError|NSURL|UIView|UIViewController|UIButton|UILabel|UIColor|UIFont|NSUInteger|NSInteger|CGFloat|CGRect|CGPoint|CGSize|id|instancetype)\\b",UIColor.secondaryLabelColor],
+  @[@"\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.secondaryLabelColor],
+  @[@"@?\"([^\"\\\\]|\\\\.)*\"",UIColor.secondaryLabelColor],
+  @[@"'([^'\\\\]|\\\\.)*'",UIColor.secondaryLabelColor],
   @[@"//.*",UIColor.systemGrayColor],
   @[@"/\\*[\\s\\S]*?\\*/",UIColor.systemGrayColor]];
  for(NSArray *rule in rules){NSRegularExpression *regex=[NSRegularExpression regularExpressionWithPattern:rule[0] options:0 error:nil];
   [regex enumerateMatchesInString:text options:0 range:NSMakeRange(0,text.length) usingBlock:^(NSTextCheckingResult *result,NSMatchingFlags flags,BOOL *stop){[attr addAttribute:NSForegroundColorAttributeName value:rule[1] range:result.range];}];}
  if(sel.location<=text.length){NSRange lineRange=[text lineRangeForRange:NSMakeRange(MIN(sel.location,text.length),0)];if(lineRange.length)[attr addAttribute:NSBackgroundColorAttributeName value:[UIColor colorWithWhite:1 alpha:0.07] range:lineRange];}
- for(NSValue *value in self.matches){NSRange range=value.rangeValue;if(NSMaxRange(range)<=text.length)[attr addAttribute:NSBackgroundColorAttributeName value:[UIColor.systemRedColor colorWithAlphaComponent:0.55] range:range];}
+ for(NSValue *value in self.matches){NSRange range=value.rangeValue;if(NSMaxRange(range)<=text.length)[attr addAttribute:NSBackgroundColorAttributeName value:[UIColor.secondaryLabelColor colorWithAlphaComponent:0.55] range:range];}
  self.editor.attributedText=attr;self.editor.selectedRange=sel;self.editor.contentOffset=offset;}
 -(void)pushUndo{NSDictionary *state=@{@"text":self.editor.text?:@"",@"location":@(self.editor.selectedRange.location),@"length":@(self.editor.selectedRange.length)};
  if([self.undoStack.lastObject[@"text"] isEqual:state[@"text"]])return;
@@ -165,7 +165,7 @@
 -(void)goToLine:(NSUInteger)line{if(line<1)line=1;NSArray *parts=[self.editor.text componentsSeparatedByString:@"\n"];NSUInteger offset=0;for(NSUInteger i=1;i<line&&i<=parts.count;i++)offset+=[parts[i-1] length]+1;if(offset>self.editor.text.length)offset=self.editor.text.length;self.editor.selectedRange=NSMakeRange(offset,0);[self.editor scrollRangeToVisible:NSMakeRange(offset,0)];[self.editor becomeFirstResponder];[self updateStatus];}
 -(void)showSnippets{NSDictionary *snippets=@{
  @"UIViewController":@"@interface MyViewController : UIViewController\n@end\n\n@implementation MyViewController\n- (void)viewDidLoad {\n    [super viewDidLoad];\n    self.view.backgroundColor = UIColor.systemBackgroundColor;\n}\n@end\n",
- @"UIButton":@"UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];\n[button setTitle:@\"اضغط\" forState:UIControlStateNormal];\nbutton.tintColor = UIColor.systemRedColor;\n[button addTarget:self action:@selector(buttonTapped:) forControlEvents:UIControlEventTouchUpInside];\n[self.view addSubview:button];\n",
+ @"UIButton":@"UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];\n[button setTitle:@\"اضغط\" forState:UIControlStateNormal];\nbutton.tintColor = UIColor.secondaryLabelColor;\n[button addTarget:self action:@selector(buttonTapped:) forControlEvents:UIControlEventTouchUpInside];\n[self.view addSubview:button];\n",
  @"UIAlertController":@"UIAlertController *alert = [UIAlertController alertControllerWithTitle:@\"العنوان\" message:@\"الرسالة\" preferredStyle:UIAlertControllerStyleAlert];\n[alert addAction:[UIAlertAction actionWithTitle:@\"حسناً\" style:UIAlertActionStyleDefault handler:nil]];\n[self presentViewController:alert animated:YES completion:nil];\n",
  @"NSURLSession":@"NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:@\"https://example.com\"] completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {\n    if (error) { return; }\n}];\n[task resume];\n",
  @"تعديل CGRect":@"CGRect frame = view.frame;\nframe.origin.x += 10;\nview.frame = frame;\n",

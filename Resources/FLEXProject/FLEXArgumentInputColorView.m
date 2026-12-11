@@ -171,7 +171,7 @@
         [self addSubview:self.alphaInput];
         
         self.redInput = [FLEXColorComponentInputView new];
-        self.redInput.slider.minimumTrackTintColor = UIColor.redColor;
+        self.redInput.slider.minimumTrackTintColor = UIColor.grayColor;
         self.redInput.delegate = self;
         [self addSubview:self.redInput];
         

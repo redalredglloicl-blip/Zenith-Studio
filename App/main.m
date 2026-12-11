@@ -1,13 +1,6 @@
 #import "DocumentPresentation.h"
-#import "AI/Resources/DXAppUpdate.h"
-#import "AI/Backup/DXBackup.h"
-#import "AI/Agent/TFAIBuildCheckpoint.h"
-#import "AI/Agent/TFAIBuildQueue.h"
-#import "AI/Background/TFScreenAwake.h"
-#import "StorageSpace.h"
-#import "Remote/DXRemoteService.h"
-#import "AI/Background/TFAIBackground.h"
-#import "AI/Background/TFAINotifications.h"
+#import "Build/TFScreenAwake.h"
+#import "Build/TMCBuildCheckpoint.h"
 #import "RuntimeDiagnostics.h"
 #import "GlassSupport.h"
 #import <UIKit/UIKit.h>
@@ -161,10 +154,6 @@ static NSArray<NSString *> *sourcePaths(NSString *root) {
 #import "Studio.h"
 #import "GitUI.h"
 
-// App-owned Documents needs no File Provider hand-off. Browse it directly.
-#if TARGET_OS_SIMULATOR
-extern UIViewController *TMCStorageBackup258Regression(void);
-#endif
 @interface TMCLocalFolders : UITableViewController
 @property NSString *directory;
 @property NSString *boundary;
@@ -185,7 +174,7 @@ extern UIViewController *TMCStorageBackup258Regression(void);
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section{return @"أدخل ملف المشروع ونقر \"افتح\" في الزاوية اليمنى";}
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section{return self.entries.count;}
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)index{NSDictionary *item=self.entries[index.row];BOOL directory=[item[@"directory"] boolValue];UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];cell.textLabel.text=item[@"name"];cell.textLabel.lineBreakMode=NSLineBreakByTruncatingMiddle;cell.imageView.image=[UIImage systemImageNamed:directory?@"folder":@"doc.text"];cell.imageView.tintColor=directory?UIColor.systemRedColor:UIColor.secondaryLabelColor;cell.accessoryType=directory?UITableViewCellAccessoryDisclosureIndicator:UITableViewCellAccessoryNone;cell.selectionStyle=directory?UITableViewCellSelectionStyleDefault:UITableViewCellSelectionStyleNone;cell.detailTextLabel.text=directory?@"إلعقْ إلى Enter":@"Project Files";return cell;}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)index{NSDictionary *item=self.entries[index.row];BOOL directory=[item[@"directory"] boolValue];UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];cell.textLabel.text=item[@"name"];cell.textLabel.lineBreakMode=NSLineBreakByTruncatingMiddle;cell.imageView.image=[UIImage systemImageNamed:directory?@"folder":@"doc.text"];cell.imageView.tintColor=directory?UIColor.secondaryLabelColor:UIColor.secondaryLabelColor;cell.accessoryType=directory?UITableViewCellAccessoryDisclosureIndicator:UITableViewCellAccessoryNone;cell.selectionStyle=directory?UITableViewCellSelectionStyleDefault:UITableViewCellSelectionStyleNone;cell.detailTextLabel.text=directory?@"إلعقْ إلى Enter":@"Project Files";return cell;}
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)index{[tableView deselectRowAtIndexPath:index animated:YES];NSDictionary *item=self.entries[index.row];if(![item[@"directory"] boolValue])return;TMCLocalFolders *next=[TMCLocalFolders new];next.directory=[self.directory stringByAppendingPathComponent:item[@"name"]];next.boundary=self.boundary;next.selected=self.selected;[self.navigationController pushViewController:next animated:YES];}
 - (void)choose{if([self.directory isEqual:self.boundary])return;if(self.selected)self.selected(self.directory);}
 - (void)cancel{[self dismissViewControllerAnimated:YES completion:nil];}
@@ -207,7 +196,7 @@ extern UIViewController *TMCStorageBackup258Regression(void);
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)index {
     NSDictionary *project=self.projects[index.row];UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     cell.textLabel.text=project[@"name"];cell.detailTextLabel.text=[NSString stringWithFormat:@"%@ %@",project[@"relative"],project[@"sources"]];cell.detailTextLabel.numberOfLines=2;
-    cell.imageView.image=[UIImage systemImageNamed:@"folder"];cell.imageView.tintColor=UIColor.systemRedColor;cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return cell;
+    cell.imageView.image=[UIImage systemImageNamed:@"folder"];cell.imageView.tintColor=UIColor.secondaryLabelColor;cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return cell;
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)index {
     [tableView deselectRowAtIndexPath:index animated:YES];if(self.completed)return;self.completed=YES;
@@ -298,11 +287,11 @@ extern UIViewController *TMCStorageBackup258Regression(void);
 #if TARGET_OS_SIMULATOR
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--test-project-path"]) {
         NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-        [[NSJSONSerialization dataWithJSONObject:@{@"message":message ?: @"", @"imported":@([message hasPrefix:@"已导入"])} options:0 error:nil] writeToFile:[documents stringByAppendingPathComponent:@"TestImportResult.json"] atomically:YES];
+        [[NSJSONSerialization dataWithJSONObject:@{@"message":message ?: @"", @"imported":@([message hasPrefix:@"تم الاستيراد"])} options:0 error:nil] writeToFile:[documents stringByAppendingPathComponent:@"TestImportResult.json"] atomically:YES];
     }
 #endif
     self.console.text = message;
-    if (self.importCompletion && [message hasPrefix:@"已导入"]) return;
+    if (self.importCompletion && [message hasPrefix:@"تم الاستيراد"]) return;
     UIViewController *host=[self importHost];
     id<UIViewControllerTransitionCoordinator> transition=host.presentedViewController.transitionCoordinator?:host.transitionCoordinator;
     if(transition&&[transition animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context){dispatch_async(dispatch_get_main_queue(),^{[self showImportMessage:message];});}])return;
@@ -519,15 +508,15 @@ extern UIViewController *TMCStorageBackup258Regression(void);
             if (copyError) { [NSFileManager.defaultManager removeItemAtPath:dest error:nil];[self showImportMessage:[@"رمز الاستيراد:" stringByAppendingString:copyError.localizedDescription]]; return; }
             NSUInteger logosCount = 0;
             for (NSString *name in sources) if ([name.pathExtension.lowercaseString isEqualToString:@"xm"]) logosCount++;
-            if (!configuredSources.count) { [NSFileManager.defaultManager removeItemAtPath:dest error:nil];[self showImportMessage:@"No compiled الشفرة المصدرية found. التحقق من تشكيلة المصدر في MobileCompiler.js على."]; return; }
+            if (!configuredSources.count) { [NSFileManager.defaultManager removeItemAtPath:dest error:nil];[self showImportMessage:@"لم يُعثر على ملفات مصدر قابلة للبناء. تحقّق من إعدادات المشروع ثم أعد المحاولة."]; return; }
             [sources sortUsingSelector:@selector(compare:)];
             self.importedSource = configuredSources.firstObject;
             self.importedProject = dest;
             [NSUserDefaults.standardUserDefaults setObject:dest.lastPathComponent forKey:@"ImportedProject"];
             [NSUserDefaults.standardUserDefaults setObject:[self.importedSource substringFromIndex:documents.length + 1] forKey:@"ImportedSourceRelativePath"];
             BOOL control = [files containsObject:@"control"];
-            NSString *metadata = (control && plists.count == 1) ? @"ستستخدم قائمة المراقبة والمرشحين المستوردة." : @"عدم تقديم كل من قائمة المراقبة والمرشحين، التي ستكتمل عند تشغيلها؛ فقط اختبارات الشفرة المصدرية يمكن أن تستخدم البيانات الفوقية الاختبارية.";
-            [self showImportMessage:[NSString stringWithFormat:@"Imported %lu الشفرة المصدرية: %@\n%@\n%@", (unsigned long)configuredSources.count, [config[@"name"] isKindOfClass:NSString.class] ? config[@"name"] : [sources componentsJoinedByString:@", "], metadata, self.hasBuilt ? @"عملية البناء جارية." : @"انقروا على اية حال."]];
+            NSString *metadata = (control && plists.count == 1) ? @"استُورد ملف إعداد الحزمة." : @"لم يُستورد ملف إعداد الحزمة؛ راجعه قبل البناء.";
+            [self showImportMessage:[NSString stringWithFormat:@"تم الاستيراد: %lu ملفاً مصدرياً\n%@\n%@\n%@", (unsigned long)configuredSources.count, [config[@"name"] isKindOfClass:NSString.class] ? config[@"name"] : [sources componentsJoinedByString:@", "], metadata, self.hasBuilt ? @"البناء جارٍ." : @"يمكن فتح المشروع الآن."]];
             if(self.importCompletion){self.pendingImportedProject=dest;[self finishPendingImport];}
             if ([NSProcessInfo.processInfo.arguments containsObject:@"--self-test-project"]) [self runProof];
         });
@@ -598,7 +587,6 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         NSMutableDictionary *config = [TMCEffectiveBuildOptions(projectConfig(projectDirectory),NSUserDefaults.standardUserDefaults) mutableCopy];
         NSString *debPattern=config[@"outputPattern-deb"]?:globalDebPattern,*dylibPattern=[config[@"exportDylib"] boolValue]?(config[@"outputPattern-dylib"]?:globalDylibPattern):@"{product}";
         NSMutableArray<NSString *> *projectSources = [sourcePaths(projectDirectory) mutableCopy];
-        BOOL usesIOS26=NO;
         NSMutableOrderedSet *autoFrameworks=[NSMutableOrderedSet orderedSet];
         NSDictionary *frameworkSymbols=@{
             @"CGContext":@"CoreGraphics",@"CGRect":@"CoreGraphics",@"CALayer":@"QuartzCore",
@@ -612,7 +600,6 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         };
         for(NSString *sourcePath in projectSources){
             NSString *sourceText=[NSString stringWithContentsOfFile:sourcePath encoding:NSUTF8StringEncoding error:nil]?:@"";
-            if([sourceText containsString:@"@available(iOS 26"]||[sourceText containsString:@"UIGlassEffect"]||[sourceText containsString:@"UIGlassContainerEffect"]||[sourceText containsString:@"LiquidGlass"])usesIOS26=YES;
             for(NSString *symbol in frameworkSymbols)if([sourceText containsString:symbol])[autoFrameworks addObject:frameworkSymbols[symbol]];
             NSRegularExpression *imports=[NSRegularExpression regularExpressionWithPattern:@"(?:#import\\s*<([^>/]+)|@import\\s+([A-Za-z0-9_]+))" options:0 error:nil];
             [imports enumerateMatchesInString:sourceText options:0 range:NSMakeRange(0,sourceText.length) usingBlock:^(NSTextCheckingResult *m,NSMatchingFlags f,BOOL *stop){
@@ -624,9 +611,9 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         NSMutableArray *frameworks=[NSMutableArray arrayWithArray:config[@"frameworks"]?:@[]];
         for(NSString *framework in autoFrameworks.array)if(![frameworks containsObject:framework])[frameworks addObject:framework];
         config[@"frameworks"]=frameworks;
-        NSString *selectedSDK=config[@"sdkVersion"]?:@"16.4";
+        NSString *selectedSDK=config[@"sdkVersion"]?:@"26.0";
         BOOL ios26AutoSelected=NO;
-        if(usesIOS26&&[selectedSDK isEqual:@"16.4"]){config[@"sdkVersion"]=@"26.0";ios26AutoSelected=YES;}
+        if([selectedSDK isEqual:@"16.4"]&&![config[@"sdkVersionExplicit"] boolValue]){config[@"sdkVersion"]=@"26.0";ios26AutoSelected=YES;}
         NSMutableArray *logosResults = [NSMutableArray array];
         NSArray *originalSources = projectSources.copy;
         NSDictionary *provenance=TFBuildProvenance(projectDirectory,originalSources,config,build);
@@ -635,7 +622,7 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         FILE *log = fopen(logPath.fileSystemRepresentation, "w+");
         if(ios26AutoSelected)TMCLog(log,"اكتُشف استخدام واجهات iOS 26؛ تم اختيار SDK 26.0 تلقائياً.\n");
         TMCLog(log,"BUILD STARTED — %s\n",NSDate.date.description.UTF8String);
-        TMCLog(log,"CACHE POLICY — %s\n",self.checkpointCacheDirectory?"إعادة بناء نظيفة؛ المشروع الحالي والمحادثة فقط":"سياسة بناء نقاط التفتيش");
+        TMCLog(log,"CACHE POLICY — %s\n",self.checkpointCacheDirectory?"إعادة بناء نظيفة":"سياسة بناء نقاط التفتيش");
         FILE *input = fopen("/dev/null", "r");
         if(!log||!input){if(log)fclose(log);if(input)fclose(input);NSDictionary *failure=@{@"success":@NO,@"commands":@[],@"packageError":@"فشل في إنشاء سجل للبناء، والتأكد من توافر مساحة التخزين"};[[NSJSONSerialization dataWithJSONObject:failure options:0 error:nil] writeToFile:[build stringByAppendingPathComponent:@"report.json"] atomically:YES];dispatch_async(dispatch_get_main_queue(),^{self.hasBuilt=NO;TMCBuildRunning=NO;TFScreenAwakeSet(@"build",NO);self.console.text=failure[@"packageError"];if(self.buildCompletion)self.buildCompletion(NO);});return;}
         initializeEnvironment();
@@ -695,7 +682,6 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         NSString *sdkVersion=sdkSettings[@"sdkVersion"],*minimum=sdkSettings[@"deploymentTarget"];
         NSString *sdk=sdkSettings?TMCPrepareSelectedSDK(NSBundle.mainBundle,NSSearchPathForDirectoriesInDomains(NSCachesDirectory,NSUserDomainMask,YES).firstObject,sdkVersion,&sdkError):nil;
         NSString *cppSDK=sdk;
-        if(sdk&&[sdkVersion isEqual:@"26.0"]){for(NSString *source in projectSources)if([@[@"mm",@"cpp"] containsObject:source.pathExtension.lowercaseString]){cppSDK=TMCPrepareSelectedSDK(NSBundle.mainBundle,NSSearchPathForDirectoriesInDomains(NSCachesDirectory,NSUserDomainMask,YES).firstObject,@"16.4",&sdkError);if(!cppSDK)sdk=nil;else TMCLog(log,"C++ standard library headers: SDK 16.4 compatibility set for Clang 14 (platform headers/linker stubs remain SDK 26.0)\n");break;}}
         if(!sdk){
             TMCLog(log,"BUILD FAILED — SDK: %s\n",sdkError.localizedDescription.UTF8String);
             NSDictionary *failure=@{@"success":@NO,@"execution":@"الأطر المدمجة لنظام iOS",@"error":sdkError.localizedDescription?:@"SDK preparation failed",@"commands":@[],@"startedAt":@(startedAt),@"finishedAt":@(NSDate.date.timeIntervalSince1970)};
@@ -788,7 +774,7 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         [link addObjectsFromArray:@[@"-o", [build stringByAppendingPathComponent:dylibName]]];
         [commands addObject:link];
         TMCLog(log, "source count=%lu; compile all objects, then link once\n", (unsigned long)projectSources.count);
-        NSString *inputFingerprint=TFAIBuildInputFingerprint(projectDirectory,config);NSString *checkpointCache=self.checkpointCacheDirectory?:[NSSearchPathForDirectoriesInDomains(NSCachesDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"DylixBuildCheckpoints"];
+        NSString *inputFingerprint=TMCBuildInputFingerprint(projectDirectory,config);NSString *checkpointCache=self.checkpointCacheDirectory?:[NSSearchPathForDirectoriesInDomains(NSCachesDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"ZenithBuildCheckpoints"];
         NSMutableArray *results = [NSMutableArray array];
         BOOL compileFailed = NO;
         if(invalidFramework)compileFailed=YES;
@@ -800,10 +786,10 @@ extern UIViewController *TMCStorageBackup258Regression(void);
             dispatch_async(dispatch_get_main_queue(), ^{ self.console.text = label;if(self.buildProgress)self.buildProgress(label,(double)progress/MAX(1,commands.count)); });
             NSString *command = [arguments componentsJoinedByString:@" "];
             TMCLog(log, "\n$ %s\n", command.UTF8String); fflush(log);
-            BOOL objectStep=progress<compileSources.count;NSString *objectPath=objectStep?objects[progress]:nil;BOOL reused=objectStep&&TFAIBuildRestoreObject(inputFingerprint,arguments,projectDirectory,build,objectPath,checkpointCache);
+            BOOL objectStep=progress<compileSources.count;NSString *objectPath=objectStep?objects[progress]:nil;BOOL reused=objectStep&&TMCBuildRestoreObject(inputFingerprint,arguments,projectDirectory,build,objectPath,checkpointCache);
             int status = reused?0:runTool(arguments, input, log);
             if(reused)TMCLog(log,"RESUMED verified object checkpoint\n");
-            if(status==0&&objectStep&&!reused)TFAIBuildSaveObject(inputFingerprint,arguments,projectDirectory,build,objectPath,checkpointCache);
+            if(status==0&&objectStep&&!reused)TMCBuildSaveObject(inputFingerprint,arguments,projectDirectory,build,objectPath,checkpointCache);
             TMCLog(log, "\nexit=%d\n", status); fflush(log);
             NSUInteger step = results.count;
             [results addObject:@{@"command": command, @"exit": @(status), @"reusedCheckpoint":@(reused), @"stage":step < compileSources.count ? @"compile" : @"link", @"source":step < compileSources.count ? compileSources[step] : @"كل الأشياء"}];
@@ -906,12 +892,9 @@ extern UIViewController *TMCStorageBackup258Regression(void);
 @end
 
 #if TARGET_OS_SIMULATOR
-#include "../tests/RemoteSimulatorRegression.inc"
 #endif
 @interface AppDelegate : UIResponder <UIApplicationDelegate>
 @property(nonatomic) UIWindow *window;
-@property(nonatomic) BOOL restoringData;
-@property(nonatomic) NSURL *pendingRestoreURL;
 @property(nonatomic) BOOL interfaceStarted;
 - (BOOL)startInterfaceWithOptions:(NSDictionary *)options;
 @end
@@ -942,36 +925,19 @@ extern UIViewController *TMCStorageBackup258Regression(void);
 }
 @end
 @implementation AppDelegate
-- (void)openBuildQueueFromNotification:(NSNotification *)note{UIViewController *root=self.window.rootViewController;if(root.presentedViewController)return;if([root isKindOfClass:UITabBarController.class])root=[(UITabBarController *)root selectedViewController];if([root isKindOfClass:UINavigationController.class])[(UINavigationController *)root pushViewController:TFAIBuildQueueController() animated:YES];}
-- (void)openAIFromNotification:(NSNotification *)note{TMCOpenAIConversation(self.window.rootViewController,note.userInfo[@"sessionID"],note.userInfo[@"projectID"]);}
-- (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey,id> *)options {if(self.restoringData){self.pendingRestoreURL=url;return YES;}if(url.isFileURL){TFIncomingReceive(self.window.rootViewController,url);return YES;}if(([url.scheme isEqual:@"zenithstudio"]||[url.scheme isEqual:@"zenithstudio"]||[url.scheme isEqual:@"dylix"]||[url.scheme isEqual:@"tweakforge"])&&[url.host isEqual:@"ai"]){TMCOpenAIConversation(self.window.rootViewController,nil,nil);return YES;}if(([url.scheme isEqual:@"zenithstudio"]||[url.scheme isEqual:@"zenithstudio"]||[url.scheme isEqual:@"dylix"]||[url.scheme isEqual:@"tweakforge"])&&[url.host isEqual:@"incoming"]){TFIncomingDrain(self.window.rootViewController);return YES;}return NO;}
-- (void)applicationDidBecomeActive:(UIApplication *)application {if(!self.restoringData)TFIncomingDrain(self.window.rootViewController);}
+- (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey,id> *)options {if(url.isFileURL){TFIncomingReceive(self.window.rootViewController,url);return YES;}if(([url.scheme isEqual:@"zenithstudio"]||[url.scheme isEqual:@"dylix"]||[url.scheme isEqual:@"tweakforge"])&&[url.host isEqual:@"incoming"]){TFIncomingDrain(self.window.rootViewController);return YES;}return NO;}
+- (void)applicationDidBecomeActive:(UIApplication *)application {TFIncomingDrain(self.window.rootViewController);}
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
-    // BGTask handlers must be registered before this method returns, before scene connection.
-    TFAIBackgroundRegister();
     return YES;
 }
 - (BOOL)startInterfaceWithOptions:(NSDictionary *)options {
     if (self.interfaceStarted) return YES;
     self.interfaceStarted = YES;
-    NSString *pending=[NSHomeDirectory() stringByAppendingPathComponent:@"المكتبة/دعم التطبيقات/DylixRestore/pending.json"];
-    if(![NSFileManager.defaultManager fileExistsAtPath:pending])return [self finishLaunching:options];
-    self.restoringData=YES;
-    // Return to UIKit immediately: large restores must not trigger the launch watchdog.
-    NSAssert(self.window.windowScene, @"مركب من طراز UIWindowScene مطلوب قبل البدء");
-    UIViewController *loading=[UIViewController new];loading.view.backgroundColor=UIColor.systemBackgroundColor;
-    UILabel *label=[UILabel new];label.text=@"بيانات (ديلكس) المُعادِدة، لا تُغلق";label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];label.translatesAutoresizingMaskIntoConstraints=NO;
-    UIActivityIndicatorView *spinner=[[UIActivityIndicatorView alloc]initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];spinner.translatesAutoresizingMaskIntoConstraints=NO;[spinner startAnimating];
-    [loading.view addSubview:label];[loading.view addSubview:spinner];
-    [NSLayoutConstraint activateConstraints:@[[label.centerXAnchor constraintEqualToAnchor:loading.view.centerXAnchor],[label.centerYAnchor constraintEqualToAnchor:loading.view.centerYAnchor],[spinner.centerXAnchor constraintEqualToAnchor:loading.view.centerXAnchor],[spinner.bottomAnchor constraintEqualToAnchor:label.topAnchor constant:-20]]];
-    self.window.rootViewController=loading;[self.window makeKeyAndVisible];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{NSError *error=nil;DXBackupApplyPending(NSHomeDirectory(),&error);dispatch_async(dispatch_get_main_queue(),^{self.restoringData=NO;NSMutableDictionary *launch=[options mutableCopy]?:[NSMutableDictionary new];if(self.pendingRestoreURL)launch[UIApplicationLaunchOptionsURLKey]=self.pendingRestoreURL;self.pendingRestoreURL=nil;[self finishLaunching:launch];if(error){UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"استرداد البيانات" message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];[alert addAction:[UIAlertAction actionWithTitle:@"حسناً" style:UIAlertActionStyleDefault handler:nil]];[self.window.rootViewController presentViewController:alert animated:YES completion:nil];}});});
-    return YES;
+    return [self finishLaunching:options];
 }
 - (BOOL)finishLaunching:(NSDictionary *)options {
-    [DXRemoteService shared];[UIView appearance].semanticContentAttribute=UISemanticContentAttributeForceRightToLeft;
-    TFAINotificationsRegister();[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(openBuildQueueFromNotification:) name:@"TFAIOpenBuildQueue" object:nil];[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(openAIFromNotification:) name:@"TFAIOpenConversation" object:nil];
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"StudioTheme":@1, @"StudioFont":@14, @"StudioSDKVersion":@"16.4", @"StudioDeploymentTarget":@"15.0"}];
+    [UIView appearance].semanticContentAttribute=UISemanticContentAttributeForceRightToLeft;
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"StudioTheme":@1, @"StudioFont":@14, @"StudioSDKVersion":@"26.0", @"StudioDeploymentTarget":@"15.0"}];
     NSAssert(self.window.windowScene, @"مركب من طراز UIWindowScene مطلوب قبل البدء");
     self.window.tintColor=[UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *trait){return trait.userInterfaceStyle==UIUserInterfaceStyleDark?[UIColor colorWithRed:0.789 green:0.789 blue:0.789 alpha:1]:[UIColor colorWithRed:0.322 green:0.322 blue:0.322 alpha:1];}];
     NSString *documents=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
@@ -982,60 +948,8 @@ extern UIViewController *TMCStorageBackup258Regression(void);
     BOOL testing = [NSProcessInfo.processInfo.arguments containsObject:@"--self-test"] || [NSProcessInfo.processInfo.arguments containsObject:@"--self-test-project"];
     self.window.rootViewController = testing ? [[TMCNavigationController alloc] initWithRootViewController:[CompilerController new]] : TMCStudioRoot();
 #if TARGET_OS_SIMULATOR
-#if DYLIX_HAS_INTEGRATION165
-    extern UIViewController *DXIntegration165Controller(void);
-    if([NSProcessInfo.processInfo.arguments containsObject:@"--integration165-tests"])self.window.rootViewController=[[TMCNavigationController alloc]initWithRootViewController:DXIntegration165Controller()];
-#endif
-    if([NSProcessInfo.processInfo.arguments containsObject:@"--session239"]){extern UIViewController *TMCSessionArchive239Regression(void);self.window.rootViewController=TMCSessionArchive239Regression();}
-    if([NSProcessInfo.processInfo.arguments containsObject:@"--data-settings237"]){extern UIViewController *TMCData237SettingsRegression(void);self.window.rootViewController=TMCData237SettingsRegression();}
-    if([NSProcessInfo.processInfo.arguments containsObject:@"--ui235-tests"]){extern UIViewController *TMCChatNavigation235Regression(void);self.window.rootViewController=TMCChatNavigation235Regression();}
-    extern UIViewController *TFAIAgent163Regression(void);
-    extern UIViewController *TFAIToolRegistry164Regression(void);
-    if([NSProcessInfo.processInfo.arguments containsObject:@"--registry164-tests"])self.window.rootViewController=[[TMCNavigationController alloc]initWithRootViewController:TFAIToolRegistry164Regression()];
-    if([NSProcessInfo.processInfo.arguments containsObject:@"--agent163-tests"])self.window.rootViewController=[[TMCNavigationController alloc]initWithRootViewController:TFAIAgent163Regression()];
-    if([NSProcessInfo.processInfo.arguments containsObject:@"--persona-test"]){extern UIViewController *TFAIPersonaController(void);self.window.rootViewController=[[TMCNavigationController alloc]initWithRootViewController:TFAIPersonaController()];}
-    if([NSProcessInfo.processInfo.arguments containsObject:@"--remote-test"])self.window.rootViewController=[[TMCNavigationController alloc]initWithRootViewController:DXRemoteSettingsController()];
-    if([NSProcessInfo.processInfo.arguments containsObject:@"--remote-regression"])self.window.rootViewController=[[TMCNavigationController alloc]initWithRootViewController:DXRemoteRegressionController()];
-    if([NSProcessInfo.processInfo.arguments containsObject:@"--flex-sync-test"]){extern UIViewController *TMCFlexSessionSyncRegression(void);self.window.rootViewController=TMCFlexSessionSyncRegression();}
-    extern UIViewController *TFAIShare114Regression(void);
-    extern UIViewController *TFAIFile135Regression(void);
-    if([NSProcessInfo.processInfo.arguments containsObject:@"--ai-files135-test"])self.window.rootViewController=[[TMCNavigationController alloc]initWithRootViewController:TFAIFile135Regression()];
-    extern UIViewController *TFAIWorkspace133Regression(void);
-    if([NSProcessInfo.processInfo.arguments containsObject:@"--ai-workspace133-test"])self.window.rootViewController=[[TMCNavigationController alloc]initWithRootViewController:TFAIWorkspace133Regression()];
-    extern UIViewController *TFAIRender122Regression(void);
-    if([NSProcessInfo.processInfo.arguments containsObject:@"--ai-render122-test"])
-        self.window.rootViewController=[[TMCNavigationController alloc]initWithRootViewController:TFAIRender122Regression()];
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--ai-share144-test"]){extern UIViewController *TFAIShare144Regression(void);self.window.rootViewController=TFAIShare144Regression();}
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--ai-share114-test"])
-        self.window.rootViewController=TFAIShare114Regression();
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--ai-audio110-test"])
-        self.window.rootViewController=TFAIAudio110Regression();
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--ai-recovery110-test"])
-        self.window.rootViewController=TFAIRecovery110Regression();
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--ai-attachments108-test"])
-        self.window.rootViewController=TFAIAttachments108Regression();
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--ai-composer209-test"])
-        self.window.rootViewController=TFAIComposer209Regression();
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--ai-v2-test"])
-        self.window.rootViewController=TFAIV2Regression();
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--ai-controls-visual-test"])
-        self.window.rootViewController=[[TMCNavigationController alloc] initWithRootViewController:TFAIControlsVisualRegression()];
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--ai-probe-visual-test"])
-        self.window.rootViewController=[[TMCNavigationController alloc] initWithRootViewController:TFAIProbeVisualRegression()];
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--ai-chat93-test"])
-        self.window.rootViewController=[[TMCNavigationController alloc] initWithRootViewController:TFAIChat93Regression()];
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--ai-visual-test"])
-        self.window.rootViewController=[[TMCNavigationController alloc] initWithRootViewController:TFAIVisualRegression()];
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--ai-approval-visual-test"])
-        self.window.rootViewController=[[TMCNavigationController alloc] initWithRootViewController:TFAIApprovalVisualRegression()];
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--ai-integration-test"])
-        self.window.rootViewController=[[TMCNavigationController alloc] initWithRootViewController:TFAIIntegrationRegression()];
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--maintenance-test"])
+    if([NSProcessInfo.processInfo.arguments containsObject:@"--maintenance-test"])
         self.window.rootViewController=[[TMCNavigationController alloc] initWithRootViewController:TMCMaintenanceRegression()];
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--storage258-test"])
-        self.window.rootViewController=TMCStorageBackup258Regression();
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--storage-test"])
-        self.window.rootViewController=[[TMCNavigationController alloc] initWithRootViewController:TMCStorageController()];
     else if([NSProcessInfo.processInfo.arguments containsObject:@"--settings-test"])
         self.window.rootViewController=[[TMCNavigationController alloc] initWithRootViewController:TMCStudioSettingsRegression()];
     else if([NSProcessInfo.processInfo.arguments containsObject:@"--git-automation-test"])
@@ -1044,8 +958,6 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         self.window.rootViewController=[[TMCNavigationController alloc] initWithRootViewController:TMCStudioFileActionsRegression()];
     else if([NSProcessInfo.processInfo.arguments containsObject:@"--git-ui-test"])
         self.window.rootViewController=[[TMCNavigationController alloc] initWithRootViewController:TMCGitRegression()];
-    else if([NSProcessInfo.processInfo.arguments containsObject:@"--about-test"])
-        self.window.rootViewController=[[TMCNavigationController alloc] initWithRootViewController:TMCStudioAboutRegression()];
     else if([NSProcessInfo.processInfo.arguments containsObject:@"--repair-sheet-test"]||[NSProcessInfo.processInfo.arguments containsObject:@"--repair-confirm-test"])
         self.window.rootViewController=[[TMCNavigationController alloc] initWithRootViewController:TMCStudioRepairRegression()];
     else if([NSProcessInfo.processInfo.arguments containsObject:@"--project-settings-sheet-test"])
@@ -1060,7 +972,6 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         self.window.rootViewController=[[TMCNavigationController alloc] initWithRootViewController:TMCStudioEditorRegression()];
 #endif
     [self.window makeKeyAndVisible];
-    DXAppUpdateOnLaunch(self.window.rootViewController);
     NSURL *incoming=options[UIApplicationLaunchOptionsURLKey];if(incoming)dispatch_async(dispatch_get_main_queue(),^{TFIncomingReceive(self.window.rootViewController,incoming);});
     return YES;
 }

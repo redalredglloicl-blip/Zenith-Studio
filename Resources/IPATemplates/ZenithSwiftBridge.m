@@ -31,7 +31,7 @@ static NSString *ZenithNativeTitle(void) { return [NSUserDefaults.standardUserDe
     NSUInteger i=index.unsignedIntegerValue; if(i<ZenithNativeControls().count&&[ZenithNativeControls()[i] isKindOfClass:UILabel.class])[(UILabel *)ZenithNativeControls()[i] setText:text ?: @""];
 }
 + (void)button:(NSString *)title action:(void (^)(void))callback {
-    UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];[button setTitle:title ?: @"زر" forState:UIControlStateNormal];button.backgroundColor=[UIColor colorWithWhite:0.14 alpha:1];button.layer.cornerRadius=10;button.layer.borderWidth=1.5;button.layer.borderColor=UIColor.systemRedColor.CGColor;[button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];[button.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;
+    UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];[button setTitle:title ?: @"زر" forState:UIControlStateNormal];button.backgroundColor=[UIColor colorWithWhite:0.14 alpha:1];button.layer.cornerRadius=10;button.layer.borderWidth=1.5;button.layer.borderColor=UIColor.systemGrayColor.CGColor;[button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];[button.heightAnchor constraintGreaterThanOrEqualToConstant:48].active=YES;
     ZenithNativeButtonTarget *target=[ZenithNativeButtonTarget new];target.callback=callback;[ZenithNativeTargets() addObject:target];[button addTarget:target action:@selector(invoke) forControlEvents:UIControlEventTouchUpInside];[ZenithNativeControls() addObject:button];
 }
 + (NSNumber *)textField:(NSString *)placeholder {

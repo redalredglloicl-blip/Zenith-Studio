@@ -19,7 +19,7 @@
 @property(nonatomic) BOOL hasBuilt;
 @property(atomic) BOOL cancelRequested;
 @property(nonatomic,copy) void (^buildProgress)(NSString *,double);
-// nil keeps manual-build checkpoint behavior; AI sets a session-only namespace.
+// nil keeps manual-build checkpoint behavior; callers may set a local namespace.
 @property(nonatomic,copy) NSString *checkpointCacheDirectory;
 @property(nonatomic) NSString *pendingImportedProject;
 @property(nonatomic,copy) void (^importCompletion)(NSString *path);

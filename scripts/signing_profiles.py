@@ -33,13 +33,13 @@ def entitlements_for(profile, bundle_id):
     return rights
 
 
-def signing_plan(bundle_id, main, share, activity):
-    profiles = [main, share, activity]
-    ids = [bundle_id, bundle_id + '.share', bundle_id + '.activity']
+def signing_plan(bundle_id, main, share):
+    profiles = [main, share]
+    ids = [bundle_id, bundle_id + '.share']
     rights = [entitlements_for(p, b) for p, b in zip(profiles, ids)]
     teams = [p.get('TeamIdentifier', []) for p in profiles]
     if not teams[0] or any(t != teams[0] for t in teams[1:]):
-        raise ValueError('主应用与扩展必须属于同一签名团队。')
+        raise ValueError('主应用与分享扩展必须属于同一签名团队。')
     common = set(rights[0].get('com.apple.security.application-groups', [])) & set(rights[1].get('com.apple.security.application-groups', []))
     if not common:
         raise ValueError('主应用和分享扩展的描述文件没有共同 App Group，无法传递分享文件。')

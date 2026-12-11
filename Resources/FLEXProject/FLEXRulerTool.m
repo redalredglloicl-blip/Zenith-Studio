@@ -43,12 +43,12 @@
 - (void)setupUI {
     // 水平线
     self.horizontalLine = [[UIView alloc] init];
-    self.horizontalLine.backgroundColor = [UIColor redColor];
+    self.horizontalLine.backgroundColor = [UIColor grayColor];
     [self addSubview:self.horizontalLine];
     
     // 垂直线
     self.verticalLine = [[UIView alloc] init];
-    self.verticalLine.backgroundColor = [UIColor redColor];
+    self.verticalLine.backgroundColor = [UIColor grayColor];
     [self addSubview:self.verticalLine];
     
     // 信息标签

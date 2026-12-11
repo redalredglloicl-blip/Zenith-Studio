@@ -197,9 +197,9 @@
     
     // 创建新的高亮视图
     self.highlightView = [[UIView alloc] initWithFrame:view.frame];
-    self.highlightView.backgroundColor = [[UIColor systemRedColor] colorWithAlphaComponent:0.3];
+    self.highlightView.backgroundColor = [[UIColor systemGrayColor] colorWithAlphaComponent:0.3];
     self.highlightView.layer.borderWidth = 2;
-    self.highlightView.layer.borderColor = [UIColor systemRedColor].CGColor;
+    self.highlightView.layer.borderColor = [UIColor systemGrayColor].CGColor;
     self.highlightView.userInteractionEnabled = NO;
     
     // 添加到父视图中

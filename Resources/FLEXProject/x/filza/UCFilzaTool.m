@@ -224,14 +224,14 @@ static NSString *UCFilzaSymbolNameForFilePath(NSString *path, BOOL isDirectory) 
 }
 
 static UIColor *UCFilzaTintColorForFilePath(NSString *path, BOOL isDirectory) {
-    if (isDirectory) return UIColor.systemYellowColor;
+    if (isDirectory) return UIColor.systemGrayColor;
     if (UCFilzaIsAssetsCarPath(path)) return UIColor.systemBrownColor;
     if (UCFilzaIsSQLitePath(path)) return UIColor.systemIndigoColor;
     if (UCFilzaIsZIPPath(path)) return UIColor.systemMintColor;
     if (UCFilzaIsImagePath(path)) return UIColor.systemPinkColor;
     if (UCFilzaIsAudioPath(path)) return UIColor.systemPurpleColor;
-    if (UCFilzaIsVideoPath(path)) return UIColor.systemRedColor;
-    if (UCFilzaIsPDFPath(path)) return UIColor.systemOrangeColor;
+    if (UCFilzaIsVideoPath(path)) return UIColor.systemGrayColor;
+    if (UCFilzaIsPDFPath(path)) return UIColor.systemGrayColor;
     return UIColor.systemBlueColor;
 }
 
@@ -1136,7 +1136,7 @@ static void UCFilzaInstallCoreUIHooks(void) {
         cell.textLabel.text = entry[@"title"];
         cell.detailTextLabel.text = entry[@"subtitle"];
         if ([entry[@"action"] isEqualToString:@"clearCache"]) {
-            cell.textLabel.textColor = UIColor.systemRedColor;
+            cell.textLabel.textColor = UIColor.systemGrayColor;
         }
     }
 
@@ -1153,7 +1153,7 @@ static void UCFilzaInstallCoreUIHooks(void) {
         if (image) {
             cell.imageView.image = image;
             if ([entry[@"action"] isEqualToString:@"clearCache"]) {
-                cell.imageView.tintColor = UIColor.systemRedColor;
+                cell.imageView.tintColor = UIColor.systemGrayColor;
             } else if ([entry[@"action"] isEqualToString:@"appInfo"]) {
                 cell.imageView.tintColor = UIColor.systemBlueColor;
             } else {
@@ -2091,8 +2091,8 @@ static vm_size_t UCFilzaMemoryUsage(void) {
     if (isLoading) {
         cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
     } else if (destructive) {
-        cell.textLabel.textColor = UIColor.systemRedColor;
-        cell.detailTextLabel.textColor = UIColor.systemRedColor;
+        cell.textLabel.textColor = UIColor.systemGrayColor;
+        cell.detailTextLabel.textColor = UIColor.systemGrayColor;
     } else {
         cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
         cell.textLabel.textColor = UIColor.labelColor;
@@ -2602,7 +2602,7 @@ static vm_size_t UCFilzaMemoryUsage(void) {
         }]];
         [self presentViewController:alert animated:YES completion:nil];
     }];
-    rename.backgroundColor = UIColor.systemOrangeColor;
+    rename.backgroundColor = UIColor.systemGrayColor;
 
     UIContextualAction *deleteAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
                                                                                title:@"删除"
@@ -3318,7 +3318,7 @@ static vm_size_t UCFilzaMemoryUsage(void) {
 
     if (@available(iOS 13.0, *)) {
         NSString *symbolName = isDirectory ? @"folder.fill" : UCFilzaSymbolNameForFilePath(item[@"name"], NO);
-        UIColor *color = isDirectory ? UIColor.systemYellowColor : UCFilzaTintColorForFilePath(item[@"name"], NO);
+        UIColor *color = isDirectory ? UIColor.systemGrayColor : UCFilzaTintColorForFilePath(item[@"name"], NO);
         cell.imageView.image = [UIImage systemImageNamed:symbolName];
         cell.imageView.tintColor = color;
     }
@@ -3938,7 +3938,7 @@ static UIImage *UCFilzaPreviewImageForCarAsset(NSString *filePath, NSString *ass
     [removeButton setTitle:@"清除替换图" forState:UIControlStateNormal];
     [removeButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
     removeButton.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
-    removeButton.backgroundColor = UIColor.systemOrangeColor;
+    removeButton.backgroundColor = UIColor.systemGrayColor;
     removeButton.layer.cornerRadius = 12.0;
     [removeButton addTarget:self action:@selector(removeReplacementTapped) forControlEvents:UIControlEventTouchUpInside];
 
@@ -4281,7 +4281,7 @@ static UIImage *UCFilzaPreviewImageForCarAsset(NSString *filePath, NSString *ass
 
     UIButton *importButton = [self actionButtonWithTitle:@"替换导入 assets.car" color:UIColor.systemBlueColor action:@selector(importReplacementTapped)];
     UIButton *browseButton = [self actionButtonWithTitle:@"查看图片资源 / 替换单图" color:UIColor.systemTealColor action:@selector(browseAssetsTapped)];
-    UIButton *backupButton = [self actionButtonWithTitle:@"备份当前 assets.car" color:UIColor.systemOrangeColor action:@selector(backupTapped)];
+    UIButton *backupButton = [self actionButtonWithTitle:@"备份当前 assets.car" color:UIColor.systemGrayColor action:@selector(backupTapped)];
     UIButton *editButton = [self actionButtonWithTitle:@"HEX 查看 / 编辑" color:UIColor.systemPurpleColor action:@selector(openHexEditorTapped)];
     UIButton *shareButton = [self actionButtonWithTitle:@"分享当前文件" color:UIColor.systemGreenColor action:@selector(shareTapped)];
 

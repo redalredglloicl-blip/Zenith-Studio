@@ -1,18 +1,19 @@
 #import "SDKResources.h"
 #import "ArchiveImport.h"
-#import "AI/Resources/DXResourceStore.h"
+#import "Terminal/DXResourceStore.h"
 #import <CommonCrypto/CommonDigest.h>
 
 static NSError *SDKError(NSString *message){return [NSError errorWithDomain:@"TweakForgeSDK" code:4 userInfo:@{NSLocalizedDescriptionKey:message}];}
 NSDictionary *TMCSDKBuildSettings(NSDictionary *config,NSUserDefaults *defaults,NSError **error){
- id sdk=config[@"sdkVersion"]?:[defaults objectForKey:@"StudioSDKVersion"]?:@"16.4";
+ id sdk=config[@"sdkVersion"]?:[defaults objectForKey:@"StudioSDKVersion"]?:@"26.0";
+ if(!config[@"sdkVersion"]&&[sdk isEqual:@"16.4"]&&![defaults boolForKey:@"StudioSDKVersionExplicit"])sdk=@"26.0";
  id minimum=config[@"deploymentTarget"]?:[defaults objectForKey:@"StudioDeploymentTarget"]?:@"15.0";
  if(![sdk isKindOfClass:NSString.class]||![@[@"16.4",@"26.0"] containsObject:sdk]){if(error)*error=SDKError(@"اختر SDK iOS 16.4 أو 26.0.");return nil;}
  NSRegularExpression *versionPattern=[NSRegularExpression regularExpressionWithPattern:@"^[0-9]{1,2}\\.[0-9]{1,2}(?:\\.[0-9]{1,2})?$" options:0 error:nil];
  if(![minimum isKindOfClass:NSString.class]||![versionPattern firstMatchInString:minimum options:0 range:NSMakeRange(0,[minimum length])])minimum=@"15.0"; if([minimum compare:@"12.0" options:NSNumericSearch]==NSOrderedAscending)minimum=@"12.0"; if([minimum compare:sdk options:NSNumericSearch]==NSOrderedDescending)minimum=sdk;
  return @{@"sdkVersion":sdk,@"deploymentTarget":minimum};
 }
-NSString *TMCPrepareSDK(NSBundle *bundle,NSString *cacheRoot,NSError **error){return TMCPrepareSelectedSDK(bundle,cacheRoot,@"16.4",error);}
+NSString *TMCPrepareSDK(NSBundle *bundle,NSString *cacheRoot,NSError **error){return TMCPrepareSelectedSDK(bundle,cacheRoot,@"26.0",error);}
 NSString *TMCPrepareSelectedSDK(NSBundle *bundle, NSString *cacheRoot, NSString *version,NSError **error) {
     if(![@[@"16.4",@"26.0"] containsObject:version]){if(error)*error=SDKError(@"النسخة الداخلية من SDK");return nil;}
     @synchronized(NSBundle.class) {

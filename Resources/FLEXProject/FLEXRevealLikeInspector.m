@@ -281,7 +281,7 @@
         UIView *originalView = objc_getAssociatedObject(layer, @"originalView");
         if (originalView == view) {
             layer.layer.borderWidth = 3;
-            layer.layer.borderColor = [UIColor systemRedColor].CGColor;
+            layer.layer.borderColor = [UIColor systemGrayColor].CGColor;
             break;
         }
     }
@@ -331,7 +331,7 @@
 
 - (void)drawConstraintLine:(NSLayoutConstraint *)constraint {
     UIView *line = [[UIView alloc] init];
-    line.backgroundColor = [UIColor systemOrangeColor];
+    line.backgroundColor = [UIColor systemGrayColor];
     
     // 简化的约束线绘制
     CGRect firstFrame = [(UIView *)constraint.firstItem frame];
@@ -371,7 +371,7 @@
             lineFrame = CGRectMake(firstFrame.origin.x, firstFrame.origin.y, firstFrame.size.width, firstFrame.size.height);
             line.alpha = 0.5;
             line.layer.borderWidth = 1;
-            line.layer.borderColor = [UIColor systemOrangeColor].CGColor;
+            line.layer.borderColor = [UIColor systemGrayColor].CGColor;
             line.backgroundColor = [UIColor clearColor];
             break;
         }
@@ -387,7 +387,7 @@
 - (void)addConstraintLabel:(NSLayoutConstraint *)constraint {
     UILabel *label = [[UILabel alloc] init];
     label.font = [UIFont systemFontOfSize:10];
-    label.textColor = [UIColor systemOrangeColor];
+    label.textColor = [UIColor systemGrayColor];
     label.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.7];
     
     // 简化的约束描述
@@ -502,7 +502,7 @@
 - (UILabel *)createMeasurementLabel {
     UILabel *label = [[UILabel alloc] init];
     label.font = [UIFont systemFontOfSize:12];
-    label.textColor = [UIColor systemRedColor];
+    label.textColor = [UIColor systemGrayColor];
     label.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.8];
     label.textAlignment = NSTextAlignmentCenter;
     label.layer.cornerRadius = 4;
@@ -515,12 +515,12 @@
     
     // 水平十字线
     UIView *horizontalLine = [[UIView alloc] initWithFrame:CGRectMake(0, CGRectGetMidY(frame), [UIScreen mainScreen].bounds.size.width, 1)];
-    horizontalLine.backgroundColor = [UIColor systemRedColor];
+    horizontalLine.backgroundColor = [UIColor systemGrayColor];
     [self.measurementsOverlay addSubview:horizontalLine];
     
     // 垂直十字线
     UIView *verticalLine = [[UIView alloc] initWithFrame:CGRectMake(CGRectGetMidX(frame), 0, 1, [UIScreen mainScreen].bounds.size.height)];
-    verticalLine.backgroundColor = [UIColor systemRedColor];
+    verticalLine.backgroundColor = [UIColor systemGrayColor];
     [self.measurementsOverlay addSubview:verticalLine];
 }
 
@@ -633,10 +633,10 @@
     
     // 预设颜色选项
     NSArray *colors = @[
-        @{@"name": @"红色", @"color": [UIColor redColor]},
+        @{@"name": @"红色", @"color": [UIColor grayColor]},
         @{@"name": @"绿色", @"color": [UIColor greenColor]},
         @{@"name": @"蓝色", @"color": [UIColor blueColor]},
-        @{@"name": @"黄色", @"color": [UIColor yellowColor]},
+        @{@"name": @"黄色", @"color": [UIColor grayColor]},
         @{@"name": @"透明", @"color": [UIColor clearColor]},
     ];
     
@@ -721,7 +721,7 @@
 - (void)highlightEditingView:(UIView *)view {
     // 实现编辑视图高亮
     view.layer.borderWidth = 2;
-    view.layer.borderColor = [UIColor systemRedColor].CGColor;
+    view.layer.borderColor = [UIColor systemGrayColor].CGColor;
 }
 
 - (void)showEditingHint {

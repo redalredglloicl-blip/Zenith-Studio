@@ -124,7 +124,7 @@
                 self.textView.text = header;
             } else {
                 self.textView.text = [NSString stringWithFormat:@"// 错误: 无法找到类 %@ 的头文件\n// 请确认类名是否正确", self.className];
-                self.textView.textColor = [UIColor redColor];
+                self.textView.textColor = [UIColor grayColor];
             }
         });
     });

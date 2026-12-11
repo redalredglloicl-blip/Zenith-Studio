@@ -112,7 +112,7 @@
         [self.selectedViewDescriptionContainer addSubview:self.selectedViewDescriptionSafeAreaContainer];
         
         self.selectedViewColorIndicator = [UIView new];
-        self.selectedViewColorIndicator.backgroundColor = UIColor.redColor;
+        self.selectedViewColorIndicator.backgroundColor = UIColor.grayColor;
         [self.selectedViewDescriptionSafeAreaContainer addSubview:self.selectedViewColorIndicator];
         
         self.selectedViewDescriptionLabel = [UILabel new];

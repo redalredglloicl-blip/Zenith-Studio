@@ -190,7 +190,7 @@
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     
     if ([option[@"destructive"] boolValue]) {
-        cell.textLabel.textColor = [UIColor systemRedColor];
+        cell.textLabel.textColor = [UIColor systemGrayColor];
     }
     
     return cell;

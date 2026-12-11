@@ -1,8 +1,6 @@
 #import "GitPATGuide.h"
-#import "HelpArticle.h"
 UIViewController *TMCGitPATGuideController(void){
- NSString *path=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"GitHelp/PATGuide.json"];
- NSData *data=[NSData dataWithContentsOfFile:path];NSDictionary *guide=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
- NSArray *chapters=[guide[@"sections"] isKindOfClass:NSArray.class]?guide[@"sections"]:@[@{@"title":@"التعليم يفشل",@"text":@"يرجى إعادة تركيب حزمة التركيب الكاملة أو النظر في الوثيقة الرسمية PAT GitHub/ Gitee/ GitLab."}];
- return TMCHelpArticle(@"كيفية الحصول على أفضل التقنيات",@"اتصل بمستودعك. الإذن بالاختيار حسب الخطوة، اختلقوا، ثم العودة إلى Dylix لإضافة رقم الحساب.",@"key.horizontal",chapters);
+ UIViewController *page=[UIViewController new];page.title=@"إعداد GitHub";page.view.backgroundColor=UIColor.systemBackgroundColor;
+ UILabel *label=[UILabel new];label.translatesAutoresizingMaskIntoConstraints=NO;label.numberOfLines=0;label.textAlignment=NSTextAlignmentNatural;label.textColor=UIColor.secondaryLabelColor;label.text=@"أنشئ رمز وصول شخصياً بصلاحية المستودعات، ثم أدخله في إعداد الحساب.";[page.view addSubview:label];
+ [NSLayoutConstraint activateConstraints:@[[label.leadingAnchor constraintEqualToAnchor:page.view.layoutMarginsGuide.leadingAnchor],[label.trailingAnchor constraintEqualToAnchor:page.view.layoutMarginsGuide.trailingAnchor],[label.centerYAnchor constraintEqualToAnchor:page.view.centerYAnchor]]];return page;
 }

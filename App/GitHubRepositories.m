@@ -20,23 +20,32 @@ static NSError *GHError(NSString *message){return [NSError errorWithDomain:@"Twe
  if(self.isGitee){if([method isEqual:@"GET"]){NSMutableArray *query=[url.queryItems mutableCopy]?:[NSMutableArray new];[query addObject:[NSURLQueryItem queryItemWithName:@"access_token" value:token]];url.queryItems=query;}else{if(!payload)payload=[NSMutableDictionary new];payload[@"access_token"]=token;}}
  NSMutableURLRequest *r=[NSMutableURLRequest requestWithURL:url.URL];r.HTTPMethod=method;
  if(!self.isGitee){[r setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];[r setValue:@"2022-11-28" forHTTPHeaderField:@"X-GitHub-Api-Version"];}
- [r setValue:self.isGitee?@"application/json":@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];[r setValue:@"Dylix" forHTTPHeaderField:@"User-Agent"];
+ [r setValue:self.isGitee?@"application/json":@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];[r setValue:@"Zenith Studio" forHTTPHeaderField:@"User-Agent"];
  if(payload){r.HTTPBody=[NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];[r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];}
 
- [[self.session dataTaskWithRequest:r completionHandler:^(NSData *data,NSURLResponse *response,NSError *error){if(error){completion(nil,GHError([NSString stringWithFormat:@"لم يكتمل الاتصال بشركة %@. يرجى التحقق من الشبكة ومحاولة مرة أخرى. إذا كانت العملية ساعات إضافية، أوّل تجديد قائمة المستودعات لتأكيد النتيجة وتجنب الإنشاء مرة أخرى.",self.serviceName]));return;}NSInteger status=[(NSHTTPURLResponse *)response statusCode];if(status<200||status>=300){NSString *message=status==401?@"GitHub authentication failed: يجوز أن تنتهي مدة خدمة الموظفين أو سحبها، يرجى تحديث حساب الخدمة.":status==403?@"GitHub Denied هذا الإجراء: تحقق من مدى التخزين، الحصول على إذن بالمستودع، حدود ترددات API. PAT Creates a personal repository usually requires Admination write permission؛ يلزم أيضا الحصول على إذن بالكتابة لاحقا.":status==422?@"لم يكتمل إنشاء مستودعات: يجوز شغل الاسم أو عدم الوفاء بمتطلبات GitHub. يرجى تجديد القائمة للتحقق من المستودعات الموجودة أو استخدام أسماء أخرى.":status==404?@"لم يعثر على مورد GitHub أو هذا الحساب ليس له حقوق في الوصول.":status==429?@"حاول مرة أخرى لاحقاً.":@"خدمة GitHub لم تعمل بعد، يرجى محاولة مرة أخرى في وقت لاحق.";if(self.isGitee){message=[message stringByReplacingOccurrencesOfString:@"GitHub" withString:@"Gitee"];if(status==403)message=@"Gitee Denied هذا الإجراء: دخول مخزن الحسابات، نطاقات المشاريع المكشوفة، الحد الأقصى للحساب أو الحد الأقصى للتردد.";}completion(nil,GHError(message));return;}if(data.length>10*1024*1024){completion(nil,GHError(@"بيانات المستودعات (زكس كيز) كبيرة جداً، رجاءً حاول لاحقاً."));return;}id value=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];if(!value){completion(nil,GHError(@"الشكل الخاطئ للمحتوى الخاص بخدمة المستودعات."));return;}completion(value,nil);}] resume];
+ [[self.session dataTaskWithRequest:r completionHandler:^(NSData *data,NSURLResponse *response,NSError *error){if(error){completion(nil,GHError([NSString stringWithFormat:@"تعذر الاتصال بـ %@. تحقق من الشبكة وحاول مجدداً.",self.serviceName]));return;}NSInteger status=[(NSHTTPURLResponse *)response statusCode];if(status<200||status>=300){NSString *message=[NSString stringWithFormat:@"رفض %@ الطلب (HTTP %ld). تحقق من الحساب والصلاحيات وحاول مجدداً.",self.serviceName,(long)status];if(self.isGitee){message=[message stringByReplacingOccurrencesOfString:@"GitHub" withString:@"Gitee"];if(status==403)message=@"Gitee Denied هذا الإجراء: دخول مخزن الحسابات، نطاقات المشاريع المكشوفة، الحد الأقصى للحساب أو الحد الأقصى للتردد.";}completion(nil,GHError(message));return;}if(data.length>10*1024*1024){completion(nil,GHError(@"بيانات المستودعات (زكس كيز) كبيرة جداً، رجاءً حاول لاحقاً."));return;}id value=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];if(!value){completion(nil,GHError(@"الشكل الخاطئ للمحتوى الخاص بخدمة المستودعات."));return;}completion(value,nil);}] resume];
 }
 - (NSDictionary *)repository:(id)value{if(![value isKindOfClass:NSDictionary.class])return nil;
- NSString *name=value[@"full_name"],*url=self.isGitee?value[@"html_url"]:value[@"clone_url"];
+ id rawFullName=value[@"full_name"],rawName=value[@"name"],rawURL=self.isGitee?value[@"html_url"]:value[@"clone_url"];
+ NSString *fullName=[rawFullName isKindOfClass:NSString.class]?[(NSString *)rawFullName stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]:nil;
+ NSString *name=[rawName isKindOfClass:NSString.class]?[(NSString *)rawName stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]:nil;
+ id rawOwner=value[@"owner"];id rawLogin=[rawOwner isKindOfClass:NSDictionary.class]?rawOwner[@"login"]:nil;
+ NSString *owner=[rawLogin isKindOfClass:NSString.class]?[(NSString *)rawLogin stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]:nil;
+ if(!owner.length&&fullName.length){NSArray *parts=[fullName componentsSeparatedByString:@"/"];if(parts.count==2){owner=parts.firstObject;if(!name.length)name=parts.lastObject;}}
+ if(!fullName.length&&owner.length&&name.length)fullName=[NSString stringWithFormat:@"%@/%@",owner,name];
+ id rawDefaultBranch=value[@"default_branch"];NSString *defaultBranch=[rawDefaultBranch isKindOfClass:NSString.class]?[(NSString *)rawDefaultBranch stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]:nil;
+ NSString *url=[rawURL isKindOfClass:NSString.class]?rawURL:nil;
  NSURLComponents *c=[url isKindOfClass:NSString.class]?[NSURLComponents componentsWithString:url]:nil;
  NSString *host=self.isGitee?@"gitee.com":@"github.com";
- if(![name isKindOfClass:NSString.class]||!name.length||![c.scheme isEqual:@"https"]||![c.host isEqual:host]||c.user.length||c.password.length||c.query.length||c.fragment.length||c.port||c.path.pathComponents.count!=3||![value[@"private"] isKindOfClass:NSNumber.class])return nil;
+ if(!owner.length||!name.length||!fullName.length||![c.scheme isEqual:@"https"]||![c.host isEqual:host]||c.user.length||c.password.length||c.query.length||c.fragment.length||c.port||c.path.pathComponents.count!=3)return nil;
  for(NSString *part in c.path.pathComponents)if([@[@".",@".."] containsObject:part]||[part containsString:@"%"]||[part containsString:@"\\"]||[part containsString:@"?"]||[part containsString:@"#"])return nil;
  if(self.isGitee&&![url hasSuffix:@".git"])url=[url stringByAppendingString:@".git"];
  id permissions=value[self.isGitee?@"permission":@"permissions"];
  BOOL push=[permissions isKindOfClass:NSDictionary.class]&&[permissions[@"push"] isKindOfClass:NSNumber.class]&&[permissions[@"push"] boolValue];
- return @{@"name":name,@"url":url,@"private":@([value[@"private"] boolValue]),@"push":@(push)};
+ id privateValue=value[@"private"];BOOL isPrivate=[privateValue isKindOfClass:NSNumber.class]?[privateValue boolValue]:NO;
+ return @{@"name":name,@"full_name":fullName,@"owner":@{@"login":owner},@"default_branch":defaultBranch.length?defaultBranch:@"main",@"url":url,@"private":@(isPrivate),@"push":@(push)};
 }
-- (void)page:(NSUInteger)page token:(NSString *)token results:(NSMutableArray *)results completion:(void (^)(NSArray *,NSError *))completion{[self request:[NSString stringWithFormat:@"/user/repos?per_page=100&page=%lu&sort=updated&affiliation=owner,collaborator,organization_member",(unsigned long)page] method:@"GET" body:nil token:token completion:^(id value,NSError *error){if(error){completion(nil,error);return;}if(![value isKindOfClass:NSArray.class]){completion(nil,GHError(@"الشكل الخاطئ للقائمة."));return;}for(id item in value){NSDictionary *repo=[self repository:item];if(repo)[results addObject:repo];}if([value count]==100&&page<20){[self page:page+1 token:token results:results completion:completion];return;}if([value count]==100&&page==20){completion(nil,GHError(@"ويتجاوز هذا المستودع الحد الأقصى الحالي للقائمة (2000)؛ يرجى استخدام العنوان اليدوي للتواصل."));return;}completion(results,nil);}];}
+- (void)page:(NSUInteger)page token:(NSString *)token results:(NSMutableArray *)results completion:(void (^)(NSArray *,NSError *))completion{[self request:[NSString stringWithFormat:@"/user/repos?per_page=100&page=%lu&sort=updated&affiliation=owner,collaborator,organization_member",(unsigned long)page] method:@"GET" body:nil token:token completion:^(id value,NSError *error){if(error){completion(nil,error);return;}if(![value isKindOfClass:NSArray.class]){completion(nil,GHError(@"تعذر قراءة قائمة المستودعات من الخدمة."));return;}for(id item in value){NSDictionary *repo=[self repository:item];if(repo)[results addObject:repo];}if([value count]==100&&page<20){[self page:page+1 token:token results:results completion:completion];return;}if([value count]==100&&page==20){completion(nil,GHError(@"تجاوز عدد المستودعات الحد الأقصى للصفحات المتاحة. قلّص النتائج وحاول مجدداً."));return;}completion(results,nil);}];}
 - (void)listWithToken:(NSString *)token completion:(void (^)(NSArray *,NSError *))completion{[self page:1 token:token results:[NSMutableArray new] completion:completion];}
 - (void)createPrivate:(NSString *)name token:(NSString *)token completion:(void (^)(NSDictionary *,NSError *))completion{if(![self.class validRepositoryName:name]){completion(nil,GHError(@"الاسم الودي من 1 إلى 100 رسالة، الأرقام، النقاط، ناقصة أو قصيرة."));return;}[self request:@"/user/repos" method:@"POST" body:self.isGitee?@{@"name":name,@"path":name,@"private":@YES,@"auto_init":@NO}:@{@"name":name,@"private":@YES,@"auto_init":@NO} token:token completion:^(id value,NSError *error){if(error){completion(nil,error);return;}NSDictionary *repo=[self repository:value];if(!repo||![repo[@"private"] boolValue]){completion(nil,GHError(@"وحدة المعلومات الخاصة بالمستودع رجوع. يرجى التحقق من نتائج إنشاء الخدمة المناظرة وعدم ربطها بهذا البند."));return;}completion(repo,nil);}];}
 @end
@@ -80,6 +89,7 @@ static BOOL IPAValidBranch(NSString *s){return s.length&&s.length<200&&![s conta
    NSMutableArray *tree=[NSMutableArray array];__block NSUInteger index=0;
    __block void(^next)(void);next=[^{ 
     if(index>=files.count){
+     next=nil;
      [self ipaProgress:progress message:@"جارٍ إنشاء شجرة الملفات والالتزام…"];
      [self request:[base stringByAppendingString:@"/git/trees"] method:@"POST" body:@{@"tree":tree} token:token completion:^(id treeInfo,NSError *e2){
       NSString *treeSHA=[treeInfo isKindOfClass:NSDictionary.class]?treeInfo[@"sha"]:nil;
@@ -102,10 +112,10 @@ static BOOL IPAValidBranch(NSString *s){return s.length&&s.length<200&&![s conta
     NSString *relative=files[index];index++;
     [self ipaProgress:progress message:[NSString stringWithFormat:@"جارٍ رفع %@ (%lu/%lu)…",relative,(unsigned long)index,(unsigned long)files.count]];
     NSData *data=[NSData dataWithContentsOfFile:[path stringByAppendingPathComponent:relative]];
-    if(!data){[self ipaFinish:done ok:NO message:[NSString stringWithFormat:@"تعذر قراءة الملف %@.",relative]];return;}
+    if(!data){[self ipaFinish:done ok:NO message:[NSString stringWithFormat:@"تعذر قراءة الملف %@.",relative]];next=nil;return;}
     [self request:[base stringByAppendingString:@"/git/blobs"] method:@"POST" body:@{@"content":[data base64EncodedStringWithOptions:0],@"encoding":@"base64"} token:token completion:^(id blob,NSError *e2){
      NSString *sha=[blob isKindOfClass:NSDictionary.class]?blob[@"sha"]:nil;
-     if(e2||![sha isKindOfClass:NSString.class]){[self ipaFinish:done ok:NO message:[NSString stringWithFormat:@"فشل رفع الملف %@. تحقق من التوكن والاتصال.",relative]];return;}
+     if(e2||![sha isKindOfClass:NSString.class]){[self ipaFinish:done ok:NO message:[NSString stringWithFormat:@"فشل رفع الملف %@. تحقق من التوكن والاتصال.",relative]];next=nil;return;}
      NSDictionary *attrs=[fm attributesOfItemAtPath:[path stringByAppendingPathComponent:relative] error:nil];
      BOOL executable=([attrs[NSFilePosixPermissions] unsignedLongValue]&0100)!=0;
      [tree addObject:@{@"path":relative,@"mode":executable?@"100755":@"100644",@"type":@"blob",@"sha":sha}];
@@ -154,15 +164,30 @@ static BOOL IPAValidBranch(NSString *s){return s.length&&s.length<200&&![s conta
     __block NSUInteger index=0;__block void(^next)(void);
     next=[^{ 
      if(index>=entries.count){
+      next=nil;
       NSData *oldConfigData=[NSData dataWithContentsOfFile:[path stringByAppendingPathComponent:@"IPAProject.json"]];
       NSDictionary *oldConfig=oldConfigData?[NSJSONSerialization JSONObjectWithData:oldConfigData options:0 error:nil]:nil;
       NSString *stageConfigPath=[stage stringByAppendingPathComponent:@"IPAProject.json"];
       NSData *stageConfigData=[NSData dataWithContentsOfFile:stageConfigPath];
-      NSMutableDictionary *stageConfig=stageConfigData?[[NSJSONSerialization JSONObjectWithData:stageConfigData options:0 error:nil] mutableCopy]:nil;
-      if([oldConfig isKindOfClass:NSDictionary.class]&&[stageConfig isKindOfClass:NSMutableDictionary.class]){
-       for(NSString *key in @[@"githubOwner",@"githubRepo",@"githubBranch"])if(!stageConfig[key]&&oldConfig[key])stageConfig[key]=oldConfig[key];
-       NSData *merged=[NSJSONSerialization dataWithJSONObject:stageConfig options:NSJSONWritingPrettyPrinted error:nil];
-       if(merged)[merged writeToFile:stageConfigPath atomically:YES];}
+      id parsedStageConfig=stageConfigData?[NSJSONSerialization JSONObjectWithData:stageConfigData options:0 error:nil]:nil;
+      if(stageConfigData&&![parsedStageConfig isKindOfClass:NSDictionary.class]){
+       [fm removeItemAtPath:stage error:nil];
+       [self ipaFinish:done ok:NO message:@"ملف IPAProject.json في المستودع غير صالح؛ لم يتغير المشروع المحلي."];
+       return;
+      }
+      NSMutableDictionary *stageConfig=[parsedStageConfig isKindOfClass:NSDictionary.class]?[parsedStageConfig mutableCopy]:[NSMutableDictionary new];
+      if([oldConfig isKindOfClass:NSDictionary.class]){
+       for(NSString *key in @[@"displayName",@"bundleID",@"version",@"build",@"sdkVersion",@"sdkVersionExplicit",@"minimumIOS",@"frameworks",@"libraries",@"projectType",@"githubOwner",@"githubRepo",@"githubBranch"])if(!stageConfig[key]&&oldConfig[key])stageConfig[key]=oldConfig[key];
+      }
+      if(stageConfig.count){
+       NSError *configError=nil;
+       NSData *merged=[NSJSONSerialization dataWithJSONObject:stageConfig options:NSJSONWritingPrettyPrinted error:&configError];
+       if(!merged||![merged writeToFile:stageConfigPath options:NSDataWritingAtomic error:&configError]){
+        [fm removeItemAtPath:stage error:nil];
+        [self ipaFinish:done ok:NO message:@"تعذر حفظ إعدادات المشروع المستوردة؛ لم يتغير المشروع المحلي."];
+        return;
+       }
+      }
       NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
       NSDateFormatter *formatter=[NSDateFormatter new];formatter.dateFormat=@"yyyyMMdd-HHmmss";
       NSString *backup=[[docs stringByAppendingPathComponent:@"IPABackups"] stringByAppendingPathComponent:[NSString stringWithFormat:@"%@-%@",path.lastPathComponent,[formatter stringFromDate:NSDate.date]]];
@@ -183,10 +208,10 @@ static BOOL IPAValidBranch(NSString *s){return s.length&&s.length<200&&![s conta
       NSString *content=[blob isKindOfClass:NSDictionary.class]?blob[@"content"]:nil;
       NSString *clean=[content isKindOfClass:NSString.class]?[[content componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsJoinedByString:@""]:nil;
       NSData *data=clean.length?[[NSData alloc] initWithBase64EncodedString:clean options:0]:([relative isEqual:@".zenith-init"]?[NSData data]:nil);
-      if(e4||!data){[fm removeItemAtPath:stage error:nil];[self ipaFinish:done ok:NO message:[NSString stringWithFormat:@"فشل تنزيل الملف %@؛ لم يتغير المشروع المحلي.",relative]];return;}
+      if(e4||!data){[fm removeItemAtPath:stage error:nil];[self ipaFinish:done ok:NO message:[NSString stringWithFormat:@"فشل تنزيل الملف %@؛ لم يتغير المشروع المحلي.",relative]];next=nil;return;}
       NSString *destination=[stage stringByAppendingPathComponent:relative];
       [fm createDirectoryAtPath:destination.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-      if(![data writeToFile:destination atomically:YES]){[fm removeItemAtPath:stage error:nil];[self ipaFinish:done ok:NO message:@"تعذر كتابة ملف منزّل؛ لم يتغير المشروع المحلي."];return;}
+      if(![data writeToFile:destination atomically:YES]){[fm removeItemAtPath:stage error:nil];[self ipaFinish:done ok:NO message:@"تعذر كتابة ملف منزّل؛ لم يتغير المشروع المحلي."];next=nil;return;}
       next();}];
     } copy];
     next();

@@ -86,7 +86,7 @@ JSExportAs(storageSet, - (void)storageSet:(NSString *)key value:(NSString *)valu
         button.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1];
         button.layer.cornerRadius = 10;
         button.layer.borderWidth = 1.5;
-        button.layer.borderColor = UIColor.systemRedColor.CGColor;
+        button.layer.borderColor = UIColor.separatorColor.CGColor;
         [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         [button.heightAnchor constraintGreaterThanOrEqualToConstant:48].active = YES;
         ZenithButtonTarget *target = [ZenithButtonTarget new];
@@ -213,7 +213,7 @@ JSExportAs(storageSet, - (void)storageSet:(NSString *)key value:(NSString *)valu
     UILabel *error = [UILabel new];
     error.tag = 7103;
     error.text = [NSString stringWithFormat:@"خطأ في التطبيق: %@", message ?: @""];
-    error.textColor = UIColor.systemRedColor;
+    error.textColor = UIColor.secondaryLabelColor;
     error.numberOfLines = 0;
     error.textAlignment = NSTextAlignmentRight;
     error.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;
@@ -233,7 +233,7 @@ JSExportAs(storageSet, - (void)storageSet:(NSString *)key value:(NSString *)valu
         [lines addObject:message ?: @""];
         if (lines.count>100) [lines removeObjectsInRange:NSMakeRange(0,lines.count-100)];
         self.runtimeLog.text=[lines componentsJoinedByString:@"\n"];
-        self.runtimeLog.textColor=isError?UIColor.systemRedColor:UIColor.secondaryLabelColor;
+        self.runtimeLog.textColor=UIColor.secondaryLabelColor;
     };
     if (NSThread.isMainThread) update(); else dispatch_async(dispatch_get_main_queue(),update);
 }

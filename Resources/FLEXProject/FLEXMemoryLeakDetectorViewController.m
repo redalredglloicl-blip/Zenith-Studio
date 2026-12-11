@@ -157,9 +157,9 @@
         if ([leakInfo isKindOfClass:[FLEXDoKitLeakInfo class]]) {
             FLEXDoKitLeakInfo *info = (FLEXDoKitLeakInfo *)leakInfo;
             if (info.instanceCount > 100) {
-                cell.textLabel.textColor = [UIColor systemRedColor];
+                cell.textLabel.textColor = [UIColor systemGrayColor];
             } else if (info.instanceCount > 50) {
-                cell.textLabel.textColor = [UIColor systemOrangeColor];
+                cell.textLabel.textColor = [UIColor systemGrayColor];
             } else {
                 cell.textLabel.textColor = [UIColor labelColor];
             }

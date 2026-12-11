@@ -1,9 +1,9 @@
-# 构建 Dylix
+# بناء Zenith Studio
 
 ## 目录与前提
 
-- `App/`：UIKit 编辑器、项目/存储/Git/AI/编译桥。
-- `ShareExtension/`：系统分享入口；`LiveActivityExtension/`：活动扩展资源。
+- `App/`：واجهة التطبيق والمشاريع وGit ومترجمات البناء والطرفية.
+- `ShareExtension/`：امتداد المشاركة.
 - `Vendor/`：libgit2、REipa 子集和 Rust 桥、MBProgressHUD、兼容头文件。
 - `Resources/`：Logos/Perl、Clang 资源头、编辑器素材、示例、许可。
 - `scripts/`、`tests/`：构建与回归。`build/` 是忽略的本地产物。
@@ -43,15 +43,14 @@ python3 scripts/build.py --simulator
 
 模拟器构建使用 Xcode 当前 Simulator SDK；不把 device SDK 传给 `--simulator`。构建输出 `build/device/`、`build/simulator/` 和根下 IPA。签名参数 `--identity`、`--profile`、`--share-profile` 见 `python3 scripts/build.py --help`；实际证书和 provisioning profile 必须匹配主应用及分享扩展标识、App Group。adhoc IPA 仍需签名/适用安装方式。
 
-## 5. 验证
+## 5. التحقق
 
 ```sh
-python3 scripts/test_developer_prompt.py
 python3 scripts/test_git.py
 python3 scripts/test_package_schemes.py
 ```
 
-完整测试入口见 scripts/、tests/。iOS 原生回归通过模拟器启动参数运行，例如 `--ai-render122-test`、`--ai-workspace133-test`、`--ai-v2-test`；测试使用本地样本和保留的 `.invalid` 域名拦截，不需要真实模型密钥。模拟器测试必须在一次性测试安装中执行，部分夹具会重置它们自己的样例会话。
+完整测试入口见 `scripts/` و`tests/`. تتطلب اختبارات iOS الأصلية محاكي Xcode.
 
 部分历史压力脚本引用未随开源版分发的个人 FLEX 测试工程。它不是 Dylix 的运行依赖，请自行提供相应测试夹具或只运行内置基础样例；仓库不包含其代码和二进制。
 
@@ -62,5 +61,3 @@ python3 scripts/test_package_schemes.py
 ## 1.0.8 内置 FLEX 插件
 
 Resources/FLEXPlugin/manifest.json 声明随 App 打包的 FLEX 1.0.0 dylib / deb 与 SHA-256，构建脚本校验后复制。对应插件源码见同版 Release 的 FLEX-1.0.0-source.zip；在 macOS 安装 Theos 后执行 `LC_ALL=C LC_CTYPE=C LANG=C THEOS=/path/to/theos make package FINALPACKAGE=1`。仅插件版本重编号，连接配置格式保持原样。
-
-公开 Persona 目录只包含有 MIT 许可的四项数据。私有无许可正文不发布；用户已有本地配置不清空。

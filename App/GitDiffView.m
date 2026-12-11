@@ -52,7 +52,7 @@ static NSString *DisplayPatchHeader(NSString *line) {
     [NSLayoutConstraint activateConstraints:@[[self.loading.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],[self.loading.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor]]];
     [self.loading startAnimating];
     if(self.primary) {
-        NSString *symbol=[self.primaryLabel containsString:@"冲突"]?@"arrow.triangle.merge":@"arrow.uturn.backward";
+        NSString *symbol=[self.primaryLabel containsString:@"تعارض"]?@"arrow.triangle.merge":@"arrow.uturn.backward";
         UIBarButtonItem *action=[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:symbol] style:UIBarButtonItemStylePlain target:self action:@selector(apply)];
         action.accessibilityLabel=self.primaryLabel; self.navigationItem.rightBarButtonItem=action;
     }

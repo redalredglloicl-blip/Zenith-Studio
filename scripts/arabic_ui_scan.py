@@ -18,7 +18,7 @@ ALLOWLIST = {
     "CoreBluetooth", "CoreMotion", "Accelerate", "CoreImage", "CoreText",
     "ImageIO", "Security", "SystemConfiguration", "Network", "Combine",
     "GitHub", "Git", "Gitee", "IPA", "SDK", "Clang", "LLD", "dylib", "deb",
-    "iOS", "macOS", "Linux", "Linux", "AI", "API", "URL", "HTTP", "HTTPS",
+    "iOS", "macOS", "Linux", "Linux", "API", "URL", "HTTP", "HTTPS",
     "JSON", "UTF-8", "PNG", "JPEG", "Dart", "C++", "ObjC", "NSObject",
     "Keychain", "Contents", "Read and write", "Zenith", "Dylix",
 }
@@ -31,7 +31,10 @@ SUFFIXES = {".m", ".mm", ".swift", ".js", ".html", ".plist"}
 
 
 def git_files():
-    out = subprocess.check_output(["git", "-C", str(ROOT), "ls-files"], text=True)
+    out = subprocess.check_output(
+        ["git", "-C", str(ROOT), "ls-files", "--cached", "--others", "--exclude-standard"],
+        text=True,
+    )
     return [line for line in out.splitlines() if line]
 
 
@@ -60,6 +63,8 @@ def scan():
         if not likely_ui_file(rel):
             continue
         path = ROOT / rel
+        if not path.is_file():
+            continue
         try:
             text = path.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
