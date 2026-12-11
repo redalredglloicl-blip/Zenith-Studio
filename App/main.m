@@ -625,13 +625,15 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         for(NSString *framework in autoFrameworks.array)if(![frameworks containsObject:framework])[frameworks addObject:framework];
         config[@"frameworks"]=frameworks;
         NSString *selectedSDK=config[@"sdkVersion"]?:@"16.4";
-        if(usesIOS26&&[selectedSDK isEqual:@"16.4"]){config[@"sdkVersion"]=@"26.0";TMCLog(log,"اكتُشف استخدام واجهات iOS 26؛ تم اختيار SDK 26.0 تلقائياً.\n");}
+        BOOL ios26AutoSelected=NO;
+        if(usesIOS26&&[selectedSDK isEqual:@"16.4"]){config[@"sdkVersion"]=@"26.0";ios26AutoSelected=YES;}
         NSMutableArray *logosResults = [NSMutableArray array];
         NSArray *originalSources = projectSources.copy;
         NSDictionary *provenance=TFBuildProvenance(projectDirectory,originalSources,config,build);
         [[NSJSONSerialization dataWithJSONObject:provenance options:NSJSONWritingPrettyPrinted error:nil] writeToFile:[build stringByAppendingPathComponent:@"provenance.json"] atomically:YES];
         NSString *logPath = [build stringByAppendingPathComponent:@"build.log"];
         FILE *log = fopen(logPath.fileSystemRepresentation, "w+");
+        if(ios26AutoSelected)TMCLog(log,"اكتُشف استخدام واجهات iOS 26؛ تم اختيار SDK 26.0 تلقائياً.\n");
         TMCLog(log,"BUILD STARTED — %s\n",NSDate.date.description.UTF8String);
         TMCLog(log,"CACHE POLICY — %s\n",self.checkpointCacheDirectory?"إعادة بناء نظيفة؛ المشروع الحالي والمحادثة فقط":"سياسة بناء نقاط التفتيش");
         FILE *input = fopen("/dev/null", "r");

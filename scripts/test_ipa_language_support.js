@@ -212,5 +212,11 @@ assert.ok(!studio.includes("weakSelf->_"));
 assert.ok(!studio.includes("weakSelf->"));
 assert.ok(fs.readFileSync(path.join(root, "App/AI/Core/TFAIDeveloperPrompt.h"), "utf8").includes('@\"【Objective-C结构与命名】'));
 assert.ok(fs.readFileSync(path.join(root, "App/main.m"), "utf8").includes('TMCLog(log,"%s %lu'));
+const ipaStudioBuild16 = fs.readFileSync(path.join(root, "App/IPAStudio.m"), "utf8");
+assert.ok(!ipaStudioBuild16.includes("IPAProjectViewController *strongSelf"));
+assert.ok(!ipaStudioBuild16.includes("__weak IPAProjectViewController"));
+assert.ok(ipaStudioBuild16.includes("typeof(weakSelf) strongSelf"));
+const mainBuild16 = fs.readFileSync(path.join(root, "App/main.m"), "utf8");
+assert.ok(!mainBuild16.includes('TMCLog(log,"اكتُشف') || mainBuild16.indexOf("FILE *log = fopen") < mainBuild16.indexOf('TMCLog(log,"اكتُشف'));
 
 console.log("IPA language/OAuth tests passed.");
