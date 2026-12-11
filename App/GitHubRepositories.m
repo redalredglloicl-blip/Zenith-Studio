@@ -13,7 +13,7 @@ static NSError *GHError(NSString *message){return [NSError errorWithDomain:@"Twe
 - (void)dealloc{[_session invalidateAndCancel];}
 + (BOOL)validRepositoryName:(NSString *)name{if(![name isKindOfClass:NSString.class]||!name.length||name.length>100||[@[@".",@".."] containsObject:name])return NO;return [name rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"] invertedSet]].location==NSNotFound;}
 - (void)request:(NSString *)path method:(NSString *)method body:(NSDictionary *)body token:(NSString *)token completion:(void (^)(id,NSError *))completion{
- if(!token.length){completion(nil,GHError(@"No PAT available for this account, please go to the Settings Git &apos; Service Update Order Card."));return;}
+ if(!token.length){completion(nil,GHError(@"لا يوجد رمز وصول محفوظ لهذا الحساب. افتح إعدادات GitHub وأدخل الرمز أولاً."));return;}
  NSString *base=self.isGitee?@"https://gitee.com/api/v5":@"https://api.github.com";
  NSURLComponents *url=[NSURLComponents componentsWithString:[base stringByAppendingString:path]];
  NSMutableDictionary *payload=[body mutableCopy];
@@ -51,7 +51,7 @@ static BOOL IPAValidBranch(NSString *s){return s.length&&s.length<200&&![s conta
 @implementation TFGitHubRepositories (IPASync)
 +(NSString *)savedIPAToken{NSDictionary *c=[TMCGitService credentialForURL:@"https://github.com"];NSString *t=c[@"token"];return [t isKindOfClass:NSString.class]&&t.length?t:nil;}
 +(BOOL)saveIPAToken:(NSString *)token{token=IPATrim(token);if(!token.length)return NO;NSError *e=nil;return [TMCGitService saveCredentialForURL:@"https://github.com" username:@"x-access-token" token:token error:&e];}
-+(void)clearIPAToken{[TMCGitService deleteCredentialForURL:@"https://github.com"];}
++(void)clearIPAToken{[TMCGitService deleteCredentialForURL:@"https://github.com"];[NSUserDefaults.standardUserDefaults removeObjectForKey:@"ZenithGitHubPendingDeviceFlow"];}
 -(void)ipaFinish:(void(^)(BOOL,NSString *))done ok:(BOOL)ok message:(NSString *)message{dispatch_async(dispatch_get_main_queue(),^{if(done)done(ok,message);});}
 -(void)ipaProgress:(void(^)(NSString *))progress message:(NSString *)message{dispatch_async(dispatch_get_main_queue(),^{if(progress)progress(message);});}
 -(NSString *)ipaValidateOwner:(NSString *)owner repo:(NSString *)repo branch:(NSString *)branch token:(NSString *)token{if(self.isGitee)return @"مزامنة مشاريع IPA متاحة مع GitHub فقط.";if(!IPAValidName(owner))return @"أدخل اسم مالك المستودع بصورة صحيحة.";if(!IPAValidName(repo))return @"أدخل اسم المستودع بصورة صحيحة.";if(!IPAValidBranch(branch))return @"أدخل اسم فرع صحيحاً.";if(!token.length)return @"أدخل رمز الوصول الشخصي أولاً. يحتاج صلاحية Contents: Read and write للمستودع.";return nil;}
@@ -146,7 +146,7 @@ static BOOL IPAValidBranch(NSString *s){return s.length&&s.length<200&&![s conta
      if([type isEqual:@"tree"])continue;
      if(![type isEqual:@"blob"]||[mode isEqual:@"120000"]||![relative isKindOfClass:NSString.class]||!relative.length||[relative hasPrefix:@"/"]||[relative containsString:@"\\"]||[relative.pathComponents containsObject:@".."]||[relative.pathComponents containsObject:@".git"]){[self ipaFinish:done ok:NO message:@"رفض التنزيل: يحتوي المستودع مساراً أو رابطاً رمزياً غير آمن."];return;}
      [entries addObject:item];}
-    BOOL valid=NO;for(NSDictionary *item in entries){NSString *relative=item[@"path"];if([relative isEqual:@"IPAProject.json"]||[@[@"m",@"mm",@"c",@"cpp",@"h",@"swift"] containsObject:relative.pathExtension.lowercaseString])valid=YES;}
+    BOOL valid=NO;for(NSDictionary *item in entries){NSString *relative=item[@"path"];if([relative isEqual:@"IPAProject.json"]||[@[@"m",@"mm",@"c",@"cpp",@"cc",@"cxx",@"h",@"hh",@"hpp",@"swift",@"dart",@"js",@"mjs",@"json",@"html",@"css",@"txt",@"png",@"jpg",@"jpeg",@"gif",@"webp",@"svg"] containsObject:relative.pathExtension.lowercaseString])valid=YES;}
     if(!entries.count||!valid){[self ipaFinish:done ok:NO message:@"لا يحتوي الفرع مشروع IPA صالحاً (IPAProject.json أو ملفات مصدر). لم يتغير المشروع المحلي."];return;}
     NSFileManager *fm=NSFileManager.defaultManager;
     NSString *stage=[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"ZenithIPA-%@",NSUUID.UUID.UUIDString]];

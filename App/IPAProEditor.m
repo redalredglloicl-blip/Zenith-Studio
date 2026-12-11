@@ -65,7 +65,42 @@
  self.title=[NSString stringWithFormat:@"%@%@",self.filePath.lastPathComponent,self.dirty?@" •":@""];}
 -(void)highlight{NSString *text=self.editor.text?:@"";if(text.length>250000)return;NSRange sel=self.editor.selectedRange;CGPoint offset=self.editor.contentOffset;
  NSMutableAttributedString *attr=[[NSMutableAttributedString alloc] initWithString:text attributes:@{NSFontAttributeName:self.editor.font?:[UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular],NSForegroundColorAttributeName:UIColor.whiteColor}];
- NSArray *rules=@[
+ NSString *language=self.filePath.pathExtension.lowercaseString;
+ NSArray *rules=nil;
+ if([@[@"swift"] containsObject:language])rules=@[
+  @[@"\\b(import|let|var|func|class|struct|enum|protocol|extension|if|else|for|in|while|switch|case|guard|return|throw|try|catch|defer|self|Self|static|final|public|private|internal|async|await|true|false|nil)\\b",UIColor.systemRedColor],
+  @[@"\\b(String|Int|Double|Float|Bool|Void|Array|Dictionary|Set|Any|Character|Optional|Zenith)\\b",UIColor.systemRedColor],
+  @[@"\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.systemRedColor],
+  @[@"\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.systemRedColor],
+  @[@"//.*|/\\*[\\s\\S]*?\\*/",UIColor.systemGrayColor]];
+ else if([@[@"dart"] containsObject:language])rules=@[
+  @[@"\\b(import|export|part|class|extends|implements|with|abstract|static|final|const|var|late|void|if|else|for|in|while|switch|case|break|continue|return|throw|try|catch|async|await|true|false|null|this|new|Zenith)\\b",UIColor.systemRedColor],
+  @[@"\\b(String|int|double|num|bool|dynamic|Object|List|Map|Set|Future|Widget)\\b",UIColor.systemRedColor],
+  @[@"\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.systemRedColor],
+  @[@"\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.systemRedColor],
+  @[@"//.*|/\\*[\\s\\S]*?\\*/",UIColor.systemGrayColor]];
+ else if([@[@"js",@"mjs"] containsObject:language])rules=@[
+  @[@"\\b(const|let|var|function|class|new|if|else|for|of|in|while|switch|case|break|continue|return|throw|try|catch|finally|async|await|import|export|from|default|true|false|null|undefined|this|typeof|instanceof|Zenith)\\b",UIColor.systemRedColor],
+  @[@"\\b(Array|Object|String|Number|Boolean|Promise|Map|Set|JSON|Math|Date|Error)\\b",UIColor.systemRedColor],
+  @[@"\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.systemRedColor],
+  @[@"`([^`\\\\]|\\\\.)*`|\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.systemRedColor],
+  @[@"//.*|/\\*[\\s\\S]*?\\*/",UIColor.systemGrayColor]];
+ else if([language isEqual:@"json"])rules=@[
+  @[@"\"([^\"\\\\]|\\\\.)*\"(?=\\s*:)",UIColor.systemRedColor],
+  @[@"\\b(true|false|null)\\b|\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.systemRedColor],
+  @[@"\"([^\"\\\\]|\\\\.)*\"",UIColor.systemRedColor]];
+ else if([language isEqual:@"html"])rules=@[
+  @[@"<!--([\\s\\S]*?)-->",UIColor.systemGrayColor],
+  @[@"</?[A-Za-z][A-Za-z0-9:-]*|/?>",UIColor.systemRedColor],
+  @[@"\\b[A-Za-z_:][-A-Za-z0-9_:.]*(?=\\s*=)",UIColor.systemRedColor],
+  @[@"\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.systemRedColor]];
+ else if([language isEqual:@"css"])rules=@[
+  @[@"[^{}]+(?=\\s*\\{)",UIColor.systemRedColor],
+  @[@"\\b[a-zA-Z-]+(?=\\s*:)",UIColor.systemRedColor],
+  @[@"#[0-9A-Fa-f]{3,8}\\b|\\b[0-9]+(?:\\.[0-9]+)?(?:px|em|rem|vh|vw|%)?\\b",UIColor.systemRedColor],
+  @[@"\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.systemRedColor],
+  @[@"/\\*[\\s\\S]*?\\*/",UIColor.systemGrayColor]];
+ else rules=@[
   @[@"(?m)^\\s*#.*$",UIColor.systemRedColor],
   @[@"\\b(if|else|for|while|do|switch|case|break|continue|return|void|int|long|short|char|float|double|bool|BOOL|YES|NO|nil|NULL|self|super|new|class|struct|enum|typedef|static|const|extern|@interface|@implementation|@end|@property|@synthesize|@selector|@protocol|@autoreleasepool|import|include)\\b",UIColor.systemRedColor],
   @[@"\\b(NSString|NSMutableString|NSArray|NSMutableArray|NSDictionary|NSMutableDictionary|NSData|NSError|NSURL|UIView|UIViewController|UIButton|UILabel|UIColor|UIFont|NSUInteger|NSInteger|CGFloat|CGRect|CGPoint|CGSize|id|instancetype)\\b",UIColor.systemRedColor],
@@ -133,6 +168,8 @@
  @"UIButton":@"UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];\n[button setTitle:@\"اضغط\" forState:UIControlStateNormal];\nbutton.tintColor = UIColor.systemRedColor;\n[button addTarget:self action:@selector(buttonTapped:) forControlEvents:UIControlEventTouchUpInside];\n[self.view addSubview:button];\n",
  @"UIAlertController":@"UIAlertController *alert = [UIAlertController alertControllerWithTitle:@\"العنوان\" message:@\"الرسالة\" preferredStyle:UIAlertControllerStyleAlert];\n[alert addAction:[UIAlertAction actionWithTitle:@\"حسناً\" style:UIAlertActionStyleDefault handler:nil]];\n[self presentViewController:alert animated:YES completion:nil];\n",
  @"NSURLSession":@"NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:@\"https://example.com\"] completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {\n    if (error) { return; }\n}];\n[task resume];\n",
+ @"تعديل CGRect":@"CGRect frame = view.frame;\nframe.origin.x += 10;\nview.frame = frame;\n",
+ @"تجنب تعارض الأسماء":@"// عند تعارض اسم المتغير أو الخاصية أو الدالة: أعد تسمية ivar/property/method بشكل واضح.\n// مثال لتعيين struct: CGRect frame = view.frame; frame.origin.x = 10; view.frame = frame;\n",
  @"property":@"@property (nonatomic, strong) NSString *name;\n"};
  UIAlertController *sheet=[UIAlertController alertControllerWithTitle:@"مقتطفات UIKit وObjective-C" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
  for(NSString *name in snippets.allKeys)[sheet addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){[self insertText:snippets[name]];}]];

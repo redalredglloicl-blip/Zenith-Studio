@@ -7,6 +7,7 @@ Zenith Studio is the Arabized (Modern Standard Arabic, RTL) rename of Dylix, an 
 - App group: `group.com.zenith.studio.share`
 - License: GPL-3.0-or-later (see `LICENSE`); third-party notices remain in `THIRD_PARTY_NOTICES.md`.
 - Unsigned IPA: Codemagic workflow in `codemagic.yaml` builds `Zenith-Studio.ipa`.
+- IPA language scopes: [JavaScript, Swift subset, and Dart subset](docs/LANGUAGES.md); [GitHub device login](docs/GITHUB_OAUTH.md).
 
 The original Dylix README follows unchanged for attribution and project history.
 
@@ -53,6 +54,7 @@ Build 160：在手机「设置 → 远程开发 → 局域网远程」开启 HTT
 ## 可以做什么
 
 - **本机构建**：Objective-C、Objective-C++、C、C++、Logos；dylib 与 deb；多种包布局与产物命名。
+- **IPA 模板**：Objective-C IPA、JavaScriptCore 原生主机，以及明确受限的 Swift/Dart-to-JavaScriptCore 子集；不宣称原生 Swift 或 Flutter 支持，详见 [语言与运行时范围](docs/LANGUAGES.md)。
 - **项目与编辑**：模板创建、源码导入、文件浏览、语法着色、查找替换、项目配置、构建诊断及修改备份。
 - **AI 工作流**：多连接/多协议、流式 Markdown、代码块、思考与工具过程折叠、编辑重发、会话文件入口。
 - **普通会话也能开发**：列出、创建、克隆及选择项目，经目标确认后在原会话中继续编辑与构建。Git、下载、写入等操作遵循当前权限策略。

@@ -7,7 +7,7 @@ static NSError *SDKError(NSString *message){return [NSError errorWithDomain:@"Tw
 NSDictionary *TMCSDKBuildSettings(NSDictionary *config,NSUserDefaults *defaults,NSError **error){
  id sdk=config[@"sdkVersion"]?:[defaults objectForKey:@"StudioSDKVersion"]?:@"16.4";
  id minimum=config[@"deploymentTarget"]?:[defaults objectForKey:@"StudioDeploymentTarget"]?:@"15.0";
- if(![sdk isKindOfClass:NSString.class]||![@[@"16.4",@"26.0"] containsObject:sdk]){if(error)*error=SDKError(@"SDK يرجى الاختيار iOS 16.4 أو 26.0");return nil;}
+ if(![sdk isKindOfClass:NSString.class]||![@[@"16.4",@"26.0"] containsObject:sdk]){if(error)*error=SDKError(@"اختر SDK iOS 16.4 أو 26.0.");return nil;}
  NSRegularExpression *versionPattern=[NSRegularExpression regularExpressionWithPattern:@"^[0-9]{1,2}\\.[0-9]{1,2}(?:\\.[0-9]{1,2})?$" options:0 error:nil];
  if(![minimum isKindOfClass:NSString.class]||![versionPattern firstMatchInString:minimum options:0 range:NSMakeRange(0,[minimum length])])minimum=@"15.0"; if([minimum compare:@"12.0" options:NSNumericSearch]==NSOrderedAscending)minimum=@"12.0"; if([minimum compare:sdk options:NSNumericSearch]==NSOrderedDescending)minimum=sdk;
  return @{@"sdkVersion":sdk,@"deploymentTarget":minimum};
@@ -42,7 +42,7 @@ NSString *TMCPrepareSelectedSDK(NSBundle *bundle, NSString *cacheRoot, NSString 
         if(optional){
             archive=[DXResourceStore verifiedPath:@"sdk26" error:nil];
             if(!archive){
-                if(NSThread.isMainThread){if(error)*error=SDKError(@"يرجى تحميل iOS 26.0 SDK أولا من طراز Installation Tool.");return nil;}
+                if(NSThread.isMainThread){if(error)*error=SDKError(@"حمّل وثبّت SDK iOS 26.0 من أدوات التثبيت أولاً.");return nil;}
                 dispatch_semaphore_t ready=dispatch_semaphore_create(0);__block NSString *downloaded=nil;__block NSError *failure=nil;
                 [DXResourceStore.shared fetch:@"sdk26" completion:^(NSString *path,NSError *e){downloaded=path;failure=e;dispatch_semaphore_signal(ready);}];
                 if(dispatch_semaphore_wait(ready,dispatch_time(DISPATCH_TIME_NOW,1810*NSEC_PER_SEC))!=0){if(error)*error=SDKError(@"SDK؛ يرجى محاولة البناء مرة أخرى بعد تركيب صفحة الأدوات لرؤية الوضع.");return nil;}

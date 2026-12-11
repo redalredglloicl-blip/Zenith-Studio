@@ -6,9 +6,20 @@
 #import "AI/Background/TFAIBackground.h"
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <JavaScriptCore/JavaScriptCore.h>
+#include <mach-o/loader.h>
+#include <mach/machine.h>
+#include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <errno.h>
+
+extern char **environ;
 
 static NSString *IPAProjectsRoot(void) {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -33,13 +44,293 @@ static NSString *IPAConfigString(NSDictionary *config, NSString *key, NSString *
     id value = config[key];
     return [value isKindOfClass:NSString.class] && [IPATrim(value) length] ? IPATrim(value) : fallback;
 }
+static BOOL IPAIsNativeSourceExtension(NSString *extension) {
+    return [@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"C"] containsObject:extension];
+}
+static NSString *IPATemplatePath(NSString *language, NSString *file) {
+    return [[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"IPATemplates"] stringByAppendingPathComponent:[language stringByAppendingPathComponent:file]];
+}
+static BOOL IPASwiftFrontendTargetsIPhoneOS(NSString *path) {
+    NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+    if (data.length < sizeof(struct mach_header_64)) return NO;
+    const uint8_t *bytes = data.bytes;
+    struct mach_header_64 header;
+    memcpy(&header, bytes, sizeof(header));
+    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 || header.filetype != MH_EXECUTE) return NO;
+    NSUInteger offset = sizeof(header);
+    BOOL targetsIOS = NO;
+    for (uint32_t index = 0; index < header.ncmds; index++) {
+        if (offset > data.length || data.length - offset < sizeof(struct load_command)) return NO;
+        struct load_command command;
+        memcpy(&command, bytes + offset, sizeof(command));
+        if (command.cmdsize < sizeof(command) || command.cmdsize > data.length - offset) return NO;
+        if (command.cmd == LC_BUILD_VERSION && command.cmdsize >= sizeof(struct build_version_command)) {
+            struct build_version_command build;
+            memcpy(&build, bytes + offset, sizeof(build));
+            targetsIOS = build.platform == PLATFORM_IOS;
+        } else if (command.cmd == LC_VERSION_MIN_IPHONEOS) {
+            targetsIOS = YES;
+        }
+        offset += command.cmdsize;
+    }
+    return targetsIOS;
+}
+static NSString *IPASwiftFrontendPath(void) {
+    NSString *path=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Toolchains/Swift/usr/bin/swift-frontend"];
+    NSString *modules=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Toolchains/Swift/usr/lib/swift/iphoneos"];
+    NSString *core=[modules stringByAppendingPathComponent:@"libswiftCore.dylib"];
+    NSString *swiftModule=[modules stringByAppendingPathComponent:@"Swift.swiftmodule/arm64-apple-ios.swiftmodule"];
+    NSString *swiftInterface=[modules stringByAppendingPathComponent:@"Swift.swiftmodule/arm64-apple-ios.swiftinterface"];
+    NSDictionary *attributes=[NSFileManager.defaultManager attributesOfItemAtPath:core error:nil];
+    BOOL hasModules=[NSFileManager.defaultManager fileExistsAtPath:swiftModule] || [NSFileManager.defaultManager fileExistsAtPath:swiftInterface];
+    return [NSFileManager.defaultManager isExecutableFileAtPath:path] &&
+        IPASwiftFrontendTargetsIPhoneOS(path) &&
+        hasModules &&
+        [attributes[NSFileType] isEqualToString:NSFileTypeRegular] ? path : nil;
+}
+static NSString *IPASwiftRuntimePath(void) {
+    return [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Toolchains/Swift/usr/lib/swift/iphoneos"];
+}
+static int IPARunBundledTool(NSString *executable, NSArray<NSString *> *arguments, NSString **output) {
+    int pipeFD[2];
+    if (pipe(pipeFD)!=0) { if(output)*output=[NSString stringWithFormat:@"تعذر إنشاء قناة سجل Swift: %d",errno]; return 127; }
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions,pipeFD[1],STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions,pipeFD[1],STDERR_FILENO);
+    posix_spawn_file_actions_addclose(&actions,pipeFD[0]);
+    posix_spawn_file_actions_addclose(&actions,pipeFD[1]);
+    NSMutableArray<NSString *> *argvStrings=[NSMutableArray arrayWithObject:executable];
+    [argvStrings addObjectsFromArray:arguments];
+    char **argv=calloc(argvStrings.count+1,sizeof(char *));
+    for(NSUInteger i=0;i<argvStrings.count;i++)argv[i]=(char *)argvStrings[i].UTF8String;
+    pid_t pid=0;
+    int spawnError=posix_spawn(&pid,executable.fileSystemRepresentation,&actions,NULL,argv,environ);
+    posix_spawn_file_actions_destroy(&actions);
+    free(argv);
+    close(pipeFD[1]);
+    if(spawnError!=0){close(pipeFD[0]);if(output)*output=[NSString stringWithFormat:@"تعذر تشغيل swift-frontend: %d",spawnError];return 127;}
+    NSMutableData *captured=[NSMutableData data];
+    uint8_t buffer[8192];
+    ssize_t count=0;
+    while((count=read(pipeFD[0],buffer,sizeof(buffer)))>0){if(captured.length<4*1024*1024)[captured appendBytes:buffer length:MIN((NSUInteger)count,4*1024*1024-captured.length)];}
+    close(pipeFD[0]);
+    int status=0;
+    while(waitpid(pid,&status,0)<0&&errno==EINTR){}
+    if(output)*output=[[NSString alloc]initWithData:captured encoding:NSUTF8StringEncoding]?:@"تعذر فك ترميز سجل swift-frontend.";
+    return WIFEXITED(status)?WEXITSTATUS(status):128;
+}
+static NSString *IPATranspileSource(NSString *source, NSString *language, NSString *file, BOOL entryPoint, NSString **errorMessage) {
+    NSString *transpilerPath = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Editor/zenith-transpile.js"];
+    NSError *readError = nil;
+    NSString *transpiler = [NSString stringWithContentsOfFile:transpilerPath encoding:NSUTF8StringEncoding error:&readError];
+    if (!transpiler) {
+        *errorMessage = [NSString stringWithFormat:@"تعذر تحميل مترجم Zenith: %@", readError.localizedDescription ?: @"ملف المترجم غير موجود."];
+        return nil;
+    }
+    JSContext *context = [JSContext new];
+    __block NSString *runtimeError = nil;
+    context.exceptionHandler = ^(JSContext *context, JSValue *exception) { runtimeError = exception.toString ?: @"خطأ JavaScript غير معروف"; };
+    [context evaluateScript:transpiler withSourceURL:[NSURL fileURLWithPath:transpilerPath]];
+    JSValue *result = [context[@"ZenithTranspile"] callWithArguments:@[source, language, file, @(entryPoint)]];
+    JSValue *transpileError = result[@"error"];
+    NSString *message = transpileError.isUndefined || transpileError.isNull ? @"" : transpileError.toString;
+    if (runtimeError.length || !result || message.length) {
+        *errorMessage = message.length ? message : [NSString stringWithFormat:@"%@: تعذر تحويل المصدر: %@", file, runtimeError ?: @"خطأ غير معروف"];
+        return nil;
+    }
+    NSString *code = result[@"code"].toString;
+    if (!code) {
+        *errorMessage = [NSString stringWithFormat:@"%@: لم ينتج المترجم JavaScript صالحاً.", file];
+        return nil;
+    }
+    JSContext *syntaxContext=[JSContext new];
+    __block NSString *syntaxError=nil;
+    __block NSUInteger syntaxLine=0;
+    syntaxContext.exceptionHandler=^(__unused JSContext *context,JSValue *exception){
+        syntaxError=exception.toString ?: @"خطأ صياغة غير معروف";
+        JSValue *line=exception[@"line"];
+        if (!line.isUndefined && !line.isNull) syntaxLine=line.toUInt32;
+    };
+    JSValue *compiled=[syntaxContext[@"Function"] constructWithArguments:@[code]];
+    if (syntaxError.length || !compiled || compiled.isUndefined) {
+        NSString *location=syntaxLine?[NSString stringWithFormat:@"%@:%lu",file,(unsigned long)syntaxLine]:file;
+        *errorMessage=[NSString stringWithFormat:@"%@: تعذر تحقق JavaScript بعد التحويل: %@",location,syntaxError ?: @"تعليمة غير صالحة."];
+        return nil;
+    }
+    return code;
+}
+static BOOL IPACopyTree(NSString *sourceRoot, NSString *destinationRoot, BOOL projectRoot, NSString *executableName, NSString **errorMessage) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:sourceRoot];
+    NSString *relative = nil;
+    NSSet *sourceExtensions = [NSSet setWithArray:@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"h", @"hh", @"hpp", @"swift", @"dart"]];
+    while ((relative = [enumerator nextObject])) {
+        NSString *first = relative.pathComponents.firstObject.lowercaseString;
+        if (projectRoot && ([@[@"output", @".ipa-build", @".git", @"resources"] containsObject:first] || [first hasPrefix:@"."])) {
+            [enumerator skipDescendants];
+            continue;
+        }
+        NSString *full = [sourceRoot stringByAppendingPathComponent:relative];
+        NSDictionary *attributes = [fm attributesOfItemAtPath:full error:nil];
+        if ([attributes[NSFileType] isEqualToString:NSFileTypeSymbolicLink]) {
+            *errorMessage = [NSString stringWithFormat:@"المورد %@ رابط رمزي؛ لا تُقبل الروابط داخل IPA.", relative];
+            return NO;
+        }
+        if (![attributes[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
+        NSString *name = relative.lastPathComponent;
+        NSString *extension = relative.pathExtension.lowercaseString;
+        if ([name isEqual:@"Info.plist"] || [name isEqual:executableName]) continue;
+        if (projectRoot && ([@[@"IPAProject.json", @"README.md"] containsObject:name] || [sourceExtensions containsObject:extension])) continue;
+        NSString *destinationRelative = projectRoot ? relative : relative;
+        NSString *destination = [destinationRoot stringByAppendingPathComponent:destinationRelative];
+        if ([fm fileExistsAtPath:destination]) {
+            *errorMessage = [NSString stringWithFormat:@"يتكرر المورد %@ في المشروع وResources.", relative];
+            return NO;
+        }
+        NSError *error = nil;
+        if (![fm createDirectoryAtPath:destination.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error] ||
+            ![fm copyItemAtPath:full toPath:destination error:&error]) {
+            *errorMessage = [NSString stringWithFormat:@"تعذر نسخ المورد %@: %@", relative, error.localizedDescription ?: @"خطأ غير معروف"];
+            return NO;
+        }
+    }
+    return YES;
+}
 static NSArray<NSString *> *IPAListValue(NSString *text) {
     NSMutableArray *items = [NSMutableArray array];
-    for (NSString *part in [text componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@",;"]]) {
+    NSString *normalized = [text stringByReplacingOccurrencesOfString:@"-framework" withString:@" "];
+    normalized = [normalized stringByReplacingOccurrencesOfString:@"-l" withString:@" "];
+    NSCharacterSet *separators = [NSCharacterSet characterSetWithCharactersInString:@",; \t\r\n"];
+    NSArray *parts = [normalized componentsSeparatedByCharactersInSet:separators];
+    for (NSString *part in parts) {
         NSString *item = IPATrim(part);
+        item = [item stringByReplacingOccurrencesOfString:@".framework" withString:@""];
         if (item.length && ![items containsObject:item]) [items addObject:item];
     }
     return items;
+}
+static NSSet<NSString *> *IPAFrameworkNames(void) {
+    return [NSSet setWithArray:@[
+        @"UIKit",@"Foundation",@"AVFoundation",@"CoreLocation",@"MapKit",@"CoreData",@"WebKit",
+        @"JavaScriptCore",@"Metal",@"MetalKit",@"SpriteKit",@"GameKit",@"StoreKit",
+        @"UserNotifications",@"CoreBluetooth",@"CoreMotion",@"Accelerate",@"CoreGraphics",
+        @"CoreImage",@"CoreText",@"QuartzCore",@"SceneKit",@"Photos",@"PhotosUI",
+        @"ImageIO",@"Security",@"SystemConfiguration",@"Network",@"Combine",@"SwiftUI",
+        @"CoreFoundation",@"AuthenticationServices",@"UniformTypeIdentifiers",@"CryptoKit",
+        @"CoreVideo",@"CoreMedia",@"CoreML",@"ReplayKit",@"Contacts",@"EventKit",
+        @"HomeKit",@"HealthKit",@"LocalAuthentication",@"MessageUI",@"SafariServices",
+        @"Social",@"iAd",@"CloudKit",@"MediaPlayer",@"MobileCoreServices",@"QuickLook",
+        @"AppTrackingTransparency",@"AdServices",@"WidgetKit",@"ActivityKit"
+    ]];
+}
+static NSString *IPANormalizeFrameworkName(NSString *value) {
+    NSString *name = IPATrim(value);
+    if ([name hasPrefix:@"-framework"]) name = [name substringFromIndex:[@"-framework" length]];
+    name = IPATrim(name);
+    name = [name stringByReplacingOccurrencesOfString:@".framework" withString:@""];
+    name = [name stringByReplacingOccurrencesOfString:@"/" withString:@""];
+    return name;
+}
+static BOOL IPAFrameworkKnownSDKValue(NSString *value) {
+    NSString *lower = value.lowercaseString;
+    return [lower containsString:@"26.0"] || [lower containsString:@"ios 26"] ||
+           [lower containsString:@"ios26"] || [lower containsString:@"sdk26"];
+}
+static BOOL IPASourceUsesIOS26(NSArray<NSString *> *sources) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *source in sources) {
+        NSData *data = [NSData dataWithContentsOfFile:source];
+        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        if (!text.length) continue;
+        if ([text containsString:@"@available(iOS 26"] ||
+            [text containsString:@"UIGlassEffect"] ||
+            [text containsString:@"UIGlassContainerEffect"] ||
+            [text containsString:@"UIGlassContainerEffect"] ||
+            [text containsString:@"buttonConfigurationUpdatedHandler"] ||
+            [text containsString:@"LiquidGlass"]) return YES;
+    }
+    return NO;
+}
+static NSArray<NSString *> *IPAAutoDetectFrameworks(NSArray<NSString *> *sources) {
+    NSMutableOrderedSet *detected = [NSMutableOrderedSet orderedSet];
+    NSDictionary *symbolFrameworks = @{
+        @"CGContext":@"CoreGraphics", @"CGRect":@"CoreGraphics", @"CALayer":@"QuartzCore",
+        @"SCN":@"SceneKit", @"PHAsset":@"Photos", @"UNNotification":@"UserNotifications",
+        @"CLLocation":@"CoreLocation", @"MKMap":@"MapKit", @"NSManaged":@"CoreData",
+        @"AVAudio":@"AVFoundation", @"AVPlayer":@"AVFoundation", @"WKWebView":@"WebKit",
+        @"JSContext":@"JavaScriptCore", @"MTL":@"Metal", @"MTK":@"MetalKit",
+        @"SKSprite":@"SpriteKit", @"GK":@"GameKit", @"SKPayment":@"StoreKit",
+        @"CBCentral":@"CoreBluetooth", @"CMMotion":@"CoreMotion", @"Accelerate":@"Accelerate",
+        @"CIImage":@"CoreImage", @"CTFont":@"CoreText", @"CGImage":@"ImageIO",
+        @"Sec":@"Security", @"SCNetwork":@"SystemConfiguration", @"NWPath":@"Network",
+        @"SwiftUI":@"SwiftUI"
+    };
+    NSSet *known = IPAFrameworkNames();
+    for (NSString *source in sources) {
+        NSString *text = [NSString stringWithContentsOfFile:source encoding:NSUTF8StringEncoding error:nil] ?: @"";
+        NSRegularExpression *imports = [NSRegularExpression regularExpressionWithPattern:@"(?:#import\\s*<([^>/]+)(?:/[^>]*)?>|@import\\s+([A-Za-z0-9_]+))" options:0 error:nil];
+        [imports enumerateMatchesInString:text options:0 range:NSMakeRange(0,text.length) usingBlock:^(NSTextCheckingResult *match, NSMatchingFlags flags, BOOL *stop) {
+            NSString *name=nil;
+            for (NSUInteger i=1;i<=2;i++){NSRange r=[match rangeAtIndex:i];if(r.location!=NSNotFound){name=[text substringWithRange:r];break;}}
+            name=IPANormalizeFrameworkName(name);
+            if([known containsObject:name])[detected addObject:name];
+        }];
+        NSRegularExpression *includeImports = [NSRegularExpression regularExpressionWithPattern:@"(?:#include\\s*<([^>/]+)(?:/[^>]*)?>)" options:0 error:nil];
+        [includeImports enumerateMatchesInString:text options:0 range:NSMakeRange(0,text.length) usingBlock:^(NSTextCheckingResult *match, NSMatchingFlags flags, BOOL *stop) {
+            NSString *name=[[text substringWithRange:[match rangeAtIndex:1]] componentsSeparatedByString:@"/"].firstObject;
+            name=IPANormalizeFrameworkName(name);
+            if([known containsObject:name])[detected addObject:name];
+        }];
+        for (NSString *symbol in symbolFrameworks) if ([text containsString:symbol]) [detected addObject:symbolFrameworks[symbol]];
+    }
+    return detected.array;
+}
+static NSString *IPAFormEncode(NSString *value) {
+    NSMutableCharacterSet *allowed = [NSMutableCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._*"];
+    NSString *encoded = [value stringByAddingPercentEncodingWithAllowedCharacters:allowed] ?: @"";
+    return [encoded stringByReplacingOccurrencesOfString:@"%20" withString:@"+"];
+}
+static BOOL IPAOAuthPositiveDuration(id value, NSTimeInterval *duration) {
+    double parsed=0;
+    if ([value isKindOfClass:NSNumber.class]) parsed=[value doubleValue];
+    else if ([value isKindOfClass:NSString.class]) {
+        NSScanner *scanner=[NSScanner scannerWithString:value];
+        if (![scanner scanDouble:&parsed] || !scanner.isAtEnd) return NO;
+    } else return NO;
+    if (!isfinite(parsed) || parsed<=0) return NO;
+    *duration=parsed;
+    return YES;
+}
+static NSDictionary *IPAParseOAuthResponse(NSData *data) {
+    if (!data.length) return @{};
+    NSString *body=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    NSString *path=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Editor/zenith-oauth-response.js"];
+    NSString *source=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if (!body || !source) { NSLog(@"GitHub OAuth response parser or UTF-8 body is unavailable."); return nil; }
+    JSContext *context=[JSContext new];
+    __block NSString *exception=nil;
+    context.exceptionHandler=^(__unused JSContext *ctx,JSValue *error){ exception=error.toString; };
+    [context evaluateScript:source withSourceURL:[NSURL fileURLWithPath:path]];
+    NSDictionary *result=[[context[@"ZenithParseOAuthResponse"] callWithArguments:@[body]] toDictionary];
+    if (exception.length || ![result isKindOfClass:NSDictionary.class]) { NSLog(@"GitHub OAuth response parsing failed: %@",exception ?: @"invalid response"); return nil; }
+    return result;
+}
+static NSString *IPAOAuthArabicError(NSString *code, NSInteger status) {
+    NSDictionary *messages = @{
+        @"authorization_pending": @"لم توافق على تسجيل الدخول بعد. سنواصل التحقق.",
+        @"slow_down": @"طلب GitHub إبطاء التحقق؛ ستزداد فترة الانتظار خمس ثوانٍ.",
+        @"expired_token": @"انتهت صلاحية رمز الجهاز. ابدأ تسجيل الدخول من جديد.",
+        @"access_denied": @"رفضت إذن تطبيق Zenith على GitHub.",
+        @"incorrect_client_credentials": @"Client ID غير صحيح. تحقّق من إعداد OAuth App.",
+        @"device_flow_disabled": @"تدفق Device Flow غير مفعّل في إعدادات OAuth App على GitHub."
+    };
+    NSString *message = messages[code];
+    if (message.length) return message;
+    if (status == 401) return @"رفض GitHub بيانات OAuth. تحقّق من Client ID ثم ابدأ من جديد.";
+    if (status == 403) return @"رفض GitHub الطلب أو انتهت صلاحية حدّ الطلبات. أعد المحاولة لاحقاً.";
+    if (status >= 400) return [NSString stringWithFormat:@"أعاد GitHub خطأ HTTP %ld أثناء تسجيل الدخول.", (long)status];
+    return @"تعذر الاتصال بـ GitHub. تحقق من الشبكة ثم ابدأ تسجيل الدخول من جديد.";
 }
 static BOOL IPAValidBundleID(NSString *bundleID) {
     NSArray *parts = [bundleID componentsSeparatedByString:@"."];
@@ -138,22 +429,38 @@ static NSString *IPATestAppSource(void) {
     "- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options { self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds]; self.window.rootViewController = [ViewController new]; [self.window makeKeyAndVisible]; return YES; }\n@end\n"
     "int main(int argc, char *argv[]) { @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(AppDelegate.class)); } }\n";
 }
-static BOOL IPACreateProject(NSString *name, BOOL testApp, NSString **createdPath, NSString **errorMessage) {
+static BOOL IPACreateProject(NSString *name, NSString *projectType, BOOL testApp, NSString **createdPath, NSString **errorMessage) {
     NSString *folder = IPAExecutableName(name);
     NSString *path = [IPAProjectsRoot() stringByAppendingPathComponent:folder];
     NSFileManager *fm = NSFileManager.defaultManager;
     if ([fm fileExistsAtPath:path]) { *errorMessage = @"يوجد مشروع IPA بهذا الاسم. اختر اسماً آخر."; return NO; }
     NSError *error = nil;
     if (![fm createDirectoryAtPath:[path stringByAppendingPathComponent:@"Resources"] withIntermediateDirectories:YES attributes:nil error:&error]) { *errorMessage = error.localizedDescription; return NO; }
-    NSDictionary *config = @{@"displayName": name, @"bundleID": testApp ? @"com.zenith.testapp" : @"com.example.myapp", @"version": @"1.0", @"build": @"1", @"minimumIOS": @"15.0", @"frameworks": @"", @"libraries": @""};
+    NSDictionary *config = @{@"displayName": name, @"bundleID": testApp ? @"com.zenith.testapp" : @"com.example.myapp", @"version": @"1.0", @"build": @"1", @"minimumIOS": @"15.0", @"frameworks": @"", @"libraries": @"", @"projectType": projectType ?: @"objc"};
     if (!IPAWriteConfig(path, config, &error)) { *errorMessage = error.localizedDescription; return NO; }
-    NSString *source = testApp ? IPATestAppSource() : @"#import <UIKit/UIKit.h>\nint main(int argc, char *argv[]) { @autoreleasepool { return UIApplicationMain(argc, argv, nil, nil); } }\n";
-    if (![source writeToFile:[path stringByAppendingPathComponent:@"main.m"] atomically:YES encoding:NSUTF8StringEncoding error:&error]) { *errorMessage = error.localizedDescription; return NO; }
+    NSString *fileName = [projectType isEqual:@"swift"] ? @"main.swift" : ([projectType isEqual:@"dart"] ? @"main.dart" : @"main.js");
+    NSString *templateSource = nil;
+    if ([projectType isEqual:@"objc"]) templateSource = testApp ? IPATestAppSource() : @"#import <UIKit/UIKit.h>\nint main(int argc, char *argv[]) { @autoreleasepool { return UIApplicationMain(argc, argv, nil, nil); } }\n";
+    else {
+        NSString *templatePath = IPATemplatePath([projectType isEqual:@"javascript"] ? @"JavaScript" : ([projectType isEqual:@"swift"] ? @"Swift" : @"Dart"), fileName);
+        templateSource = [NSString stringWithContentsOfFile:templatePath encoding:NSUTF8StringEncoding error:&error];
+        if (!templateSource) { *errorMessage = [NSString stringWithFormat:@"تعذر قراءة قالب %@: %@", projectType, error.localizedDescription ?: @"الملف غير موجود."]; return NO; }
+    }
+    if (![templateSource writeToFile:[path stringByAppendingPathComponent:fileName] atomically:YES encoding:NSUTF8StringEncoding error:&error]) { *errorMessage = error.localizedDescription; return NO; }
+    if (![projectType isEqual:@"objc"]) {
+        NSString *templateFolder=[projectType isEqual:@"javascript"]?@"JavaScript":([projectType isEqual:@"swift"]?@"Swift":@"Dart");
+        NSString *readme=[NSString stringWithContentsOfFile:IPATemplatePath(templateFolder,@"README.md") encoding:NSUTF8StringEncoding error:&error];
+        if (!readme || ![readme writeToFile:[path stringByAppendingPathComponent:@"README.md"] atomically:YES encoding:NSUTF8StringEncoding error:&error]) { *errorMessage=error.localizedDescription ?: @"تعذر إضافة README للقالب."; return NO; }
+    }
     *createdPath = path; return YES;
 }
 typedef void (^IPALogBlock)(NSString *line);
 static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, NSString **outputIPA, NSString **errorMessage) {
     NSDictionary *config = IPAReadConfig(projectPath);
+    NSString *projectType = IPAConfigString(config, @"projectType", @"objc");
+    if (![@[@"objc", @"javascript", @"swift", @"dart"] containsObject:projectType]) { *errorMessage = [NSString stringWithFormat:@"نوع مشروع IPA غير معروف: %@.", projectType]; return NO; }
+    BOOL nativeSwiftToolchain = [projectType isEqual:@"swift"] && IPASwiftFrontendPath()!=nil;
+    BOOL usesJavaScriptCoreHost = [@[@"javascript", @"dart"] containsObject:projectType] || ([projectType isEqual:@"swift"] && !nativeSwiftToolchain);
     NSString *displayName = IPAConfigString(config, @"displayName", projectPath.lastPathComponent);
     NSString *bundleID = IPAConfigString(config, @"bundleID", @"");
     NSString *version = IPAConfigString(config, @"version", @"1.0");
@@ -172,28 +479,169 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, NSString **o
     NSString *ipaName = [executableName stringByAppendingPathExtension:@"ipa"];
     NSString *finalIPA = [outputDir stringByAppendingPathComponent:ipaName];
     [fm removeItemAtPath:finalIPA error:nil];
-    NSSet *extensions = [NSSet setWithArray:@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"C"]];
+    NSSet *extensions = [NSSet setWithArray:@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"C", @"swift", @"dart", @"js", @"mjs", @"json", @"html", @"css", @"txt", @"png", @"jpg", @"jpeg", @"gif", @"webp", @"svg"]];
     NSMutableArray<NSString *> *sources = [NSMutableArray array];
+    NSMutableArray<NSString *> *languageSources = [NSMutableArray array];
     NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:projectPath];
     NSString *relative = nil;
     while ((relative = [enumerator nextObject])) {
-        if ([relative hasPrefix:@".ipa-build/"] || [relative hasPrefix:@"Output/"] || [relative hasPrefix:@"Resources/"]) continue;
+        if ([relative hasPrefix:@".ipa-build/"] || [relative hasPrefix:@"Output/"] || [relative hasPrefix:@"Resources/"] || [relative hasPrefix:@".git/"]) continue;
         NSString *full = [projectPath stringByAppendingPathComponent:relative];
         NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
         if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
-        if ([extensions containsObject:full.pathExtension]) [sources addObject:full];
+        NSString *extension = full.pathExtension;
+        if (![extensions containsObject:extension]) continue;
+        if (IPAIsNativeSourceExtension(extension)) {
+            if (usesJavaScriptCoreHost || nativeSwiftToolchain) {
+                NSString *contents = [NSString stringWithContentsOfFile:full encoding:NSUTF8StringEncoding error:nil] ?: @"";
+                NSRegularExpression *mainPattern = [NSRegularExpression regularExpressionWithPattern:@"(?m)^\\s*(?:int|void)\\s+main\\s*\\(" options:0 error:nil];
+                if ([mainPattern firstMatchInString:contents options:0 range:NSMakeRange(0, contents.length)]) {
+                    log([NSString stringWithFormat:@"تخطي نقطة الدخول الأصلية %@؛ يستخدم هذا القالب مضيف JavaScriptCore الخاص به.", relative]);
+                    continue;
+                }
+            }
+            [sources addObject:full];
+        } else if ([extension isEqual:@"swift"] || [extension isEqual:@"dart"]) {
+            [languageSources addObject:full];
+        }
     }
     [sources sortUsingSelector:@selector(compare:)];
-    if (!sources.count) { *errorMessage = @"لا توجد ملفات مصدر (.m أو .mm أو .c أو .cpp) في المشروع."; return NO; }
+    [languageSources sortUsingSelector:@selector(compare:)];
+    if (!usesJavaScriptCoreHost && !nativeSwiftToolchain && !sources.count) { *errorMessage = @"لا توجد ملفات مصدر (.m أو .mm أو .c أو .cpp) في المشروع."; return NO; }
+    if (usesJavaScriptCoreHost && ![projectType isEqual:@"javascript"] && languageSources.count == 0) {
+        *errorMessage = [NSString stringWithFormat:@"لا توجد ملفات .%@ في مشروع %@.", projectType, projectType];
+        return NO;
+    }
+    for (NSString *source in languageSources) {
+        if (![source.pathExtension isEqual:projectType]) {
+            *errorMessage = [NSString stringWithFormat:@"لا يمكن خلط ملفات Swift وDart في مشروع واحد: %@.", source.lastPathComponent];
+            return NO;
+        }
+    }
+    if ([projectType isEqual:@"swift"] && ![fm fileExistsAtPath:[projectPath stringByAppendingPathComponent:@"main.swift"]]) { *errorMessage = @"نقطة الدخول main.swift غير موجودة."; return NO; }
+    NSString *nativeSwiftSourcePath=nil;
+    if (usesJavaScriptCoreHost) {
+        NSString *hostTemplate = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"IPATemplates/ZenithIPAHost.m"];
+        NSError *hostError = nil;
+        NSString *hostSource = [NSString stringWithContentsOfFile:hostTemplate encoding:NSUTF8StringEncoding error:&hostError];
+        if (!hostSource) { *errorMessage = [NSString stringWithFormat:@"تعذر تحميل مضيف JavaScriptCore: %@", hostError.localizedDescription ?: @"الملف غير موجود."]; return NO; }
+        NSString *hostPath = [buildDir stringByAppendingPathComponent:@"ZenithIPAHost.m"];
+        if (![hostSource writeToFile:hostPath atomically:YES encoding:NSUTF8StringEncoding error:&hostError]) { *errorMessage = hostError.localizedDescription; return NO; }
+        [sources addObject:hostPath];
+        NSString *javascript = nil;
+        if ([projectType isEqual:@"javascript"]) {
+            NSString *entry = [projectPath stringByAppendingPathComponent:@"main.js"];
+            javascript = [NSString stringWithContentsOfFile:entry encoding:NSUTF8StringEncoding error:&hostError];
+            if (!javascript) { *errorMessage = [NSString stringWithFormat:@"تعذر قراءة نقطة الدخول main.js: %@", hostError.localizedDescription ?: @"الملف غير موجود."]; return NO; }
+        } else {
+            NSString *entryName = [@"main" stringByAppendingPathExtension:projectType];
+            NSString *entryPath = [projectPath stringByAppendingPathComponent:entryName];
+            if (![fm fileExistsAtPath:entryPath]) { *errorMessage = [NSString stringWithFormat:@"نقطة الدخول %@ غير موجودة.", entryName]; return NO; }
+            if ([projectType isEqual:@"swift"]) log(@"لا توجد أداة swift-frontend تنفيذية لـ arm64/iPhoneOS مع الوحدات ومكتبات Swift المناسبة؛ سيُستخدم مسار مجموعة Zenith المحدودة المحوّلة إلى JavaScriptCore، وليس swiftc الأصلي.");
+            NSMutableString *combined = [NSMutableString new];
+            [languageSources sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+                BOOL aEntry = [a.lastPathComponent isEqual:entryName], bEntry = [b.lastPathComponent isEqual:entryName];
+                if (aEntry != bEntry) return aEntry ? NSOrderedAscending : NSOrderedDescending;
+                return [a compare:b];
+            }];
+            for (NSString *sourcePath in languageSources) {
+                NSString *sourceText = [NSString stringWithContentsOfFile:sourcePath encoding:NSUTF8StringEncoding error:&hostError];
+                if (!sourceText) { *errorMessage = [NSString stringWithFormat:@"تعذر قراءة %@: %@", sourcePath.lastPathComponent, hostError.localizedDescription ?: @"ترميز الملف ليس UTF-8."]; return NO; }
+                NSString *translated = IPATranspileSource(sourceText, projectType, sourcePath.lastPathComponent, [sourcePath.lastPathComponent isEqual:entryName], errorMessage);
+                if (!translated) return NO;
+                [combined appendFormat:@"\n// %@", sourcePath.lastPathComponent];
+                [combined appendString:@"\n"];
+                [combined appendString:translated];
+                [combined appendString:@"\n"];
+            }
+            javascript = combined;
+        }
+        NSString *generatedEntry = [buildDir stringByAppendingPathComponent:@"main.js"];
+        if (![javascript writeToFile:generatedEntry atomically:YES encoding:NSUTF8StringEncoding error:&hostError]) { *errorMessage = [NSString stringWithFormat:@"تعذر كتابة JavaScript الناتج: %@", hostError.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
+    } else if (nativeSwiftToolchain) {
+        NSString *templateRoot=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"IPATemplates"];
+        NSString *headerTemplate=[templateRoot stringByAppendingPathComponent:@"ZenithSwiftBridge.h"];
+        NSString *implementationTemplate=[templateRoot stringByAppendingPathComponent:@"ZenithSwiftBridge.m"];
+        NSString *header=[NSString stringWithContentsOfFile:headerTemplate encoding:NSUTF8StringEncoding error:error];
+        NSString *implementation=[NSString stringWithContentsOfFile:implementationTemplate encoding:NSUTF8StringEncoding error:error];
+        if (!header || !implementation) { *errorMessage=@"عُثر على Swift toolchain لكن ملفات مضيف Zenith Swift الأصلية غير موجودة."; return NO; }
+        NSString *headerPath=[buildDir stringByAppendingPathComponent:@"ZenithSwiftBridge.h"];
+        NSString *bridgePath=[buildDir stringByAppendingPathComponent:@"ZenithSwiftBridge.m"];
+        if (![header writeToFile:headerPath atomically:YES encoding:NSUTF8StringEncoding error:error] || ![implementation writeToFile:bridgePath atomically:YES encoding:NSUTF8StringEncoding error:error]) { *errorMessage=error.localizedDescription; return NO; }
+        [sources addObject:bridgePath];
+        NSMutableString *swiftSource=[NSMutableString new];
+        for (NSString *sourcePath in languageSources) {
+            NSString *text=[NSString stringWithContentsOfFile:sourcePath encoding:NSUTF8StringEncoding error:error];
+            if (!text) { *errorMessage=[NSString stringWithFormat:@"تعذر قراءة %@: %@",sourcePath.lastPathComponent,(*error).localizedDescription ?: @"خطأ غير معروف"]; return NO; }
+            [swiftSource appendFormat:@"\n// %@\n%@\n",sourcePath.lastPathComponent,text];
+        }
+        [swiftSource appendString:@"\nZenith.run()\n"];
+        nativeSwiftSourcePath=[buildDir stringByAppendingPathComponent:@"ZenithNativeMain.swift"];
+        if (![swiftSource writeToFile:nativeSwiftSourcePath atomically:YES encoding:NSUTF8StringEncoding error:error]) { *errorMessage=(*error).localizedDescription; return NO; }
+        log(@"تم العثور على swift-frontend وملفات iPhoneOS Swift؛ سيُستخدم التجميع الأصلي arm64 مع جسر Zenith ومكتبات Swift المضمّنة.");
+    } else if ([projectType isEqual:@"objc"] && languageSources.count) {
+        log(@"تم العثور على ملفات Swift/Dart لكن مشروع Objective-C لا يشغّلها؛ اختر قالب اللغة المناسب.");
+    }
     log([NSString stringWithFormat:@"بدء بناء IPA: %@ (%@)", displayName, bundleID]);
     log([NSString stringWithFormat:@"عدد ملفات المصدر: %lu", (unsigned long)sources.count]);
-    NSMutableDictionary *sdkConfig = [config mutableCopy]; sdkConfig[@"deploymentTarget"] = minimum; NSDictionary *sdkSettings = TMCSDKBuildSettings(sdkConfig, NSUserDefaults.standardUserDefaults, &error);
+    NSMutableArray *manualFrameworks = [NSMutableArray array];
+    NSMutableArray *manualLibraries = [NSMutableArray array];
+    for (NSString *entry in IPAListValue(IPAConfigString(config, @"frameworks", @""))) {
+        NSString *framework = IPANormalizeFrameworkName(entry);
+        if (!framework.length) continue;
+        if (IPAFrameworkKnownSDKValue(framework)) {
+            *errorMessage = [NSString stringWithFormat:@"القيمة «%@» وضعت في إطارات المشروع؛ حرك رقم SDK إلى إعداد SDK وحدد 26.0.", framework];
+            return NO;
+        }
+        if (![IPAFrameworkNames() containsObject:framework]) {
+            *errorMessage = [NSString stringWithFormat:@"اسم الإطار غير معروف: %@.", framework];
+            return NO;
+        }
+        if (![manualFrameworks containsObject:framework]) [manualFrameworks addObject:framework];
+    }
+    for (NSString *entry in IPAListValue(IPAConfigString(config, @"libraries", @""))) {
+        NSString *library = IPANormalizeFrameworkName(entry);
+        if (IPAFrameworkKnownSDKValue(library)) {
+            *errorMessage = [NSString stringWithFormat:@"القيمة «%@» وضعت في مكتبات المشروع؛ حرك رقم SDK إلى إعداد SDK وحدد 26.0.", library];
+            return NO;
+        }
+        if ([IPAFrameworkNames() containsObject:library]) {
+            if (![manualFrameworks containsObject:library]) [manualFrameworks addObject:library];
+            log([NSString stringWithFormat:@"تصحيح تلقائي: تم نقل الإطار %@ من المكتبات إلى الإطارات.", library]);
+            continue;
+        }
+        if (![manualLibraries containsObject:library]) [manualLibraries addObject:library];
+    }
+    NSMutableArray *detectedFrameworks = [IPAAutoDetectFrameworks(sources) mutableCopy];
+    if (detectedFrameworks.count) {
+        log([NSString stringWithFormat:@"الإطارات المكتشفة تلقائياً من المصدر: %@.", [detectedFrameworks componentsJoinedByString:@", "]]);
+    }
+    NSMutableDictionary *sdkConfig = [config mutableCopy]; sdkConfig[@"deploymentTarget"] = minimum;
+    if (IPASourceUsesIOS26(sources)) {
+        if ([IPAConfigString(config, @"sdkVersion", @"16.4") isEqualToString:@"16.4"]) {
+            sdkConfig[@"sdkVersion"] = @"26.0";
+            log(@"اكتُشف استخدام واجهات iOS 26؛ تم اختيار SDK 26.0 تلقائياً.");
+        }
+    }
+    NSDictionary *sdkSettings = TMCSDKBuildSettings(sdkConfig, NSUserDefaults.standardUserDefaults, &error);
     if (!sdkSettings) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز إعدادات SDK: %@", error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
     NSString *sdkVersion = sdkSettings[@"sdkVersion"] ?: @"16.4"; if ([sdkSettings[@"deploymentTarget"] isKindOfClass:NSString.class]) minimum = sdkSettings[@"deploymentTarget"];
     NSString *cacheRoot = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
     NSString *sdk = TMCPrepareSelectedSDK(NSBundle.mainBundle, cacheRoot, sdkVersion, &error);
     if (!sdk.length) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز SDK %@: %@", sdkVersion, error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
     log([NSString stringWithFormat:@"SDK: %@ — أقل iOS: %@ — arm64", sdkVersion, minimum]);
+    NSFileManager *sdkFileManager = NSFileManager.defaultManager;
+    NSMutableArray *allFrameworks = [NSMutableArray array];
+    for (NSString *framework in [detectedFrameworks arrayByAddingObjectsFromArray:manualFrameworks]) {
+        if (![allFrameworks containsObject:framework]) [allFrameworks addObject:framework];
+        BOOL exists = [sdkFileManager fileExistsAtPath:[[sdk stringByAppendingPathComponent:@"System/Library/Frameworks"] stringByAppendingPathComponent:[framework stringByAppendingPathExtension:@"framework"]]];
+        if (!exists) exists = [sdkFileManager fileExistsAtPath:[[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"VendorFrameworks"] stringByAppendingPathComponent:[framework stringByAppendingPathExtension:@"framework"]]];
+        if (!exists) {
+            *errorMessage = [NSString stringWithFormat:@"الإطار «%@» غير موجود في SDK %@ المحدد.", framework, sdkVersion];
+            return NO;
+        }
+    }
+    if (manualFrameworks.count) log([NSString stringWithFormat:@"الإطارات اليدوية: %@.", [manualFrameworks componentsJoinedByString:@", "]]);
     NSString *headers = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"ClangInclude"];
     NSString *include = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Include"];
     NSString *vendorFrameworks = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"VendorFrameworks"];
@@ -205,9 +653,10 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, NSString **o
         BOOL objc = [@[@"m", @"mm"] containsObject:ext];
         NSString *object = [buildDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%lu.o", (unsigned long)index]];
         NSMutableArray *arguments = [@[@"clang", @"-cc1", @"-fdiagnostics-parseable-fixits", @"-triple", [NSString stringWithFormat:@"arm64-apple-ios%@", minimum], @"-emit-obj", @"-target-cpu", @"apple-a7", @"-target-feature", @"+neon", @"-target-feature", @"+fp-armv8", @"-target-abi", @"darwinpcs", @"-fgnuc-version=4.2.1", @"-mrelocation-model", @"pic", @"-pic-level", @"2", @"-fblocks", @"-isysroot", sdk, @"-internal-isystem", headers, @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"], @"-I", include, @"-I", projectPath, @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-mframe-pointer=non-leaf", @"-funwind-tables=1"] mutableCopy];
+        if (nativeSwiftToolchain) [arguments addObjectsFromArray:@[@"-I", buildDir]];
         if ([sdkVersion isEqualToString:@"26.0"]) [arguments addObjectsFromArray:@[@"-DTARGET_OS_IPHONE=1", @"-DTARGET_OS_IOS=1", @"-DTARGET_OS_MAC=1", @"-DTARGET_OS_OSX=0", @"-DTARGET_OS_MACCATALYST=0", @"-F", [sdk stringByAppendingPathComponent:@"System/Library/SubFrameworks"]]];
         [arguments addObjectsFromArray:@[@"-O2"]];
-        if (cpp) [arguments addObjectsFromArray:@[@"-x", objc ? @"objective-c++" : @"c++", @"-std=c++17", @"-fcxx-exceptions", @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include/c++/v1"]]];
+        if (cpp) [arguments addObjectsFromArray:@[@"-x", objc ? @"objective-c++" : @"c++", @"-std=c++17", @"-stdlib=libc++", @"-fcxx-exceptions", @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include/c++/v1"]]];
         else if (objc) [arguments addObjectsFromArray:@[@"-x", @"objective-c"]];
         else [arguments addObjectsFromArray:@[@"-x", @"c"]];
         if (objc) [arguments addObjectsFromArray:@[@"-fobjc-arc", [NSString stringWithFormat:@"-fobjc-runtime=ios-%@", minimum], @"-fobjc-exceptions", @"-fexceptions"]];
@@ -220,13 +669,56 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, NSString **o
         if (status != 0 || ![fm fileExistsAtPath:object]) { *errorMessage = [NSString stringWithFormat:@"فشل تجميع %@. راجع سجل البناء.", source.lastPathComponent]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
         [objects addObject:object];
     }
+    if (nativeSwiftToolchain) {
+        NSString *swiftObject=[buildDir stringByAppendingPathComponent:@"swift-main.o"];
+        NSString *swiftRoot=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Toolchains/Swift/usr/lib/swift"];
+        NSString *bridgeHeader=[buildDir stringByAppendingPathComponent:@"ZenithSwiftBridge.h"];
+        NSString *frontend=IPASwiftFrontendPath();
+        NSArray *swiftArguments=@[@"-target",[NSString stringWithFormat:@"arm64-apple-ios%@",minimum],@"-sdk",sdk,@"-resource-dir",swiftRoot,@"-module-cache-path",[buildDir stringByAppendingPathComponent:@"swift-module-cache"],@"-import-objc-header",bridgeHeader,@"-emit-object",nativeSwiftSourcePath,@"-o",swiftObject];
+        log(@"تجميع Swift الأصلي arm64 عبر الأداة المضمّنة...");
+        NSString *swiftOutput=nil;
+        int swiftStatus=IPARunBundledTool(frontend,swiftArguments,&swiftOutput);
+        if (swiftOutput.length) log(swiftOutput);
+        if (swiftStatus!=0 || ![fm fileExistsAtPath:swiftObject]) { *errorMessage=@"فشل swift-frontend في ترجمة Swift الأصلي. راجع سجل البناء وإصدار iPhoneOS Swift modules."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+        [objects addObject:swiftObject];
+    }
     NSString *payloadDir = [buildDir stringByAppendingPathComponent:@"Payload"];
     NSString *appDir = [payloadDir stringByAppendingPathComponent:[executableName stringByAppendingPathExtension:@"app"]];
     if (![fm createDirectoryAtPath:appDir withIntermediateDirectories:YES attributes:nil error:&error]) { *errorMessage = error.localizedDescription; return NO; }
+    if (nativeSwiftToolchain) {
+        NSString *runtime=IPASwiftRuntimePath();
+        NSString *frameworks=[appDir stringByAppendingPathComponent:@"Frameworks"];
+        if (![fm createDirectoryAtPath:frameworks withIntermediateDirectories:YES attributes:nil error:&error]) { *errorMessage=error.localizedDescription; return NO; }
+        NSUInteger copied=0;
+        for (NSString *library in [fm contentsOfDirectoryAtPath:runtime error:&error] ?: @[]) {
+            if (![library.pathExtension.lowercaseString isEqual:@"dylib"]) continue;
+            NSString *full=[runtime stringByAppendingPathComponent:library];
+            NSDictionary *attributes=[fm attributesOfItemAtPath:full error:&error];
+            if ([attributes[NSFileType] isEqualToString:NSFileTypeSymbolicLink]) { *errorMessage=[NSString stringWithFormat:@"مكتبة Swift %@ رابط رمزي؛ لا يمكن تضمينها في IPA.",library]; return NO; }
+            if (![attributes[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
+            if (![fm copyItemAtPath:full toPath:[frameworks stringByAppendingPathComponent:library] error:&error]) { *errorMessage=[NSString stringWithFormat:@"تعذر تضمين مكتبة Swift %@: %@",library,error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
+            copied++;
+        }
+        if (!copied) { *errorMessage=@"لم توجد مكتبات Swift الديناميكية القابلة للتضمين."; return NO; }
+    }
     NSString *executablePath = [appDir stringByAppendingPathComponent:executableName];
     NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-pie", @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", sdk, @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
-    NSSet *defaultFrameworks=[NSSet setWithArray:@[@"Foundation",@"UIKit",@"CoreGraphics",@"QuartzCore",@"CoreFoundation"]]; for (NSString *framework in IPAListValue(IPAConfigString(config, @"frameworks", @""))) if (![defaultFrameworks containsObject:framework]) [linkArguments addObjectsFromArray:@[@"-framework", framework]];
-    for (NSString *library in IPAListValue(IPAConfigString(config, @"libraries", @""))) [linkArguments addObject:[@"-l" stringByAppendingString:library]];
+    if (usesJavaScriptCoreHost) [linkArguments addObjectsFromArray:@[@"-framework", @"JavaScriptCore"]];
+    if (nativeSwiftToolchain) {
+        NSString *runtime=IPASwiftRuntimePath();
+        [linkArguments addObjectsFromArray:@[@"-L",runtime,@"-lswiftCore"]];
+        for (NSString *library in [fm contentsOfDirectoryAtPath:runtime error:nil] ?: @[]) {
+            if (![library hasPrefix:@"libswift"] || ![library.pathExtension.lowercaseString isEqual:@"dylib"]) continue;
+            NSString *full=[runtime stringByAppendingPathComponent:library];
+            NSDictionary *attributes=[fm attributesOfItemAtPath:full error:nil];
+            if (![attributes[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
+            NSString *name=[library substringFromIndex:3].stringByDeletingPathExtension;
+            if (![name isEqual:@"swiftCore"]) [linkArguments addObject:[@"-l" stringByAppendingString:name]];
+        }
+    }
+    NSSet *defaultFrameworks=[NSSet setWithArray:@[@"Foundation",@"UIKit",@"CoreGraphics",@"QuartzCore",@"CoreFoundation"]];
+    for (NSString *framework in allFrameworks) if (![defaultFrameworks containsObject:framework]) [linkArguments addObjectsFromArray:@[@"-framework", framework]];
+    for (NSString *library in manualLibraries) [linkArguments addObject:[@"-l" stringByAppendingString:library]];
     [linkArguments addObjectsFromArray:objects];
     [linkArguments addObjectsFromArray:@[@"-o", executablePath]];
     log(@"ربط الملف التنفيذي arm64...");
@@ -236,11 +728,12 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, NSString **o
     if (linkStatus != 0 || ![fm fileExistsAtPath:executablePath]) { *errorMessage = @"فشل ربط الملف التنفيذي. تأكد من وجود main ومن الإطارات والمكتبات. راجع سجل البناء."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     [fm setAttributes:@{NSFilePosixPermissions: @0755} ofItemAtPath:executablePath error:nil];
     NSString *resourcesDir = [projectPath stringByAppendingPathComponent:@"Resources"];
-    for (NSString *item in [fm contentsOfDirectoryAtPath:resourcesDir error:nil] ?: @[]) {        if ([item isEqualToString:@"Info.plist"] || [item isEqualToString:executableName]) continue;
-        NSString *from = [resourcesDir stringByAppendingPathComponent:item];
-        NSDictionary *attrs = [fm attributesOfItemAtPath:from error:nil];
-        if ([attrs[NSFileType] isEqualToString:NSFileTypeSymbolicLink]) { *errorMessage = @"يوجد رابط رمزي داخل Resources. احذفه ثم أعد البناء."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
-        if (![fm copyItemAtPath:from toPath:[appDir stringByAppendingPathComponent:item] error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر نسخ المورد %@: %@", item, error.localizedDescription]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    if (!IPACopyTree(resourcesDir, appDir, NO, executableName, errorMessage) || !IPACopyTree(projectPath, appDir, YES, executableName, errorMessage)) { [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    if (usesJavaScriptCoreHost && ![projectType isEqual:@"javascript"]) {
+        NSString *generatedEntry = [buildDir stringByAppendingPathComponent:@"main.js"];
+        NSString *appEntry = [appDir stringByAppendingPathComponent:@"main.js"];
+        if ([fm fileExistsAtPath:appEntry]) { *errorMessage = @"يوجد main.js في موارد مشروع Swift/Dart؛ احذفه لتجنب استبدال نقطة الدخول."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+        if (![fm copyItemAtPath:generatedEntry toPath:appEntry error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر نسخ نقطة دخول JavaScript: %@", error.localizedDescription ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     }
     BOOL hasIcon = [fm fileExistsAtPath:[appDir stringByAppendingPathComponent:@"AppIcon.png"]];
     if (!hasIcon) {
@@ -317,7 +810,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
     [self.navigationController pushViewController:editor animated:YES];
 }
 - (void)addFile {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"ملف جديد" message:@"مثال: Helper.m أو Helper.cpp أو Resources/data.txt" preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"ملف جديد" message:@"المصادر: .m/.mm/.c/.cpp/.swift/.dart/.js/.mjs؛ والموارد: .json/.html/.css/.txt والصور داخل Resources/." preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder = @"اسم الملف"; field.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight; }];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
@@ -337,25 +830,36 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 @end
 @implementation IPAProjectViewController {
     UITextField *_nameField; UITextField *_bundleField; UITextField *_versionField; UITextField *_buildField;
-    UITextField *_minimumField; UITextField *_frameworksField; UITextField *_librariesField;
-    UITextView *_logView; UIButton *_buildButton; UIButton *_shareButton; NSString *_lastIPA; UITextField *_ownerField; UITextField *_repoField; UITextField *_branchField; UITextField *_tokenField; UILabel *_githubStatus; UIImageView *_iconPreview; TFGitHubRepositories *_githubClient; NSString *_backgroundToken;
+    UITextField *_minimumField; UITextField *_sdkField; UITextField *_frameworksField; UITextField *_librariesField;
+    UITextView *_logView; UIButton *_buildButton; UIButton *_shareButton; NSString *_lastIPA; UITextField *_ownerField; UITextField *_repoField; UITextField *_branchField; UITextField *_tokenField; UILabel *_githubStatus; UIImageView *_iconPreview; TFGitHubRepositories *_githubClient; NSString *_backgroundToken; NSUInteger _githubPollGeneration; BOOL _githubPollInFlight; id _githubActiveObserver;
 }
 - (UITextField *)fieldWithTitle:(NSString *)title value:(NSString *)value stack:(UIStackView *)stack ltr:(BOOL)ltr {
-    UILabel *label = [UILabel new]; label.text = title; label.font = [UIFont boldSystemFontOfSize:15]; [stack addArrangedSubview:label];
-    UITextField *field = [UITextField new]; field.text = value; field.borderStyle = UITextBorderStyleRoundedRect;
+    UILabel *label = [UILabel new]; label.text = title; label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline]; label.textColor = UIColor.labelColor; [stack addArrangedSubview:label];
+    UITextField *field = [UITextField new]; field.text = value; field.borderStyle = UITextBorderStyleNone;
+    field.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+    field.layer.cornerRadius = 12; field.layer.borderWidth = 0.5; field.layer.borderColor = UIColor.separatorColor.CGColor; field.clipsToBounds = YES;
+    field.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    field.textColor = UIColor.labelColor;
+    UIView *leftPadding=[UIView new]; leftPadding.frame=CGRectMake(0,0,12,44); field.leftView=leftPadding; field.leftViewMode=UITextFieldViewModeAlways;
+    UIView *rightPadding=[UIView new]; rightPadding.frame=CGRectMake(0,0,12,44); field.rightView=rightPadding; field.rightViewMode=UITextFieldViewModeAlways;
     field.autocorrectionType = UITextAutocorrectionTypeNo; field.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    if (ltr) { field.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight; field.textAlignment = NSTextAlignmentLeft; }
+    if (ltr) { field.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight; field.textAlignment = NSTextAlignmentLeft; } else { field.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft; field.textAlignment = NSTextAlignmentRight; }
     [field.heightAnchor constraintEqualToConstant:44].active = YES; [stack addArrangedSubview:field]; return field;
 }
-- (void)addSectionHeader:(NSString *)title stack:(UIStackView *)stack { UILabel *label=[UILabel new]; label.text=title; label.font=[UIFont boldSystemFontOfSize:19]; label.textColor=[UIColor systemRedColor]; label.textAlignment=NSTextAlignmentRight; label.semanticContentAttribute=UISemanticContentAttributeForceRightToLeft; [stack addArrangedSubview:label]; }
+- (void)addSectionHeader:(NSString *)title stack:(UIStackView *)stack { UILabel *label=[UILabel new]; label.text=title; label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote]; label.textColor=UIColor.secondaryLabelColor; label.textAlignment=NSTextAlignmentRight; label.semanticContentAttribute=UISemanticContentAttributeForceRightToLeft; [stack addArrangedSubview:label]; }
 - (UITextField *)hiddenFieldWithValue:(NSString *)value { UITextField *field=[UITextField new]; field.text=value ?: @""; field.hidden=YES; return field; }
 - (UIButton *)buttonWithTitle:(NSString *)title action:(SEL)action stack:(UIStackView *)stack {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem]; [button setTitle:title forState:UIControlStateNormal];
-    button.backgroundColor=[UIColor colorWithRed:0.16 green:0.16 blue:0.16 alpha:1]; button.layer.borderColor=[UIColor systemRedColor].CGColor; button.layer.borderWidth=1.5; button.layer.cornerRadius=12; button.clipsToBounds=YES; [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal]; [button setTitleColor:[UIColor systemGrayColor] forState:UIControlStateDisabled]; button.titleLabel.textAlignment=NSTextAlignmentCenter; button.titleLabel.font = [UIFont boldSystemFontOfSize:17]; [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    [button.heightAnchor constraintEqualToConstant:54].active = YES; [stack addArrangedSubview:button]; return button;
+    button.backgroundColor=UIColor.secondarySystemGroupedBackgroundColor; button.layer.borderColor=UIColor.separatorColor.CGColor; button.layer.borderWidth=0.5; button.layer.cornerRadius=12; button.clipsToBounds=YES; [button setTitleColor:UIColor.labelColor forState:UIControlStateNormal]; [button setTitleColor:UIColor.tertiaryLabelColor forState:UIControlStateDisabled]; button.titleLabel.textAlignment=NSTextAlignmentCenter; button.titleLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline]; button.semanticContentAttribute=UISemanticContentAttributeForceRightToLeft;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [button addTarget:self action:@selector(settingsButtonPressed:) forControlEvents:UIControlEventTouchDown];
+    [button addTarget:self action:@selector(settingsButtonReleased:) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel];
+    [button.heightAnchor constraintEqualToConstant:44].active = YES; [stack addArrangedSubview:button]; return button;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad]; self.title = @"إعدادات IPA"; self.view.backgroundColor = UIColor.systemBackgroundColor;
+    [super viewDidLoad]; self.title = @"إعدادات IPA"; self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    __weak typeof(self) weakSelf = self;
+    _githubActiveObserver = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) { [weakSelf resumeGitHubDeviceFlow]; }];
     NSDictionary *config = IPAReadConfig(self.projectPath);
     UIScrollView *scroll = [UIScrollView new]; scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive; UITapGestureRecognizer *dismissTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissKeyboard)]; dismissTap.cancelsTouchesInView = NO; [self.view addGestureRecognizer:dismissTap]; scroll.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:scroll];
     UIStackView *stack = [UIStackView new]; stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 10;
@@ -365,20 +869,27 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
     _bundleField = [self fieldWithTitle:@"معرّف الحزمة (Bundle ID)" value:IPAConfigString(config, @"bundleID", @"com.example.myapp") stack:stack ltr:YES];
     _versionField = [self fieldWithTitle:@"الإصدار" value:IPAConfigString(config, @"version", @"1.0") stack:stack ltr:YES];
     _buildField = [self fieldWithTitle:@"رقم البناء" value:IPAConfigString(config, @"build", @"1") stack:stack ltr:YES];
+    _sdkField = [self fieldWithTitle:@"إصدار SDK" value:IPAConfigString(config, @"sdkVersion", @"16.4") stack:stack ltr:YES];
     _minimumField = [self fieldWithTitle:@"أقل إصدار iOS" value:IPAConfigString(config, @"minimumIOS", @"15.0") stack:stack ltr:YES];
-    _frameworksField = [self fieldWithTitle:@"إطارات إضافية (افصل بفاصلة)" value:IPAConfigString(config, @"frameworks", @"") stack:stack ltr:YES];
-    _librariesField = [self fieldWithTitle:@"مكتبات إضافية بدون -l (افصل بفاصلة)" value:IPAConfigString(config, @"libraries", @"") stack:stack ltr:YES];
-      UILabel *githubLabel = [UILabel new]; githubLabel.text = @"مزامنة GitHub"; githubLabel.font = [UIFont boldSystemFontOfSize:18]; githubLabel.textColor = UIColor.systemRedColor; [stack addArrangedSubview:githubLabel]; _ownerField = [self fieldWithTitle:@"مالك المستودع" value:IPAConfigString(config, @"githubOwner", @"") stack:stack ltr:YES]; _repoField = [self fieldWithTitle:@"اسم المستودع" value:IPAConfigString(config, @"githubRepo", @"") stack:stack ltr:YES]; _branchField = [self fieldWithTitle:@"الفرع" value:IPAConfigString(config, @"githubBranch", @"main") stack:stack ltr:YES]; _tokenField = [self fieldWithTitle:@"رمز الوصول الشخصي" value:@"" stack:stack ltr:YES]; _tokenField.secureTextEntry = YES; _tokenField.placeholder = [TFGitHubRepositories savedIPAToken] ? @"توكن محفوظ في Keychain" : @"الصق التوكن هنا"; UILabel *githubHelp = [UILabel new]; githubHelp.numberOfLines = 0; githubHelp.text = @"يحتاج التوكن صلاحية Contents: Read and write لهذا المستودع. يُحفظ التوكن في Keychain فقط، ولا يُكتب في ملفات المشروع."; [stack addArrangedSubview:githubHelp]; _githubStatus = [UILabel new]; _githubStatus.numberOfLines = 0; _githubStatus.textColor = UIColor.systemRedColor; [stack addArrangedSubview:_githubStatus];      for (UIView *v in @[_ownerField,_repoField,_branchField,_tokenField]) { NSInteger i=[stack.arrangedSubviews indexOfObject:v]; if (i>0) { UIView *lab=stack.arrangedSubviews[i-1]; [stack removeArrangedSubview:lab]; [lab removeFromSuperview]; } [stack removeArrangedSubview:v]; [v removeFromSuperview]; } [self addSectionHeader:@"الحفظ وإصدار iOS" stack:stack]; [self buttonWithTitle:@"حفظ الإعدادات" action:@selector(saveSettings) stack:stack];[self buttonWithTitle:@"اختيار أقل إصدار iOS" action:@selector(chooseMinimum) stack:stack];[self addSectionHeader:@"GitHub" stack:stack]; [self refreshGitHubStatus]; if (_githubStatus) { [stack removeArrangedSubview:_githubStatus]; [_githubStatus removeFromSuperview]; [stack addArrangedSubview:_githubStatus]; } [self buttonWithTitle:@"تسجيل الدخول إلى GitHub" action:@selector(signInGitHub) stack:stack]; [self buttonWithTitle:@"اختيار / تغيير مستودع GitHub" action:@selector(chooseGitHubRepository) stack:stack]; [self buttonWithTitle:@"رفع إلى GitHub" action:@selector(uploadGitHub) stack:stack];[self buttonWithTitle:@"تنزيل التحديث" action:@selector(downloadGitHub) stack:stack];[self buttonWithTitle:@"تسجيل الخروج من GitHub" action:@selector(clearGitHubToken) stack:stack];[self addSectionHeader:@"الذكاء الاصطناعي" stack:stack]; [self buttonWithTitle:@"فتح مساعد الذكاء الاصطناعي" action:@selector(openAI) stack:stack];[self addSectionHeader:@"الأيقونة والملفات" stack:stack]; _iconPreview = [UIImageView new]; _iconPreview.contentMode = UIViewContentModeScaleAspectFit; [_iconPreview.heightAnchor constraintEqualToConstant:96].active = YES; [stack addArrangedSubview:_iconPreview]; [self refreshIconPreview];
+    _frameworksField = [self fieldWithTitle:@"إطارات إضافية" value:IPAConfigString(config, @"frameworks", @"") stack:stack ltr:YES];
+    _librariesField = [self fieldWithTitle:@"مكتبات إضافية" value:IPAConfigString(config, @"libraries", @"") stack:stack ltr:YES];
+      UILabel *githubLabel = [UILabel new]; githubLabel.text = @"مزامنة GitHub"; githubLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote]; githubLabel.textColor = UIColor.secondaryLabelColor; [stack addArrangedSubview:githubLabel]; _ownerField = [self fieldWithTitle:@"مالك المستودع" value:IPAConfigString(config, @"githubOwner", @"") stack:stack ltr:YES]; _repoField = [self fieldWithTitle:@"اسم المستودع" value:IPAConfigString(config, @"githubRepo", @"") stack:stack ltr:YES]; _branchField = [self fieldWithTitle:@"الفرع" value:IPAConfigString(config, @"githubBranch", @"main") stack:stack ltr:YES]; _tokenField = [self fieldWithTitle:@"رمز الوصول الشخصي" value:@"" stack:stack ltr:YES]; _tokenField.secureTextEntry = YES; _tokenField.placeholder = [TFGitHubRepositories savedIPAToken] ? @"رمز محفوظ" : @"الصق الرمز هنا"; _githubStatus = [UILabel new]; _githubStatus.numberOfLines = 0; _githubStatus.textColor = UIColor.secondaryLabelColor; [stack addArrangedSubview:_githubStatus];      for (UIView *v in @[_ownerField,_repoField,_branchField,_tokenField]) { NSInteger i=[stack.arrangedSubviews indexOfObject:v]; if (i>0) { UIView *lab=stack.arrangedSubviews[i-1]; [stack removeArrangedSubview:lab]; [lab removeFromSuperview]; } [stack removeArrangedSubview:v]; [v removeFromSuperview]; } [self addSectionHeader:@"الحفظ وإصدار iOS" stack:stack]; [self buttonWithTitle:@"حفظ الإعدادات" action:@selector(saveSettings) stack:stack];[self buttonWithTitle:@"اختيار SDK" action:@selector(chooseSDK) stack:stack];[self buttonWithTitle:@"اختيار أقل إصدار iOS" action:@selector(chooseMinimum) stack:stack];[self addSectionHeader:@"GitHub" stack:stack]; [self refreshGitHubStatus]; if (_githubStatus) { [stack removeArrangedSubview:_githubStatus]; [_githubStatus removeFromSuperview]; [stack addArrangedSubview:_githubStatus]; } [self buttonWithTitle:@"تسجيل الدخول إلى GitHub" action:@selector(signInGitHub) stack:stack]; [self buttonWithTitle:@"اختيار / تغيير مستودع GitHub" action:@selector(chooseGitHubRepository) stack:stack]; [self buttonWithTitle:@"رفع إلى GitHub" action:@selector(uploadGitHub) stack:stack];[self buttonWithTitle:@"تنزيل التحديث" action:@selector(downloadGitHub) stack:stack];[self buttonWithTitle:@"تسجيل الخروج من GitHub" action:@selector(clearGitHubToken) stack:stack];[self addSectionHeader:@"الذكاء الاصطناعي" stack:stack]; [self buttonWithTitle:@"فتح مساعد الذكاء الاصطناعي" action:@selector(openAI) stack:stack];[self addSectionHeader:@"الأيقونة والملفات" stack:stack]; _iconPreview = [UIImageView new]; _iconPreview.contentMode = UIViewContentModeScaleAspectFit; [_iconPreview.heightAnchor constraintEqualToConstant:96].active = YES; [stack addArrangedSubview:_iconPreview]; [self refreshIconPreview];
     [self buttonWithTitle:@"ملفات المشروع" action:@selector(openFiles) stack:stack];
     [self buttonWithTitle:@"اختيار أيقونة من الاستوديو أو الملفات" action:@selector(chooseIconSource) stack:stack];
-    [self addSectionHeader:@"البناء والمشاركة" stack:stack]; _buildButton = [self buttonWithTitle:@"بناء IPA" action:@selector(buildIPA) stack:stack]; _buildButton.backgroundColor=[UIColor systemRedColor]; _buildButton.layer.borderColor=[UIColor whiteColor].CGColor; [_buildButton.heightAnchor constraintEqualToConstant:62].active=YES;
+    [self addSectionHeader:@"البناء والمشاركة" stack:stack]; _buildButton = [self buttonWithTitle:@"بناء IPA" action:@selector(buildIPA) stack:stack]; _buildButton.backgroundColor=[UIColor systemRedColor]; _buildButton.layer.borderColor=[UIColor systemRedColor].CGColor; [_buildButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal]; [_buildButton setTitleColor:UIColor.tertiaryLabelColor forState:UIControlStateDisabled]; [_buildButton.heightAnchor constraintEqualToConstant:52].active=YES;
     _shareButton = [self buttonWithTitle:@"مشاركة / تصدير IPA" action:@selector(shareIPA) stack:stack]; _shareButton.alpha=_shareButton.enabled?1:0.45; _shareButton.enabled = NO;
-    UILabel *logLabel = [UILabel new]; logLabel.text = @"سجل البناء"; logLabel.font = [UIFont boldSystemFontOfSize:15]; [stack addArrangedSubview:logLabel];
+    UILabel *logLabel = [UILabel new]; logLabel.text = @"سجل البناء"; logLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline]; logLabel.textColor=UIColor.labelColor; [stack addArrangedSubview:logLabel];
     _logView = [UITextView new]; _logView.editable = NO; _logView.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
-    _logView.backgroundColor = UIColor.secondarySystemBackgroundColor; _logView.selectable = YES; _logView.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive; UILongPressGestureRecognizer *copyLogGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(copyLog:)]; [_logView addGestureRecognizer:copyLogGesture]; NSString *savedLog = [NSString stringWithContentsOfFile:IPABuildLogPath(self.projectPath) encoding:NSUTF8StringEncoding error:nil]; if (savedLog.length) _logView.text = savedLog; [_logView.heightAnchor constraintEqualToConstant:260].active = YES; [stack addArrangedSubview:_logView];
+    _logView.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor; _logView.layer.cornerRadius=12; _logView.layer.borderWidth=0.5; _logView.layer.borderColor=UIColor.separatorColor.CGColor; _logView.textColor=UIColor.labelColor; _logView.textContainerInset=UIEdgeInsetsMake(12,12,12,12); _logView.selectable = YES; _logView.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive; UILongPressGestureRecognizer *copyLogGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(copyLog:)]; [_logView addGestureRecognizer:copyLogGesture]; NSString *savedLog = [NSString stringWithContentsOfFile:IPABuildLogPath(self.projectPath) encoding:NSUTF8StringEncoding error:nil]; if (savedLog.length) _logView.text = savedLog; [_logView.heightAnchor constraintEqualToConstant:260].active = YES; [stack addArrangedSubview:_logView];
 }
+- (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; [self refreshGitHubStatus]; [self resumeGitHubDeviceFlow]; }
+- (void)dealloc { if (_githubActiveObserver) [NSNotificationCenter.defaultCenter removeObserver:_githubActiveObserver]; _githubPollGeneration++; }
 - (BOOL)saveSettings { NSString *minimumRaw = IPATrim(_minimumField.text); double minimumValue = minimumRaw.doubleValue; NSString *minimumFixed = (!IPAValidVersion(minimumRaw) || minimumValue < 12.0) ? @"15.0" : (minimumValue > 26.0 ? @"26.0" : minimumRaw); if (![minimumFixed isEqual:minimumRaw]) { _minimumField.text = minimumFixed; [self appendLog:[NSString stringWithFormat:@"تم إصلاح الحد الأدنى لإصدار iOS تلقائياً إلى %@. النطاق المدعوم 12.0 إلى 26.0 بحسب SDK المختار.", minimumFixed]]; }
-    NSDictionary *config = @{@"displayName": IPATrim(_nameField.text ?: @""), @"bundleID": IPATrim(_bundleField.text ?: @""), @"version": IPATrim(_versionField.text ?: @""), @"build": IPATrim(_buildField.text ?: @""), @"minimumIOS": IPATrim(_minimumField.text ?: @""), @"frameworks": IPATrim(_frameworksField.text ?: @""), @"libraries": IPATrim(_librariesField.text ?: @"")};
+    NSDictionary *config = @{@"displayName": IPATrim(_nameField.text ?: @""), @"bundleID": IPATrim(_bundleField.text ?: @""), @"version": IPATrim(_versionField.text ?: @""), @"build": IPATrim(_buildField.text ?: @""), @"sdkVersion": IPATrim(_sdkField.text ?: @"16.4"), @"minimumIOS": IPATrim(_minimumField.text ?: @""), @"frameworks": IPATrim(_frameworksField.text ?: @""), @"libraries": IPATrim(_librariesField.text ?: @"")};
+    if (![@[@"16.4", @"26.0"] containsObject:config[@"sdkVersion"]]) {
+        IPAShowAlert(self, @"إصدار SDK غير صحيح", @"اختر SDK 16.4 أو SDK 26.0. لا توجد إصدارات أخرى متاحة.");
+        return NO;
+    }
     if (![config[@"displayName"] length]) { IPAShowAlert(self, @"اسم التطبيق فارغ", @"أدخل اسماً للتطبيق."); return NO; }
     if (!IPAValidBundleID(config[@"bundleID"])) { IPAShowAlert(self, @"معرّف حزمة غير صحيح", @"استخدم صيغة مثل com.example.myapp"); return NO; }
     if (!IPAValidVersion(config[@"version"]) || !IPAValidVersion(config[@"build"]) || !IPAValidVersion(config[@"minimumIOS"])) { IPAShowAlert(self, @"قيم غير صحيحة", @"الإصدار ورقم البناء وأقل iOS يجب أن تكون أرقاماً ونقاطاً فقط."); return NO; }
@@ -418,9 +929,20 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
         });
     });
 }
-- (void)dismissKeyboard { [self.view endEditing:YES]; } - (void)copyLog:(UILongPressGestureRecognizer *)gesture { if (gesture.state != UIGestureRecognizerStateBegan) return; UIPasteboard.generalPasteboard.string = _logView.text ?: @""; [_logView selectAll:nil]; UIMenuController *menu = UIMenuController.sharedMenuController; [menu showMenuFromView:_logView rect:_logView.bounds]; IPAShowAlert(self, @"تم النسخ", @"تم نسخ سجل البناء كاملاً."); } - (void)chooseMinimum { UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"أقل إصدار iOS" message:@"النطاق المدعوم من 12.0 إلى 16.4 مع SDK المدمج، وإلى 26.0 مع SDK 26 القابل للتنزيل. لا يوجد SDK متاح حتى 27.3." preferredStyle:UIAlertControllerStyleActionSheet]; for (NSString *version in @[@"12.0", @"13.0", @"14.0", @"15.0", @"15.5", @"16.0", @"16.4", @"17.0", @"18.0", @"26.0"]) [sheet addAction:[UIAlertAction actionWithTitle:version style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { _minimumField.text = version; }]]; [sheet addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]]; sheet.popoverPresentationController.sourceView = self.view; [self presentViewController:sheet animated:YES completion:nil]; } - (void)openAI { UIViewController *root = self.view.window.rootViewController ?: self; TMCOpenAIConversation(root, nil, nil); } - (NSString *)githubTokenToUse { NSString *entered = IPATrim(_tokenField.text); if (entered.length) { if (![TFGitHubRepositories saveIPAToken:entered]) { _githubStatus.text = @"تعذر حفظ التوكن في Keychain."; return nil; } _tokenField.text = @""; _tokenField.placeholder = @"توكن محفوظ في Keychain"; return entered; } return [TFGitHubRepositories savedIPAToken]; } - (void)saveGitHubConnection { if (![self saveSettings]) return; NSString *token = [self githubTokenToUse]; _githubStatus.text = token.length ? @"تم حفظ اتصال GitHub. التوكن في Keychain فقط." : @"أدخل رمز الوصول الشخصي. يحتاج صلاحية Contents: Read and write للمستودع."; } - (void)refreshGitHubStatus {
+- (void)settingsButtonPressed:(UIButton *)button { [UIView animateWithDuration:0.12 animations:^{ button.alpha=0.72; button.transform=CGAffineTransformMakeScale(0.985,0.985); }]; }
+- (void)settingsButtonReleased:(UIButton *)button { [UIView animateWithDuration:0.16 animations:^{ button.alpha=button.enabled?1.0:0.45; button.transform=CGAffineTransformIdentity; }]; }
+- (void)dismissKeyboard { [self.view endEditing:YES]; } - (void)copyLog:(UILongPressGestureRecognizer *)gesture { if (gesture.state != UIGestureRecognizerStateBegan) return; UIPasteboard.generalPasteboard.string = _logView.text ?: @""; [_logView selectAll:nil]; UIMenuController *menu = UIMenuController.sharedMenuController; [menu showMenuFromView:_logView rect:_logView.bounds]; IPAShowAlert(self, @"تم النسخ", @"تم نسخ سجل البناء كاملاً."); }
+- (void)chooseSDK {
+    UIAlertController *sheet=[UIAlertController alertControllerWithTitle:@"اختيار SDK" message:@"SDK 16.4 هو الافتراضي. اختر SDK 26.0 للواجهات الجديدة التي تتطلب iOS 26." preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSString *version in @[@"16.4", @"26.0"]) [sheet addAction:[UIAlertAction actionWithTitle:[@"SDK " stringByAppendingString:version] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { _sdkField.text=version; }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView=self.view;
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+- (void)chooseMinimum { UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"أقل إصدار iOS" message:@"SDK 16.4 يدعم أقل إصدار iOS حتى 16.4؛ SDK 26.0 يتوفر للواجهات التي تتطلب iOS 26 ولا يرفع أقل إصدار iOS تلقائياً." preferredStyle:UIAlertControllerStyleActionSheet]; for (NSString *version in @[@"12.0", @"13.0", @"14.0", @"15.0", @"15.5", @"16.0", @"16.4", @"17.0", @"18.0", @"26.0"]) [sheet addAction:[UIAlertAction actionWithTitle:version style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { _minimumField.text = version; }]]; [sheet addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]]; sheet.popoverPresentationController.sourceView = self.view; [self presentViewController:sheet animated:YES completion:nil]; } - (void)openAI { UIViewController *root = self.view.window.rootViewController ?: self; TMCOpenAIConversation(root, nil, nil); } - (NSString *)githubTokenToUse { NSString *entered = IPATrim(_tokenField.text); if (entered.length) { if (![TFGitHubRepositories saveIPAToken:entered]) { _githubStatus.text = @"تعذر حفظ التوكن في Keychain."; return nil; } _tokenField.text = @""; _tokenField.placeholder = @"توكن محفوظ في Keychain"; return entered; } return [TFGitHubRepositories savedIPAToken]; } - (void)saveGitHubConnection { if (![self saveSettings]) return; NSString *token = [self githubTokenToUse]; _githubStatus.text = token.length ? @"تم حفظ اتصال GitHub. التوكن في Keychain فقط." : @"أدخل رمز الوصول الشخصي. يحتاج صلاحية Contents: Read and write للمستودع."; } - (void)refreshGitHubStatus {
+ if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(),^{ [self refreshGitHubStatus]; }); return; }
  NSString *token=[TFGitHubRepositories savedIPAToken];
- if (_tokenField && token.length) _tokenField.text=token;
+ if (_tokenField && token.length) { _tokenField.text=@""; _tokenField.placeholder=@"توكن محفوظ في Keychain"; }
  if (!_githubStatus) return;
  _githubStatus.numberOfLines=0; _githubStatus.textAlignment=NSTextAlignmentRight;
  if (!token.length) { _githubStatus.text=@"غير متصل بـ GitHub. سجّل الدخول لاختيار مستودعك دون إدخال توكن يدويًا."; return; }
@@ -428,18 +950,18 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
  else _githubStatus.text=@"متصل بـ GitHub • اختر مستودعًا للمزامنة.";
 }
 - (NSString *)githubOAuthClientID {
- NSString *cid=[[NSBundle mainBundle] objectForInfoDictionaryKey:@"GitHubOAuthClientID"];
- if (!cid.length) cid=[[NSUserDefaults standardUserDefaults] stringForKey:@"ZenithGitHubOAuthClientID"] ;
+ NSString *cid=[[NSUserDefaults standardUserDefaults] stringForKey:@"ZenithGitHubOAuthClientID"];
+ if (!cid.length) cid=[[NSBundle mainBundle] objectForInfoDictionaryKey:@"GitHubOAuthClientID"];
+ if (!cid.length) cid=@"Ov23liyxpCZhzjWRYrJY";
  return [cid stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
 }
 - (void)signInGitHub {
  NSString *cid=[self githubOAuthClientID];
- if (cid.length) { [self startGitHubDeviceFlowWithClientID:cid]; return; }
- UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"تسجيل الدخول إلى GitHub" message:@"يلزم إعداد لمرة واحدة: أنشئ GitHub OAuth App وفعّل Device Flow، ثم أدخل Client ID فقط هنا. لا تُدخل كلمة مرور أو توكن أو Client Secret. بعدها سيفتح تسجيل الدخول الرسمي في GitHub وتُحفظ الجلسة في Keychain." preferredStyle:UIAlertControllerStyleAlert];
- [alert addTextFieldWithConfigurationHandler:^(UITextField *field){ field.placeholder=@"GitHub OAuth Client ID"; field.autocapitalizationType=UITextAutocapitalizationTypeNone; field.autocorrectionType=UITextAutocorrectionTypeNo; }];
+ UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"تسجيل الدخول إلى GitHub" message:@"أدخل Client ID لتطبيق OAuth (القيمة الافتراضية جاهزة). لا تُدخل كلمة مرور أو توكن أو Client Secret." preferredStyle:UIAlertControllerStyleAlert];
+ [alert addTextFieldWithConfigurationHandler:^(UITextField *field){ field.text=cid; field.placeholder=@"GitHub OAuth Client ID"; field.autocapitalizationType=UITextAutocapitalizationTypeNone; field.autocorrectionType=UITextAutocorrectionTypeNo; field.semanticContentAttribute=UISemanticContentAttributeForceLeftToRight; }];
  __weak typeof(self) weakSelf=self;
  [alert addAction:[UIAlertAction actionWithTitle:@"فتح إعدادات OAuth في GitHub" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action){ [[UIApplication sharedApplication] openURL:[NSURL URLWithString:@"https://github.com/settings/developers"] options:@{} completionHandler:nil]; }]];
- [alert addAction:[UIAlertAction actionWithTitle:@"حفظ وبدء تسجيل الدخول" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ NSString *value=[alert.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]; if (!value.length) return; [[NSUserDefaults standardUserDefaults] setObject:value forKey:@"ZenithGitHubOAuthClientID"]; [weakSelf startGitHubDeviceFlowWithClientID:value]; }]];
+ [alert addAction:[UIAlertAction actionWithTitle:@"بدء تسجيل الدخول" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ NSString *value=IPATrim(alert.textFields.firstObject.text ?: @""); if (!value.length) { [weakSelf showGitHubMessage:@"أدخل Client ID صالحاً."]; return; } if ([value isEqual:@"Ov23liyxpCZhzjWRYrJY"]) [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"ZenithGitHubOAuthClientID"]; else [[NSUserDefaults standardUserDefaults] setObject:value forKey:@"ZenithGitHubOAuthClientID"]; [weakSelf startGitHubDeviceFlowWithClientID:value]; }]];
  [alert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
  [self presentViewController:alert animated:YES completion:nil];
 }
@@ -449,46 +971,162 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
  [request setValue:@"application/x-www-form-urlencoded" forHTTPHeaderField:@"Content-Type"];
  request.HTTPBody=[body dataUsingEncoding:NSUTF8StringEncoding];
  [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data,NSURLResponse *response,NSError *error){
-  NSDictionary *json=data.length?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
-  dispatch_async(dispatch_get_main_queue(),^{ completion([json isKindOfClass:[NSDictionary class]]?json:@{},error); });
+  NSDictionary *json=IPAParseOAuthResponse(data);
+  NSError *resultError=error?[NSError errorWithDomain:@"Zenith.GitHubOAuth" code:error.code userInfo:@{NSLocalizedDescriptionKey:IPAOAuthArabicError(nil,0),NSUnderlyingErrorKey:error}]:nil;
+  NSInteger status=[response isKindOfClass:NSHTTPURLResponse.class]?[(NSHTTPURLResponse *)response statusCode]:0;
+  if (!resultError && (status<200 || status>=300)) resultError=[NSError errorWithDomain:@"Zenith.GitHubOAuth" code:status userInfo:@{NSLocalizedDescriptionKey:IPAOAuthArabicError(json[@"error"],status)}];
+  if (!resultError && ![json isKindOfClass:NSDictionary.class]) resultError=[NSError errorWithDomain:@"Zenith.GitHubOAuth" code:1 userInfo:@{NSLocalizedDescriptionKey:@"أعاد GitHub استجابة تسجيل دخول غير صالحة."}];
+  dispatch_async(dispatch_get_main_queue(),^{ completion(json ?: @{},resultError); });
  }] resume];
 }
-- (NSString *)formEscape:(NSString *)value { return [value stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]] ?: @""; }
 - (void)startGitHubDeviceFlowWithClientID:(NSString *)cid {
+ cid=IPATrim(cid);
+ if (!cid.length) { [self showGitHubMessage:@"Client ID فارغ. أدخل معرّف OAuth App الصحيح ثم أعد المحاولة."]; return; }
+ _githubPollGeneration++;
+ _githubPollInFlight=NO;
+ [NSUserDefaults.standardUserDefaults removeObjectForKey:@"ZenithGitHubPendingDeviceFlow"];
+ NSUInteger generation=_githubPollGeneration;
  __weak typeof(self) weakSelf=self;
- NSString *body=[NSString stringWithFormat:@"client_id=%@&scope=repo",[self formEscape:cid]];
+ NSString *body=[NSString stringWithFormat:@"client_id=%@&scope=repo",IPAFormEncode(cid)];
  [self postGitHubForm:@"https://github.com/login/device/code" body:body completion:^(NSDictionary *json,NSError *error){
-  NSString *deviceCode=json[@"device_code"]; NSString *userCode=json[@"user_code"] ?: @"";
-  NSString *uri=json[@"verification_uri_complete"] ?: json[@"verification_uri"] ?: @"https://github.com/login/device";
-  if (!deviceCode.length) { [weakSelf showGitHubMessage:[NSString stringWithFormat:@"تعذر بدء تسجيل الدخول إلى GitHub. تأكد من Client ID وتفعيل Device Flow. %@",json[@"error_description"] ?: error.localizedDescription ?: @""]]; return; }
+  if (!weakSelf || generation!=weakSelf->_githubPollGeneration) return;
+  if (error) { [weakSelf finishGitHubDeviceFlowWithError:error.localizedDescription]; return; }
+  NSString *deviceCode=[json[@"device_code"] isKindOfClass:NSString.class]?json[@"device_code"]:@"";
+  NSString *userCode=[json[@"user_code"] isKindOfClass:NSString.class]?json[@"user_code"]:@"";
+  id uriValue=[json[@"verification_uri_complete"] isKindOfClass:NSString.class]?json[@"verification_uri_complete"]:json[@"verification_uri"];
+  NSString *uri=[uriValue isKindOfClass:NSString.class]?uriValue:@"https://github.com/login/device";
+  if (![deviceCode isKindOfClass:NSString.class] || !deviceCode.length) { [weakSelf finishGitHubDeviceFlowWithError:IPAOAuthArabicError(json[@"error"],0)]; return; }
+  NSTimeInterval interval=0,expiresIn=0;
+  if (!userCode.length || !IPAOAuthPositiveDuration(json[@"interval"],&interval) || !IPAOAuthPositiveDuration(json[@"expires_in"],&expiresIn)) {
+      [weakSelf finishGitHubDeviceFlowWithError:@"أعاد GitHub رمز جهاز أو فترة polling أو مهلة غير صالحة؛ لم يبدأ تسجيل الدخول."];
+      return;
+  }
   UIPasteboard.generalPasteboard.string=userCode;
-  [weakSelf showGitHubMessage:[NSString stringWithFormat:@"سيُفتح GitHub لتسجيل الدخول. رمز التحقق: %@ (نُسخ إلى الحافظة). وافق على التطبيق ثم عد إلى Zenith Studio.",userCode]];
-  [[UIApplication sharedApplication] openURL:[NSURL URLWithString:uri] options:@{} completionHandler:nil];
-  NSTimeInterval interval=[json[@"interval"] doubleValue]; if (interval<5) interval=5;
-  NSDate *expires=[NSDate dateWithTimeIntervalSinceNow:[json[@"expires_in"] doubleValue] ?: 900];
-  [weakSelf pollGitHubDeviceCode:deviceCode clientID:cid interval:interval expires:expires];
+  NSTimeInterval deadline=NSDate.date.timeIntervalSince1970+expiresIn;
+  if (!isfinite(deadline)) { [weakSelf finishGitHubDeviceFlowWithError:@"أعاد GitHub مهلة تسجيل دخول غير صالحة."]; return; }
+  NSDictionary *pending=@{@"device_code":deviceCode,@"client_id":cid,@"interval":@(interval),@"expires_at":@(deadline),@"deadline":@(deadline),@"next_poll_at":@(NSDate.date.timeIntervalSince1970+interval)};
+  [NSUserDefaults.standardUserDefaults setObject:pending forKey:@"ZenithGitHubPendingDeviceFlow"];
+  [weakSelf showGitHubMessage:[NSString stringWithFormat:@"سيُفتح GitHub لتسجيل الدخول. رمز التحقق: %@ (نُسخ إلى الحافظة). وافق على التطبيق ثم عد إلى Zenith Studio؛ سيستأنف التحقق عند الرجوع.",userCode]];
+  NSURL *verificationURL=[NSURL URLWithString:uri];
+  if (!verificationURL || ![@[@"https"] containsObject:verificationURL.scheme.lowercaseString] || ![@[@"github.com"] containsObject:verificationURL.host.lowercaseString]) { [weakSelf finishGitHubDeviceFlowWithError:@"رابط التحقق الذي أعاده GitHub غير صالح؛ لم يتم فتحه."]; return; }
+  [[UIApplication sharedApplication] openURL:verificationURL options:@{} completionHandler:^(BOOL success) {
+   if (!success) dispatch_async(dispatch_get_main_queue(),^{ [weakSelf finishGitHubDeviceFlowWithError:@"تعذر فتح صفحة GitHub في Safari. افتح https://github.com/login/device يدوياً واستخدم الرمز المعروض."]; });
+  }];
+  [weakSelf scheduleGitHubDevicePollAfter:interval];
  }];
 }
 - (void)showGitHubMessage:(NSString *)message {
+ if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(),^{ [self showGitHubMessage:message]; }); return; }
+ NSLog(@"GitHub OAuth: %@",message);
  UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"GitHub" message:message preferredStyle:UIAlertControllerStyleAlert];
+ alert.view.semanticContentAttribute=UISemanticContentAttributeForceRightToLeft;
  [alert addAction:[UIAlertAction actionWithTitle:@"حسنًا" style:UIAlertActionStyleDefault handler:nil]];
  UIViewController *presenter=self.presentedViewController ?: self;
+ if (presenter.presentedViewController) presenter=presenter.presentedViewController;
  [presenter presentViewController:alert animated:YES completion:nil];
 }
-- (void)pollGitHubDeviceCode:(NSString *)deviceCode clientID:(NSString *)cid interval:(NSTimeInterval)interval expires:(NSDate *)expires {
- if ([expires timeIntervalSinceNow]<=0) { [self showGitHubMessage:@"انتهت مهلة تسجيل الدخول إلى GitHub. حاول مرة أخرى."]; return; }
- __weak typeof(self) weakSelf=self;
- dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(interval*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-  NSString *body=[NSString stringWithFormat:@"client_id=%@&device_code=%@&grant_type=urn%%3Aietf%%3Aparams%%3Aoauth%%3Agrant-type%%3Adevice_code",[weakSelf formEscape:cid],[weakSelf formEscape:deviceCode]];
-  [weakSelf postGitHubForm:@"https://github.com/login/oauth/access_token" body:body completion:^(NSDictionary *json,NSError *error){
-   NSString *token=json[@"access_token"];
-   if (token.length) { [TFGitHubRepositories saveIPAToken:token]; typeof(self) strongSelf=weakSelf; strongSelf->_tokenField.text=token; [weakSelf refreshGitHubStatus]; [weakSelf chooseGitHubRepository]; return; }
-   NSString *err=json[@"error"] ?: @"";
-   if ([err isEqualToString:@"authorization_pending"]) [weakSelf pollGitHubDeviceCode:deviceCode clientID:cid interval:interval expires:expires];
-   else if ([err isEqualToString:@"slow_down"]) [weakSelf pollGitHubDeviceCode:deviceCode clientID:cid interval:interval+5 expires:expires];
-   else [weakSelf showGitHubMessage:[NSString stringWithFormat:@"لم يكتمل تسجيل الدخول إلى GitHub. %@",json[@"error_description"] ?: error.localizedDescription ?: err]];
-  }];
- });
+- (void)finishGitHubDeviceFlowWithError:(NSString *)message {
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"ZenithGitHubPendingDeviceFlow"];
+    _githubPollGeneration++;
+    _githubPollInFlight=NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_githubStatus.textColor=UIColor.systemRedColor;
+        self->_githubStatus.text=message ?: @"تعذر إكمال تسجيل الدخول إلى GitHub.";
+        [self showGitHubMessage:self->_githubStatus.text];
+    });
+}
+- (void)scheduleGitHubDevicePollAfter:(NSTimeInterval)delay {
+    NSMutableDictionary *pending=[[NSUserDefaults.standardUserDefaults dictionaryForKey:@"ZenithGitHubPendingDeviceFlow"] mutableCopy];
+    if (!pending[@"device_code"]) return;
+    NSTimeInterval remaining=[pending[@"deadline"] doubleValue]-NSDate.date.timeIntervalSince1970;
+    NSTimeInterval wait=MIN(MAX(0,delay),MAX(0,remaining));
+    pending[@"next_poll_at"]=@(NSDate.date.timeIntervalSince1970+wait);
+    [NSUserDefaults.standardUserDefaults setObject:pending forKey:@"ZenithGitHubPendingDeviceFlow"];
+    NSUInteger generation=++_githubPollGeneration;
+    __weak typeof(self) weakSelf=self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(wait*NSEC_PER_SEC)),dispatch_get_main_queue(), ^{
+        if (!weakSelf || generation!=weakSelf->_githubPollGeneration) return;
+        [weakSelf pollGitHubDeviceFlowImmediately:NO];
+    });
+}
+- (void)resumeGitHubDeviceFlow {
+    if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(),^{ [self resumeGitHubDeviceFlow]; }); return; }
+    NSDictionary *pending=[NSUserDefaults.standardUserDefaults dictionaryForKey:@"ZenithGitHubPendingDeviceFlow"];
+    if (![pending[@"device_code"] isKindOfClass:NSString.class] || ![pending[@"client_id"] isKindOfClass:NSString.class]) return;
+    if ([pending[@"deadline"] doubleValue]<=NSDate.date.timeIntervalSince1970) {
+        [self finishGitHubDeviceFlowWithError:@"انتهت مهلة تسجيل الدخول إلى GitHub. ابدأ تسجيل الدخول من جديد."];
+        return;
+    }
+    [self pollGitHubDeviceFlowImmediately:YES];
+}
+- (void)pollGitHubDeviceFlowImmediately:(BOOL)immediate {
+    NSDictionary *pending=[NSUserDefaults.standardUserDefaults dictionaryForKey:@"ZenithGitHubPendingDeviceFlow"];
+    NSString *deviceCode=pending[@"device_code"],*clientID=pending[@"client_id"];
+    if (!deviceCode.length || !clientID.length || _githubPollInFlight) return;
+    NSTimeInterval deadline=[pending[@"deadline"] doubleValue];
+    if (deadline<=NSDate.date.timeIntervalSince1970) { [self finishGitHubDeviceFlowWithError:@"انتهت مهلة تسجيل الدخول إلى GitHub. ابدأ تسجيل الدخول من جديد."]; return; }
+    NSTimeInterval wait=[pending[@"next_poll_at"] doubleValue]-NSDate.date.timeIntervalSince1970;
+    if (!immediate && wait>0) { [self scheduleGitHubDevicePollAfter:wait]; return; }
+    _githubPollInFlight=YES;
+    NSUInteger generation=++_githubPollGeneration;
+    NSString *body=[NSString stringWithFormat:@"client_id=%@&device_code=%@&grant_type=%@",IPAFormEncode(clientID),IPAFormEncode(deviceCode),IPAFormEncode(@"urn:ietf:params:oauth:grant-type:device_code")];
+    __weak typeof(self) weakSelf=self;
+    [self postGitHubForm:@"https://github.com/login/oauth/access_token" body:body completion:^(NSDictionary *json,NSError *error){
+        if (!weakSelf || generation!=weakSelf->_githubPollGeneration) return;
+        weakSelf->_githubPollInFlight=NO;
+        if (error) { [weakSelf finishGitHubDeviceFlowWithError:error.localizedDescription]; return; }
+        NSString *token=[json[@"access_token"] isKindOfClass:NSString.class]?json[@"access_token"]:@"";
+        if (token.length) { [weakSelf verifyGitHubAccessToken:token generation:generation]; return; }
+        NSString *oauthError=[json[@"error"] isKindOfClass:NSString.class]?json[@"error"]:@"";
+        if ([oauthError isEqual:@"authorization_pending"]) {
+            weakSelf->_githubStatus.text=@"بانتظار موافقتك في GitHub…";
+            [weakSelf scheduleGitHubDevicePollAfter:[pending[@"interval"] doubleValue]];
+        } else if ([oauthError isEqual:@"slow_down"]) {
+            NSMutableDictionary *slower=[pending mutableCopy];
+            slower[@"interval"]=@([pending[@"interval"] doubleValue]+5.0);
+            [NSUserDefaults.standardUserDefaults setObject:slower forKey:@"ZenithGitHubPendingDeviceFlow"];
+            [weakSelf scheduleGitHubDevicePollAfter:[slower[@"interval"] doubleValue]];
+        } else {
+            NSString *detail=[json[@"error_description"] isKindOfClass:NSString.class]?json[@"error_description"]:@"";
+            NSString *message=IPAOAuthArabicError(oauthError,0);
+            if (detail.length) message=[message stringByAppendingFormat:@" (%@)",detail];
+            [weakSelf finishGitHubDeviceFlowWithError:message];
+        }
+    }];
+}
+- (void)verifyGitHubAccessToken:(NSString *)token generation:(NSUInteger)generation {
+    _githubPollInFlight=YES;
+    NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://api.github.com/user"]];
+    request.HTTPMethod=@"GET";
+    [request setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
+    [request setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
+    [request setValue:@"Zenith-Studio" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"2022-11-28" forHTTPHeaderField:@"X-GitHub-Api-Version"];
+    __weak typeof(self) weakSelf=self;
+    [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data,NSURLResponse *response,NSError *error){
+        NSInteger status=[response isKindOfClass:NSHTTPURLResponse.class]?[(NSHTTPURLResponse *)response statusCode]:0;
+        id user=data.length?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!weakSelf || generation!=weakSelf->_githubPollGeneration || ![NSUserDefaults.standardUserDefaults dictionaryForKey:@"ZenithGitHubPendingDeviceFlow"]) return;
+            if (error || status<200 || status>=300 || ![user isKindOfClass:NSDictionary.class] || ![user[@"login"] isKindOfClass:NSString.class]) {
+                [weakSelf finishGitHubDeviceFlowWithError:error?@"تعذر التحقق من جلسة GitHub بسبب مشكلة شبكة. لم يُحفظ التوكن.":IPAOAuthArabicError(nil,status)];
+                return;
+            }
+            if (![TFGitHubRepositories saveIPAToken:token] || ![[TFGitHubRepositories savedIPAToken] isEqualToString:token]) {
+                [weakSelf finishGitHubDeviceFlowWithError:@"تعذر حفظ جلسة GitHub أو التحقق من قراءتها من Keychain. لم يُعرض الاتصال كمتصل."];
+                return;
+            }
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:@"ZenithGitHubPendingDeviceFlow"];
+            weakSelf->_githubPollGeneration++;
+            weakSelf->_githubPollInFlight=NO;
+            weakSelf->_tokenField.text=@"";
+            weakSelf->_tokenField.placeholder=@"توكن محفوظ في Keychain";
+            [weakSelf refreshGitHubStatus];
+            UIViewController *presenter=weakSelf.presentedViewController;
+            if (presenter) [presenter dismissViewControllerAnimated:YES completion:^{ [weakSelf chooseGitHubRepository]; }];
+            else [weakSelf chooseGitHubRepository];
+        });
+    }] resume];
 }
 - (void)chooseGitHubRepository {
  NSString *token=[TFGitHubRepositories savedIPAToken];
@@ -557,7 +1195,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 - (void)openProjectAtPath:(NSString *)path { IPAProjectViewController *detail = [IPAProjectViewController new]; detail.projectPath = path; [self.navigationController pushViewController:detail animated:YES]; }
 - (void)createTestApp {
     NSString *path = nil; NSString *errorMessage = nil;
-    if (IPACreateProject(@"ZenithTestApp", YES, &path, &errorMessage)) { [self reload]; [self openProjectAtPath:path]; }
+    if (IPACreateProject(@"ZenithTestApp", @"objc", YES, &path, &errorMessage)) { [self reload]; [self openProjectAtPath:path]; }
     else {
         NSString *existing = [IPAProjectsRoot() stringByAppendingPathComponent:@"ZenithTestApp"];
         if ([NSFileManager.defaultManager fileExistsAtPath:existing]) [self openProjectAtPath:existing];
@@ -565,18 +1203,33 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
     }
 }
 - (void)createProject {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"مشروع IPA جديد" message:@"أدخل اسم التطبيق" preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder = @"اسم التطبيق"; }];
+    UIAlertController *types=[UIAlertController alertControllerWithTitle:@"قالب مشروع IPA" message:@"اختر لغة المشروع. Swift وDart يعملان ضمن مجموعة Zenith الموثقة، وليس عبر swiftc أو Flutter." preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"إنشاء" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        NSString *name = IPATrim(alert.textFields.firstObject.text ?: @"");
-        if (!name.length) { IPAShowAlert(weakSelf, @"اسم فارغ", @"أدخل اسماً للتطبيق."); return; }
-        NSString *path = nil; NSString *errorMessage = nil;
-        if (IPACreateProject(name, NO, &path, &errorMessage)) { [weakSelf reload]; [weakSelf openProjectAtPath:path]; }
-        else IPAShowAlert(weakSelf, @"تعذر إنشاء المشروع", errorMessage ?: @"خطأ غير معروف");
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    NSArray *options=@[
+        @{@"title":@"Objective-C / C IPA",@"type":@"objc"},
+        @{@"title":@"JavaScript — JavaScriptCore أصلي",@"type":@"javascript"},
+        @{@"title":@"Swift — مجموعة Zenith transpiler",@"type":@"swift"},
+        @{@"title":@"Dart — مجموعة Zenith transpiler (ليس Flutter)",@"type":@"dart"}
+    ];
+    for (NSDictionary *option in options) {
+        [types addAction:[UIAlertAction actionWithTitle:option[@"title"] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            UIAlertController *nameAlert=[UIAlertController alertControllerWithTitle:option[@"title"] message:@"أدخل اسم التطبيق" preferredStyle:UIAlertControllerStyleAlert];
+            [nameAlert addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder=@"اسم التطبيق"; }];
+            [nameAlert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
+            [nameAlert addAction:[UIAlertAction actionWithTitle:@"إنشاء" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *createAction) {
+                NSString *name=IPATrim(nameAlert.textFields.firstObject.text ?: @"");
+                if (!name.length) { IPAShowAlert(weakSelf,@"اسم فارغ",@"أدخل اسماً للتطبيق."); return; }
+                NSString *path=nil,*errorMessage=nil;
+                if (IPACreateProject(name,option[@"type"],NO,&path,&errorMessage)) { [weakSelf reload]; [weakSelf openProjectAtPath:path]; }
+                else IPAShowAlert(weakSelf,@"تعذر إنشاء المشروع",errorMessage ?: @"خطأ غير معروف");
+            }]];
+            [weakSelf presentViewController:nameAlert animated:YES completion:nil];
+        }]];
+    }
+    [types addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
+    types.popoverPresentationController.sourceView=self.view;
+    types.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(self.view.bounds),CGRectGetMidY(self.view.bounds),1,1);
+    [self presentViewController:types animated:YES completion:nil];
 }
 @end
 UIViewController *TMCIPAStudioRoot(void) { return [IPAProjectListViewController new]; }

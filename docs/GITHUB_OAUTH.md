@@ -1,9 +1,28 @@
 # تسجيل الدخول إلى GitHub في Zenith Studio
-تستخدم شاشة بناء IPA تدفق GitHub OAuth Device Flow الرسمي، دون كلمة مرور ودون توكن يدوي ودون Client Secret داخل التطبيق. تُحفظ جلسة GitHub في Keychain فقط.
-## إعداد لمرة واحدة (Client ID)
-لا يوجد Client ID مضمّن في المستودع حاليًا، لذلك لا يمكن إتمام تسجيل دخول حقيقي قبل هذا الإعداد:
-1. افتح GitHub Settings ثم Developer settings ثم OAuth Apps وأنشئ OAuth App باسم Zenith Studio.
-2. فعّل Enable Device Flow في إعدادات OAuth App.
-3. في التطبيق: بناء IPA ثم تسجيل الدخول إلى GitHub، وأدخل Client ID فقط مرة واحدة. لا تُدخل Client Secret أبدًا.
-بديل للمطوّر: ضع Client ID في قيمة GitHubOAuthClientID في Info.plist المولّد من scripts/build.py قبل البناء.
-بعد الموافقة في GitHub يعرض التطبيق مستودعات الحساب لاختيار مستودع المزامنة، ويمكن تغييره لاحقًا من زر اختيار / تغيير مستودع GitHub.
+
+يستخدم بناء IPA تدفق OAuth Device Flow الرسمي. لا توجد كلمة مرور أو Client
+Secret داخل التطبيق. Client ID العام الافتراضي هو
+`Ov23liyxpCZhzjWRYrJY`، ويمكن استبداله من نافذة تسجيل الدخول إذا كان لديك
+OAuth App خاص بك مع تفعيل Device Flow.
+
+يرسل التطبيق `POST https://github.com/login/device/code` بصيغة
+`application/x-www-form-urlencoded`، مع `client_id` و`scope=repo`، ورأسي
+`Accept: application/json` و`Content-Type: application/x-www-form-urlencoded`.
+ثم يرسل طلبات polling إلى
+`POST https://github.com/login/oauth/access_token` متضمّنة `client_id` و
+`device_code` و
+`grant_type=urn:ietf:params:oauth:grant-type:device_code`.
+
+تُحلل استجابة JSON أو form-encoded. يستمر `authorization_pending` وفق الفترة
+التي يعيدها GitHub، ويزيد `slow_down` الفترة خمس ثوانٍ على الأقل. أخطاء انتهاء
+الصلاحية والرفض وClient ID وDevice Flow وأخطاء HTTP/الشبكة تظهر بالعربية
+وتنهي التدفق. تُحفظ بيانات الجهاز والفترة والمهلة في `NSUserDefaults` كي
+يستأنف التطبيق polling فور عودته من Safari أو ظهوره مجدداً.
+
+لا يُحفظ التوكن إلا بعد التحقق منه عبر `GET https://api.github.com/user` مع
+`Authorization: Bearer`. بعد الحفظ يُقرأ من Keychain بنفس خدمة GitHub والحساب
+ويُقارن بالتوكن قبل عرض «متصل». التوكن لا يُكتب في ملف المشروع.
+
+بعد التحقق يعرض التطبيق مستودعات الحساب لاختيار مستودع المزامنة. يحتاج رفع
+المشروع صلاحية محتويات المستودع المناسبة؛ يمكن تغيير المستودع لاحقاً من إعدادات
+بناء IPA.

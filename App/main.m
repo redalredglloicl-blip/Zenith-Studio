@@ -595,9 +595,37 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         NSString *source=self.importedSource;
         if(!self.importedProject&&!source){source=[build stringByAppendingPathComponent:@"smoke.m"];[@"#import <Foundation/Foundation.h>\n@interface MobileSmoke : NSObject\n-(NSString*)message;\n@end\n@implementation MobileSmoke\n-(NSString*)message { return @\"Built inside iOS\"; }\n@end\n" writeToFile:source atomically:YES encoding:NSUTF8StringEncoding error:nil];}
         NSString *projectDirectory=self.importedProject?:source.stringByDeletingLastPathComponent;
-        NSDictionary *config = TMCEffectiveBuildOptions(projectConfig(projectDirectory),NSUserDefaults.standardUserDefaults);
+        NSMutableDictionary *config = [TMCEffectiveBuildOptions(projectConfig(projectDirectory),NSUserDefaults.standardUserDefaults) mutableCopy];
         NSString *debPattern=config[@"outputPattern-deb"]?:globalDebPattern,*dylibPattern=[config[@"exportDylib"] boolValue]?(config[@"outputPattern-dylib"]?:globalDylibPattern):@"{product}";
         NSMutableArray<NSString *> *projectSources = [sourcePaths(projectDirectory) mutableCopy];
+        BOOL usesIOS26=NO;
+        NSMutableOrderedSet *autoFrameworks=[NSMutableOrderedSet orderedSet];
+        NSDictionary *frameworkSymbols=@{
+            @"CGContext":@"CoreGraphics",@"CGRect":@"CoreGraphics",@"CALayer":@"QuartzCore",
+            @"SCN":@"SceneKit",@"PHAsset":@"Photos",@"UIGlass":@"SwiftUI",
+            @"WKWebView":@"WebKit",@"AVPlayer":@"AVFoundation",@"CLLocation":@"CoreLocation",
+            @"MKMap":@"MapKit",@"NSManaged":@"CoreData",@"JSContext":@"JavaScriptCore",
+            @"MTL":@"Metal",@"MTK":@"MetalKit",@"SKSprite":@"SpriteKit",@"GK":@"GameKit",
+            @"SKPayment":@"StoreKit",@"UNNotification":@"UserNotifications",@"CBCentral":@"CoreBluetooth",
+            @"CMMotion":@"CoreMotion",@"CIImage":@"CoreImage",@"CTFont":@"CoreText",
+            @"Sec":@"Security",@"NWPath":@"Network"
+        };
+        for(NSString *sourcePath in projectSources){
+            NSString *sourceText=[NSString stringWithContentsOfFile:sourcePath encoding:NSUTF8StringEncoding error:nil]?:@"";
+            if([sourceText containsString:@"@available(iOS 26"]||[sourceText containsString:@"UIGlassEffect"]||[sourceText containsString:@"UIGlassContainerEffect"]||[sourceText containsString:@"LiquidGlass"])usesIOS26=YES;
+            for(NSString *symbol in frameworkSymbols)if([sourceText containsString:symbol])[autoFrameworks addObject:frameworkSymbols[symbol]];
+            NSRegularExpression *imports=[NSRegularExpression regularExpressionWithPattern:@"(?:#import\\s*<([^>/]+)|@import\\s+([A-Za-z0-9_]+))" options:0 error:nil];
+            [imports enumerateMatchesInString:sourceText options:0 range:NSMakeRange(0,sourceText.length) usingBlock:^(NSTextCheckingResult *m,NSMatchingFlags f,BOOL *stop){
+                NSString *name=nil;for(NSUInteger i=1;i<=2;i++){NSRange r=[m rangeAtIndex:i];if(r.location!=NSNotFound){name=[sourceText substringWithRange:r];break;}}
+                name=[[name stringByReplacingOccurrencesOfString:@".framework" withString:@""] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                if([@[@"UIKit",@"Foundation",@"AVFoundation",@"CoreLocation",@"MapKit",@"CoreData",@"WebKit",@"JavaScriptCore",@"Metal",@"MetalKit",@"SpriteKit",@"GameKit",@"StoreKit",@"UserNotifications",@"CoreBluetooth",@"CoreMotion",@"Accelerate",@"CoreGraphics",@"CoreImage",@"CoreText",@"QuartzCore",@"SceneKit",@"Photos",@"PhotosUI",@"ImageIO",@"Security",@"SystemConfiguration",@"Network",@"Combine",@"SwiftUI",@"CoreFoundation",@"AuthenticationServices",@"UniformTypeIdentifiers"] containsObject:name])[autoFrameworks addObject:name];
+            }];
+        }
+        NSMutableArray *frameworks=[NSMutableArray arrayWithArray:config[@"frameworks"]?:@[]];
+        for(NSString *framework in autoFrameworks.array)if(![frameworks containsObject:framework])[frameworks addObject:framework];
+        config[@"frameworks"]=frameworks;
+        NSString *selectedSDK=config[@"sdkVersion"]?:@"16.4";
+        if(usesIOS26&&[selectedSDK isEqual:@"16.4"]){config[@"sdkVersion"]=@"26.0";TMCLog(log,"اكتُشف استخدام واجهات iOS 26؛ تم اختيار SDK 26.0 تلقائياً.\n");}
         NSMutableArray *logosResults = [NSMutableArray array];
         NSArray *originalSources = projectSources.copy;
         NSDictionary *provenance=TFBuildProvenance(projectDirectory,originalSources,config,build);
@@ -736,7 +764,7 @@ extern UIViewController *TMCStorageBackup258Regression(void);
             if (cpp) {
                 NSArray *standards=@[@"c++98",@"gnu++98",@"c++11",@"gnu++11",@"c++14",@"gnu++14",@"c++17",@"gnu++17",@"c++20",@"gnu++20"];
                 NSString *standard=[standards containsObject:config[@"cxxStandard"]]?config[@"cxxStandard"]:@"gnu++17";
-                [arguments addObjectsFromArray:@[[@"-std=" stringByAppendingString:standard], @"-fcxx-exceptions", @"-fexceptions"]];
+                [arguments addObjectsFromArray:@[[@"-std=" stringByAppendingString:standard], @"-stdlib=libc++", @"-fcxx-exceptions", @"-fexceptions"]];
                 [arguments insertObjects:@[@"-internal-isystem", [cppSDK stringByAppendingPathComponent:@"usr/include/c++/v1"]] atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(2, 2)]];
             }
             [arguments addObjectsFromArray:@[@"-x", language, inputSource, @"-o", object]];
@@ -746,8 +774,14 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         }
         NSMutableArray *link = [@[@"ld64.lld", @"-dylib", @"-arch", cpu, @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", sdk, @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit", @"-F", vendorFrameworks, @"-rpath", [packageScheme isEqual:@"rootless"]?@"/var/jb/Library/Frameworks":[packageScheme isEqual:@"roothide"]?@"@loader_path/.jbroot/Library/Frameworks":@"/Library/Frameworks", @"-undefined", @"dynamic_lookup", @"-install_name", [NSString stringWithFormat:[packageScheme isEqual:@"roothide"]?@"@loader_path/.jbroot/Library/MobileSubstrate/DynamicLibraries/%@.dylib":@"@rpath/%@.dylib", tweakName]] mutableCopy];
         link = [TMCPackageLinkArguments(link, packageScheme, vendorFrameworks, tweakName) mutableCopy];
-        for (NSString *framework in config[@"frameworks"]) [link addObjectsFromArray:@[@"-framework", framework]];
-        for (NSString *library in config[@"libraries"]) [link addObject:[@"-l" stringByAppendingString:library]];
+        NSSet *knownFrameworkNames=[NSSet setWithArray:@[@"UIKit",@"Foundation",@"AVFoundation",@"CoreLocation",@"MapKit",@"CoreData",@"WebKit",@"JavaScriptCore",@"Metal",@"MetalKit",@"SpriteKit",@"GameKit",@"StoreKit",@"UserNotifications",@"CoreBluetooth",@"CoreMotion",@"Accelerate",@"CoreGraphics",@"CoreImage",@"CoreText",@"QuartzCore",@"SceneKit",@"Photos",@"PhotosUI",@"ImageIO",@"Security",@"SystemConfiguration",@"Network",@"Combine",@"SwiftUI",@"CoreFoundation",@"AuthenticationServices",@"UniformTypeIdentifiers"]];
+        NSMutableArray *normalizedLibraries=[NSMutableArray array];
+        NSMutableOrderedSet *normalizedFrameworks=[NSMutableOrderedSet orderedSet];
+        BOOL invalidFramework=NO;
+        for(id frameworkValue in config[@"frameworks"]){if(![frameworkValue isKindOfClass:NSString.class])continue;NSString *text=(NSString*)frameworkValue;text=[text stringByReplacingOccurrencesOfString:@"-framework" withString:@" "];for(NSString *part in [text componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@",; \t\r\n"]]){NSString *framework=[[[part stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] stringByReplacingOccurrencesOfString:@".framework" withString:@""] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];if(framework.length&&[knownFrameworkNames containsObject:framework])[normalizedFrameworks addObject:framework];}}
+        for(id libraryValue in config[@"libraries"]){if(![libraryValue isKindOfClass:NSString.class])continue;NSString *library=[(NSString*)libraryValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];NSString *lower=library.lowercaseString;if([lower containsString:@"26.0"]||[lower containsString:@"ios 26"]||[lower containsString:@"sdk26"])TMCLog(log,"تصحيح مطلوب: القيمة «%s» في المكتبات هي إصدار SDK؛ استخدم إعداد SDK 26.0 ولا تضعها في المكتبات.\n",library.UTF8String);else{library=[[library stringByReplacingOccurrencesOfString:@"-l" withString:@""] stringByReplacingOccurrencesOfString:@".dylib" withString:@""];if([knownFrameworkNames containsObject:library])[normalizedFrameworks addObject:library];else if(library.length&&![normalizedLibraries containsObject:library])[normalizedLibraries addObject:library];}}
+        for(NSString *framework in normalizedFrameworks.array){NSString *frameworkPath=[[sdk stringByAppendingPathComponent:@"System/Library/Frameworks"] stringByAppendingPathComponent:[framework stringByAppendingPathExtension:@"framework"]];BOOL exists=[NSFileManager.defaultManager fileExistsAtPath:frameworkPath];if(!exists)exists=[NSFileManager.defaultManager fileExistsAtPath:[[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"VendorFrameworks"] stringByAppendingPathComponent:[framework stringByAppendingPathExtension:@"framework"]]];if(!exists){TMCLog(log,"BUILD FAILED — الإطار «%s» غير موجود في SDK %s المحدد.\n",framework.UTF8String,sdkVersion.UTF8String);invalidFramework=YES;break;}[link addObjectsFromArray:@[@"-framework",framework]];}
+        for(NSString *library in normalizedLibraries)[link addObject:[@"-l" stringByAppendingString:library]];
         [link addObjectsFromArray:objects];
         [link addObjectsFromArray:@[@"-o", [build stringByAppendingPathComponent:dylibName]]];
         [commands addObject:link];
@@ -755,6 +789,7 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         NSString *inputFingerprint=TFAIBuildInputFingerprint(projectDirectory,config);NSString *checkpointCache=self.checkpointCacheDirectory?:[NSSearchPathForDirectoriesInDomains(NSCachesDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"DylixBuildCheckpoints"];
         NSMutableArray *results = [NSMutableArray array];
         BOOL compileFailed = NO;
+        if(invalidFramework)compileFailed=YES;
         for (NSArray<NSString *> *arguments in commands) {
             if(self.cancelRequested){compileFailed=YES;TMCLog(log,"BUILD CANCELLED at command boundary\n");break;}
             if ([arguments.firstObject isEqualToString:@"ld64.lld"] && compileFailed) break;
@@ -778,7 +813,7 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         }
         // LLVM 14 LLD accepts -arch arm64e but emits ARM64_ALL. Reject it before packaging.
         if(!compileFailed&&[cpu isEqual:@"arm64e"]){NSData *linked=[NSData dataWithContentsOfFile:[build stringByAppendingPathComponent:dylibName]];struct mach_header_64 mh={0};if(linked.length>=sizeof(mh))[linked getBytes:&mh length:sizeof(mh)];if((mh.cpusubtype&0xFFFFFF)!=2){compileFailed=YES;TMCLog(log,"Error: The currently embedded LLVM 14 Link will export arm64e to arm64 and has stoppedpacking. Select arm64 at إعدادات المشروع؛ طرود مخفية من طراز iphoneos-arm64 مع مكتبة دينامية. الذراع الحقيقي (إي بي) يحتاج إلى تحديث الرابط. \n");[NSFileManager.defaultManager removeItemAtPath:[build stringByAppendingPathComponent:dylibName] error:nil];}}
-        BOOL toolSuccess = !self.cancelRequested && !compileFailed && projectSources.count > 0 && results.count == commands.count && [results.lastObject[@"exit"] intValue] == 0;
+        BOOL toolSuccess = !self.cancelRequested && !compileFailed && !invalidFramework && projectSources.count > 0 && results.count == commands.count && [results.lastObject[@"exit"] intValue] == 0;
         NSMutableDictionary *releaseIndexes=[NSMutableDictionary new];NSMutableArray *symbolProcessing=[NSMutableArray new];NSError *symbolError=nil;
         BOOL stripSymbols=TFShouldStripSymbols(config);
         if(toolSuccess&&stripSymbols){toolSuccess=TMCProcessReleaseSymbols(link,dylibName,packageScheme,build,input,log,releaseIndexes,symbolProcessing,&symbolError);if(!toolSuccess)[NSFileManager.defaultManager removeItemAtPath:[build stringByAppendingPathComponent:dylibName] error:nil];}
