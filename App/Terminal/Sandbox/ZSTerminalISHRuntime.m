@@ -156,6 +156,7 @@ static NSDictionary *GuestAdvanced(NSString *operation,NSString *path,NSDictiona
 @end
 
 #if DYLIX_HAS_ISH
+#include "ZSTerminalISHDirectoryFS.inc"
 static struct task *DylixInit;
 struct fs_ops; int do_mount(const struct fs_ops *fs, const char *source, const char *point, const char *info, int flags);
 // Raw guest pipes: no shell interpolation, PTY echo, or stderr/protocol mixing.
