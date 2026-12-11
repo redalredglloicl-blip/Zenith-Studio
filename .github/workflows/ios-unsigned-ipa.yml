@@ -1,6 +1,9 @@
 name: Build unsigned IPA
 'on':
   workflow_dispatch: null
+  push:
+    branches:
+    - main
 jobs:
   build:
     runs-on: macos-15
