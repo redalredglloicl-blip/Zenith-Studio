@@ -1265,7 +1265,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
   NSString *oauthError=[json[@"error"] isKindOfClass:NSString.class]?json[@"error"]:nil; if (error || oauthError.length) { [strongSelf finishGitHubDeviceFlowWithError:error?error.localizedDescription:IPAOAuthArabicError(oauthError,[json[@"_http_status"] integerValue])]; return; }
   NSString *deviceCode=[json[@"device_code"] isKindOfClass:NSString.class]?json[@"device_code"]:@"";
   NSString *userCode=[json[@"user_code"] isKindOfClass:NSString.class]?json[@"user_code"]:@"";
-  NSNSString *completeURI=[json[@"verification_uri_complete"] isKindOfClass:NSString.class]?json[@"verification_uri_complete"]:nil; NSString *uri=completeURI.length?completeURI:([json[@"verification_uri"] isKindOfClass:NSString.class]&&[json[@"verification_uri"] length]?json[@"verification_uri"]:@"https://github.com/login/device");
+  NSString *completeURI=[json[@"verification_uri_complete"] isKindOfClass:NSString.class]?json[@"verification_uri_complete"]:nil; NSString *uri=completeURI.length?completeURI:([json[@"verification_uri"] isKindOfClass:NSString.class]&&[json[@"verification_uri"] length]?json[@"verification_uri"]:@"https://github.com/login/device");
    
   if (![deviceCode isKindOfClass:NSString.class] || !deviceCode.length) { [strongSelf finishGitHubDeviceFlowWithError:IPAOAuthArabicError(json[@"error"],0)]; return; }
   NSTimeInterval interval=0,expiresIn=0;
