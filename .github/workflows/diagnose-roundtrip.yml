@@ -1,0 +1,22 @@
+name: Diagnose roundtrip
+on:
+  push:
+    branches: [fix/github-roundtrip]
+    paths: ['.github/workflows/diagnose-roundtrip.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Print relevant lines
+        run: |
+          echo '=== GitHubRepositories ==='
+          grep -nE '120000|enumeratorAtPath|dataWithContentsOfFile|100755|IPAProject|valid|stage|writeToFile|base64|symlink|skip|files addObject' App/GitHubRepositories.m | head -c 30000; echo
+          echo '=== ArchiveImport ==='
+          grep -nE 'CleanRelativePath|AE_IF|archive_read_next|archive_entry|return|ok=' App/ArchiveImport.m | head -c 20000; echo
+          echo '=== imports ==='
+          head -20 App/GitHubRepositories.m; echo ---; head -20 App/ArchiveImport.m
+          echo '=== workflows ==='
+          ls .github/workflows; grep -nE 'filebin|0x0|upload-artifact|workflow_dispatch' .github/workflows/ios-unsigned-ipa.yml
