@@ -5,6 +5,7 @@
 #import "Studio.h"
 #import "Build/ZSBuildBackground.h"
 #import <PhotosUI/PhotosUI.h>
+#import <AuthenticationServices/AuthenticationServices.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <JavaScriptCore/JavaScriptCore.h>
 #include <mach-o/loader.h>
@@ -965,7 +966,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 }
 @end
 
-@interface IPAProjectViewController : UIViewController <UIDocumentPickerDelegate,PHPickerViewControllerDelegate>
+@interface IPAProjectViewController : UIViewController <ASWebAuthenticationPresentationContextProviding,UIDocumentPickerDelegate,PHPickerViewControllerDelegate>
 @property (nonatomic, copy) NSString *projectPath;
 @property (nonatomic, copy) NSString *pendingGitHubAction;
 @property(nonatomic) BOOL gitHubOnly;
@@ -976,7 +977,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 @implementation IPAProjectViewController {
     UITextField *_nameField; UITextField *_bundleField; UITextField *_versionField; UITextField *_buildField;
     UITextField *_minimumField; UITextField *_sdkField; UITextField *_frameworksField; UITextField *_librariesField;
-    UITextView *_logView; UIButton *_buildButton; UIButton *_shareButton; NSString *_lastIPA; UITextField *_ownerField; UITextField *_repoField; UITextField *_branchField; UITextField *_tokenField; UILabel *_githubStatus; UIImageView *_iconPreview; TFGitHubRepositories *_githubClient; NSString *_backgroundToken; BOOL _githubAuthRecovery; NSString *_githubResumeAction; NSString *_githubResumeOwner; NSString *_githubResumeRepo; NSString *_githubResumeBranch; NSMutableString *_logBuffer; BOOL _logFlushScheduled; NSString *_githubDeviceCode; NSString *_githubUserCode; BOOL _githubPolling; NSUInteger _githubPollGeneration; BOOL _githubPollInFlight; id _githubActiveObserver;
+    UITextView *_logView; UIButton *_buildButton; UIButton *_shareButton; NSString *_lastIPA; UITextField *_ownerField; UITextField *_repoField; UITextField *_branchField; UITextField *_tokenField; UILabel *_githubStatus; UIImageView *_iconPreview; TFGitHubRepositories *_githubClient; NSString *_backgroundToken; BOOL _githubAuthRecovery; NSString *_githubResumeAction; NSString *_githubResumeOwner; NSString *_githubResumeRepo; NSString *_githubResumeBranch; NSMutableString *_logBuffer; BOOL _logFlushScheduled; NSString *_githubDeviceCode; NSString *_githubUserCode; BOOL _githubPolling; NSUInteger _githubPollGeneration; BOOL _githubPollInFlight; ASWebAuthenticationSession *_githubAuthSession; id _githubActiveObserver;
 }
 - (UITextField *)fieldWithTitle:(NSString *)title value:(NSString *)value stack:(UIStackView *)stack ltr:(BOOL)ltr {
     UILabel *label = [UILabel new]; label.text = title; label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline]; label.textColor = UIColor.labelColor; [stack addArrangedSubview:label];
@@ -1233,6 +1234,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 
 
 
+- (ASPresentationAnchor)presentationAnchorForWebAuthenticationSession:(ASWebAuthenticationSession *)session { return self.view.window ?: UIApplication.sharedApplication.windows.firstObject; }
 - (void)signInGitHub {[self startGitHubDeviceFlowWithClientID:[self githubOAuthClientID]];}
 - (void)postGitHubForm:(NSString *)url body:(NSString *)body completion:(void (^)(NSDictionary *,NSError *))completion {
  NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
@@ -1243,9 +1245,9 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
   NSDictionary *json=IPAParseOAuthResponse(data);
   NSError *resultError=error?[NSError errorWithDomain:@"Zenith.GitHubOAuth" code:error.code userInfo:@{NSLocalizedDescriptionKey:IPAOAuthArabicError(nil,0),NSUnderlyingErrorKey:error}]:nil;
   NSInteger status=[response isKindOfClass:NSHTTPURLResponse.class]?[(NSHTTPURLResponse *)response statusCode]:0;
-  if (!resultError && (status<200 || status>=300)) resultError=[NSError errorWithDomain:@"Zenith.GitHubOAuth" code:status userInfo:@{NSLocalizedDescriptionKey:IPAOAuthArabicError(json[@"error"],status)}];
+  NSMutableDictionary *payload=[NSMutableDictionary dictionaryWithDictionary:[json isKindOfClass:NSDictionary.class]?json:@{}]; payload[@"_http_status"]=@(status); if (!resultError && (status<200 || status>=300) && !payload[@"error"] && !payload[@"access_token"] && !payload[@"device_code"]) resultError=[NSError errorWithDomain:@"Zenith.GitHubOAuth" code:status userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"HTTP %ld",(long)status]}];
   if (!resultError && ![json isKindOfClass:NSDictionary.class]) resultError=[NSError errorWithDomain:@"Zenith.GitHubOAuth" code:1 userInfo:@{NSLocalizedDescriptionKey:@"أعاد GitHub استجابة تسجيل دخول غير صالحة."}];
-  dispatch_async(dispatch_get_main_queue(),^{ completion(json ?: @{},resultError); });
+  dispatch_async(dispatch_get_main_queue(),^{ completion(payload,resultError); });
  }] resume];
 }
 - (void)startGitHubDeviceFlowWithClientID:(NSString *)cid {
@@ -1260,10 +1262,10 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
  [self postGitHubForm:@"https://github.com/login/device/code" body:body completion:^(NSDictionary *json,NSError *error){
   __strong typeof(weakSelf) strongSelf=weakSelf;
   if (!strongSelf || generation!=strongSelf->_githubPollGeneration) return;
-  if (error) { [strongSelf finishGitHubDeviceFlowWithError:error.localizedDescription]; return; }
+  NSString *oauthError=[json[@"error"] isKindOfClass:NSString.class]?json[@"error"]:nil; if (error || oauthError.length) { [strongSelf finishGitHubDeviceFlowWithError:error?error.localizedDescription:IPAOAuthArabicError(oauthError,[json[@"_http_status"] integerValue])]; return; }
   NSString *deviceCode=[json[@"device_code"] isKindOfClass:NSString.class]?json[@"device_code"]:@"";
   NSString *userCode=[json[@"user_code"] isKindOfClass:NSString.class]?json[@"user_code"]:@"";
-  NSString *uri=[json[@"verification_uri"] isKindOfClass:NSString.class]&&[json[@"verification_uri"] length]?json[@"verification_uri"]:@"https://github.com/login/device"; NSURLComponents *uriComponents=[NSURLComponents componentsWithString:uri]; uriComponents.query=nil; uriComponents.fragment=nil; if(![uriComponents.path hasPrefix:@"/login/device"]) uriComponents.path=@"/login/device"; uri=uriComponents.URL.absoluteString?:@"https://github.com/login/device";
+  NSNSString *completeURI=[json[@"verification_uri_complete"] isKindOfClass:NSString.class]?json[@"verification_uri_complete"]:nil; NSString *uri=completeURI.length?completeURI:([json[@"verification_uri"] isKindOfClass:NSString.class]&&[json[@"verification_uri"] length]?json[@"verification_uri"]:@"https://github.com/login/device");
    
   if (![deviceCode isKindOfClass:NSString.class] || !deviceCode.length) { [strongSelf finishGitHubDeviceFlowWithError:IPAOAuthArabicError(json[@"error"],0)]; return; }
   NSTimeInterval interval=0,expiresIn=0;
@@ -1276,12 +1278,28 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
   if (!isfinite(deadline)) { [strongSelf finishGitHubDeviceFlowWithError:@"أعاد GitHub مهلة تسجيل دخول غير صالحة."]; return; }
   NSDictionary *pending=@{@"device_code":deviceCode,@"client_id":cid,@"interval":@(interval),@"expires_at":@(deadline),@"deadline":@(deadline),@"next_poll_at":@(NSDate.date.timeIntervalSince1970+interval)};
   [NSUserDefaults.standardUserDefaults setObject:pending forKey:@"ZenithGitHubPendingDeviceFlow"];
-  strongSelf->_githubStatus.text=[NSString stringWithFormat:@"رمز الجهاز: %@ (نُسخ) — الصقه في Safari ثم وافق وارجع للتطبيق، وسيستأنف التحقق تلقائياً",userCode];
-  NSURL *verificationURL=[NSURL URLWithString:uri];
-  if (!verificationURL || ![verificationURL.scheme.lowercaseString isEqualToString:@"https"] || ![verificationURL.host.lowercaseString isEqualToString:@"github.com"] || ![verificationURL.path hasPrefix:@"/login/device"]) verificationURL=[NSURL URLWithString:@"https://github.com/login/device"];
-  [[UIApplication sharedApplication] openURL:verificationURL options:@{} completionHandler:^(BOOL success) {
-   if (!success) dispatch_async(dispatch_get_main_queue(),^{ __strong typeof(weakSelf) strongSelf = weakSelf; if (strongSelf) [strongSelf finishGitHubDeviceFlowWithError:@"تعذر فتح صفحة GitHub في Safari. افتح https://github.com/login/device يدوياً واستخدم الرمز المعروض."]; });
-  }];
+  strongSelf->_githubStatus.text=[NSString stringWithFormat:@"رمز الجهاز: %@ (نُسخ). ستُفتح صفحة GitHub داخل التطبيق؛ أدخل الرمز ووافق على الربط وسيكتمل تلقائيًا.",userCode];
+  NSURLComponents *verificationComponents=[NSURLComponents componentsWithString:uri];
+NSString *verificationPath=verificationComponents.path ?: @"";
+if (![verificationPath isEqualToString:@"/login/device"]) { [strongSelf finishGitHubDeviceFlowWithError:@"أعاد GitHub رابط تحقق غير صالح."]; return; }
+verificationComponents.scheme=@"https"; verificationComponents.host=@"github.com"; verificationComponents.path=@"/login/device"; verificationComponents.fragment=nil;
+if (!verificationComponents.query.length) verificationComponents.queryItems=@[[NSURLQueryItem queryItemWithName:@"user_code" value:userCode]];
+NSURL *verificationURL=verificationComponents.URL;
+if (!verificationURL) { [strongSelf finishGitHubDeviceFlowWithError:@"أعاد GitHub رابط تحقق غير صالح."]; return; }
+ASWebAuthenticationSession *previousSession=strongSelf->_githubAuthSession; strongSelf->_githubAuthSession=nil; [previousSession cancel];
+__weak IPAProjectViewController *weakSelf=strongSelf;
+ASWebAuthenticationSession *authSession=[[ASWebAuthenticationSession alloc] initWithURL:verificationURL callbackURLScheme:@"zenithstudio" completionHandler:^(NSURL * _Nullable callbackURL, NSError * _Nullable authError) {
+    IPAProjectViewController *sessionSelf=weakSelf;
+    if (!sessionSelf || !sessionSelf->_githubAuthSession) return;
+    sessionSelf->_githubAuthSession=nil;
+    if (callbackURL) { sessionSelf->_githubStatus.text=@"تمت الموافقة في GitHub. جارٍ إكمال الربط…"; return; }
+    if (authError && authError.code!=ASWebAuthenticationSessionErrorCodeCanceledLogin) sessionSelf->_githubStatus.text=@"تعذّر فتح صفحة GitHub داخل التطبيق. اضغط «تسجيل الدخول إلى GitHub» للمحاولة مرة أخرى.";
+    else sessionSelf->_githubStatus.text=@"أُغلقت صفحة GitHub. إن كنت وافقت على الربط فسيكتمل تلقائيًا، وإلا اضغط «تسجيل الدخول إلى GitHub» مرة أخرى.";
+}];
+authSession.presentationContextProvider=strongSelf;
+authSession.prefersEphemeralWebBrowserSession=NO;
+strongSelf->_githubAuthSession=authSession;
+if (![authSession start]) { strongSelf->_githubAuthSession=nil; [strongSelf finishGitHubDeviceFlowWithError:@"تعذّر بدء جلسة تسجيل دخول GitHub داخل التطبيق."]; return; }
   [strongSelf scheduleGitHubDevicePollAfter:interval];
  }];
 }
@@ -1295,7 +1313,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
  if (presenter.presentedViewController) presenter=presenter.presentedViewController;
  [presenter presentViewController:alert animated:YES completion:nil];
 }
-- (void)finishGitHubDeviceFlowWithError:(NSString *)message {
+- (void)finishGitHubDeviceFlowWithError:(NSString *)message { ASWebAuthenticationSession *session=_githubAuthSession; _githubAuthSession=nil; [session cancel];
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"ZenithGitHubPendingDeviceFlow"];
     _githubPollGeneration++;
     _githubPollInFlight=NO;
@@ -1360,7 +1378,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
             [strongSelf scheduleGitHubDevicePollAfter:[slower[@"interval"] doubleValue]];
         } else {
             NSString *detail=[json[@"error_description"] isKindOfClass:NSString.class]?json[@"error_description"]:@"";
-            NSString *message=IPAOAuthArabicError(oauthError,0);
+            NSString *message=IPAOAuthArabicError(oauthError,[json[@"_http_status"] integerValue]);
             if (detail.length) message=[message stringByAppendingFormat:@" (%@)",detail];
             [strongSelf finishGitHubDeviceFlowWithError:message];
         }
@@ -1395,7 +1413,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
             strongSelf->_tokenField.text=@"";
             strongSelf->_tokenField.placeholder=@"توكن محفوظ في Keychain";
             [strongSelf refreshGitHubStatus];
-            UIViewController *presenter=strongSelf.presentedViewController;
+            ASWebAuthenticationSession *authSession=strongSelf->_githubAuthSession; strongSelf->_githubAuthSession=nil; [authSession cancel]; UIViewController *presenter=strongSelf.presentedViewController;
             if (presenter) [presenter dismissViewControllerAnimated:YES completion:^{ [strongSelf chooseGitHubRepository]; }];
             else [strongSelf chooseGitHubRepository];
         });

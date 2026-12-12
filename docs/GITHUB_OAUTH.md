@@ -1,28 +1,19 @@
-# تسجيل الدخول إلى GitHub في Zenith Studio
+# ربط GitHub في Zenith Studio
 
-يستخدم بناء IPA تدفق OAuth Device Flow الرسمي. لا توجد كلمة مرور أو Client
-Secret داخل التطبيق. Client ID العام الافتراضي هو
-`Ov23liyxpCZhzjWRYrJY`، ويمكن استبداله من نافذة تسجيل الدخول إذا كان لديك
-OAuth App خاص بك مع تفعيل Device Flow.
+## المسار الحالي (2026-12-13)
 
-يرسل التطبيق `POST https://github.com/login/device/code` بصيغة
-`application/x-www-form-urlencoded`، مع `client_id` و`scope=repo`، ورأسي
-`Accept: application/json` و`Content-Type: application/x-www-form-urlencoded`.
-ثم يرسل طلبات polling إلى
-`POST https://github.com/login/oauth/access_token` متضمّنة `client_id` و
-`device_code` و
-`grant_type=urn:ietf:params:oauth:grant-type:device_code`.
+- يُطلب رمز الجهاز من `https://github.com/login/device/code` بلا أي Client Secret داخل التطبيق.
+- تُعرض صفحة `https://github.com/login/device` داخل التطبيق عبر `ASWebAuthenticationSession` (تشارك جلسة Safari وتدعم التحقق بخطوتين) بدل فتح Safari الخارجي، مع تفضيل `verification_uri_complete` لتعبئة الرمز مسبقًا.
+- يستمر الاستطلاع على `https://github.com/login/oauth/access_token` أثناء عرض الجلسة، وتُلغى الجلسة تلقائيًا عند نجاح الربط أو فشله.
+- أخطاء OAuth التي يعيدها GitHub مع HTTP 400 (مثل `authorization_pending` و`slow_down`) تُعامل كحالة OAuth لا كعطل شبكة، ويظهر رمز الخطأ وحالة HTTP في رسالة عربية عند الفشل النهائي.
 
-تُحلل استجابة JSON أو form-encoded. يستمر `authorization_pending` وفق الفترة
-التي يعيدها GitHub، ويزيد `slow_down` الفترة خمس ثوانٍ على الأقل. أخطاء انتهاء
-الصلاحية والرفض وClient ID وDevice Flow وأخطاء HTTP/الشبكة تظهر بالعربية
-وتنهي التدفق. تُحفظ بيانات الجهاز والفترة والمهلة في `NSUserDefaults` كي
-يستأنف التطبيق polling فور عودته من Safari أو ظهوره مجدداً.
+## تدقيق OAuth App
 
-لا يُحفظ التوكن إلا بعد التحقق منه عبر `GET https://api.github.com/user` مع
-`Authorization: Bearer`. بعد الحفظ يُقرأ من Keychain بنفس خدمة GitHub والحساب
-ويُقارن بالتوكن قبل عرض «متصل». التوكن لا يُكتب في ملف المشروع.
+- Client ID في الشفرة `Ov23liyxpCZhzjWRYrJY` مطابق لتطبيق **Zenith Studio** وDevice Flow مفعّل فيه.
+- النطاق `repo` فقط: لازم لقراءة وكتابة المستودعات الخاصة وتشغيل Actions فيها. لا يُطلب `workflow`، لذا رفع ملفات `.github/workflows` عبر API قد يتطلب نطاقًا إضافيًا إن احتاجه المشروع لاحقًا.
+- Homepage URL أصبحت `https://github.com/redalredglloicl-blip` وAuthorization callback URL أصبحت `zenithstudio://oauth/github` بدل رابط المستودع الخاص الذي كان يعيد 404 لمن لا يملك صلاحية عليه بعد إدخال الرمز.
+- لا حاجة لجعل المستودع عامًا لعمل الربط.
 
-بعد التحقق يعرض التطبيق مستودعات الحساب لاختيار مستودع المزامنة. يحتاج رفع
-المشروع صلاحية محتويات المستودع المناسبة؛ يمكن تغيير المستودع لاحقاً من إعدادات
-بناء IPA.
+## لماذا لا Web OAuth كامل؟
+
+تبادل رمز Web OAuth في GitHub OAuth Apps يتطلب Client Secret، وتضمينه في IPA يجعله قابلًا للاستخراج. لذلك يبقى Device Grant (بلا سر) مع عرض الصفحة داخل التطبيق.

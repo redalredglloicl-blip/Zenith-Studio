@@ -243,7 +243,7 @@ if missing_sources:
 cmd.extend(str(ROOT / source) for source in application_sources)
 cmd.append(str(ROOT / 'App/SDKResources.m'))
 cmd.extend(str(p) for p in sorted((ROOT / 'App/Incoming').glob('*.m')))
-cmd.extend([str(classdumplib), '-framework', 'PhotosUI', '-framework', 'ImageIO'])
+cmd.extend([str(classdumplib), '-framework', 'PhotosUI', '-framework', 'AuthenticationServices', '-framework', 'ImageIO'])
 if args.sdk_root:
     # Xcode 16's module loader predates DarwinFoundation's SDK 26 module map.
     # Textual public headers work with this Objective-C app without SDK edits.
