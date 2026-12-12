@@ -1,0 +1,68 @@
+name: Run roundtrip patch 2
+on:
+  push:
+    branches: [fix/github-roundtrip]
+    paths: ['.github/workflows/run-roundtrip-patch2.yml']
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/github-roundtrip
+          fetch-depth: 0
+      - name: Apply code patch only
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, textwrap
+          p=pathlib.Path('.github/workflows/fix-roundtrip2.yml')
+          t=p.read_text(encoding='utf-8')
+          reps=[
+           ("seg(s,'    NSMutableArray *files=[NSMutableArray array];NSDirectoryEnumerator *en=[fm enumeratorAtPath:path];NSString *rel;'","seg(s,'NSMutableArray<NSString *> *files=[NSMutableArray array];'"),
+           ("','    if(!files.count){'","','if(!files.count){'"),
+           ("seg(s,'        for(NSDictionary *item in tree[@\"tree\"]){','        if(!valid||!entries.count){'","seg(s,'NSMutableArray *entries=[NSMutableArray array];','BOOL valid=NO;'"),
+           ("new_entries=r'''        NSUInteger skippedEntries","new_entries=r'''        NSMutableArray *entries=[NSMutableArray array];NSUInteger skippedEntries"),
+           ('for(NSDictionary *item in tree[@"tree"]){','for(NSDictionary *item in treeInfo[@"tree"]){'),
+           ('                  if(!isLink&&([itemPath isEqualToString:@"IPAProject.json"]||[itemPath isEqualToString:@"Makefile"]))valid=YES;\n',''),
+           (r"NSString *relative=files[index];\nNSData",r"NSString *relative=files[index];index++;\n    NSData"),
+           ('@"mode":files[index][@"mode"]','@"mode":fileMode'),
+           ('NSString *relative=files[index][@"path"];','NSString *relative=files[index][@"path"];NSString *fileMode=files[index][@"mode"];'),
+           (r'String *linkTarget=files[index][@"linkTarget"];\n',r'String *linkTarget=files[index][@"linkTarget"];index++;\n'),
+           ("old_finish='            if(index","old_finish='if(index"),
+           ("s=rep(s,old_decode,new_decode,'download-decode')","s=seg(s,'NSString *content=blob[@\"content\"];','if(!data||!clean){',new_decode,'download-decode')"),
+           ('ofItemAtPath:destination error:&error]){[self ipaFinish:done ok:NO message:error.localizedDescription?:@"تعذّر ضبط صلاحيات ملف من المستودع."];return;}','ofItemAtPath:destination error:nil]){[self ipaFinish:done ok:NO message:@"تعذّر ضبط صلاحيات ملف من المستودع."];next=nil;return;}'),
+           ("seg(a,'static NSString *CleanRelativePath(NSString *name) {'","seg(a,'static NSString *CleanRelativePath(NSString *name)'"),
+           ("'    while((result=archive_read_next_header(reader,&entry))==ARCHIVE_OK){'","'while((result=archive_read_next_header(reader,&entry))==ARCHIVE_OK)'"),
+           ("'    NSMutableArray *pendingLinks=[NSMutableArray array];\\n    while((result=archive_read_next_header(reader,&entry))==ARCHIVE_OK){'","'NSMutableArray *pendingLinks=[NSMutableArray array];\\nwhile((result=archive_read_next_header(reader,&entry))==ARCHIVE_OK)'"),
+           ("seg(a,'        NSString *relative=CleanRelativePath(EntryName(entry));','        if(IgnoreMetadata(relative))continue;'","seg(a,'NSString *name=EntryName(entry);NSString *relative=CleanRelativePath(name);','if(IgnoreMetadata(relative)){'"),
+           ("new_type=r'''        NSString *relative=CleanRelativePath(EntryName(entry));","new_type=r'''        NSString *name=EntryName(entry);NSString *relative=CleanRelativePath(name);"),
+           ('if(!relative){if(!failure)failure=@"يحتوي الأرشيف على مسار غير آمن.";ok=NO;break;}','if(!relative){ok=Fail(&failure,TMCArchiveInvalid,@"يحتوي الأرشيف على مسار غير آمن.");break;}'),
+           ("a=rep(a,'    archive_read_free(reader);',","a=rep(a,'if(archive_read_free(reader)<ARCHIVE_WARN&&ok)',"),
+           ("'    if(ok)MaterializeLinks(destination.path,pendingLinks);\\n    archive_read_free(reader);'","'if(ok)MaterializeLinks(destination.path,pendingLinks);\\nif(archive_read_free(reader)<ARCHIVE_WARN&&ok)'"),
+          ]
+          for old,new in reps:
+              if old not in t: print('missing',old)
+              t=t.replace(old,new,1)
+          t=re.sub(r"old_write='.*'\n", "old_write='if(![data writeToFile:destination atomically:YES]){[fm removeItemAtPath:stage error:nil];[self ipaFinish:done ok:NO message:@\"تعذر كتابة ملف منزّل؛ لم يتغير المشروع المحلي.\"];next=nil;return;}'\n", t, count=1)
+          start=t.index("python3 - <<'PY'")+len("python3 - <<'PY'")
+          end=t.index('\n          PY\n',start)
+          script=textwrap.dedent(t[start:end])
+          pathlib.Path('/tmp/patch.py').write_text(script,encoding='utf-8')
+          print('extracted patch script',len(script))
+          PY
+          python3 /tmp/patch.py
+          git checkout -- .github/workflows/ios-unsigned-ipa.yml
+          git status --short
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add App Tests
+          git diff --cached --stat
+          git commit -m 'Fix GitHub download/upload roundtrip for symlinks and paths'
+          CODE=$(git rev-parse HEAD)
+          git push origin HEAD:fix/github-roundtrip
+          git fetch origin main
+          git checkout -B tmp-main origin/main
+          git cherry-pick $CODE
+          git push origin tmp-main:main
