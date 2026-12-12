@@ -1263,8 +1263,8 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
   if (error) { [strongSelf finishGitHubDeviceFlowWithError:error.localizedDescription]; return; }
   NSString *deviceCode=[json[@"device_code"] isKindOfClass:NSString.class]?json[@"device_code"]:@"";
   NSString *userCode=[json[@"user_code"] isKindOfClass:NSString.class]?json[@"user_code"]:@"";
-  id uriValue=[json[@"verification_uri_complete"] isKindOfClass:NSString.class]?json[@"verification_uri_complete"]:json[@"verification_uri"];
-  NSString *uri=[uriValue isKindOfClass:NSString.class]?uriValue:@"https://github.com/login/device";
+  NSString *uri=[json[@"verification_uri"] isKindOfClass:NSString.class]&&[json[@"verification_uri"] length]?json[@"verification_uri"]:@"https://github.com/login/device"; NSURLComponents *uriComponents=[NSURLComponents componentsWithString:uri]; uriComponents.query=nil; uriComponents.fragment=nil; if(![uriComponents.path hasPrefix:@"/login/device"]) uriComponents.path=@"/login/device"; uri=uriComponents.URL.absoluteString?:@"https://github.com/login/device";
+   
   if (![deviceCode isKindOfClass:NSString.class] || !deviceCode.length) { [strongSelf finishGitHubDeviceFlowWithError:IPAOAuthArabicError(json[@"error"],0)]; return; }
   NSTimeInterval interval=0,expiresIn=0;
   if (!userCode.length || !IPAOAuthPositiveDuration(json[@"interval"],&interval) || !IPAOAuthPositiveDuration(json[@"expires_in"],&expiresIn)) {
@@ -1276,9 +1276,9 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
   if (!isfinite(deadline)) { [strongSelf finishGitHubDeviceFlowWithError:@"أعاد GitHub مهلة تسجيل دخول غير صالحة."]; return; }
   NSDictionary *pending=@{@"device_code":deviceCode,@"client_id":cid,@"interval":@(interval),@"expires_at":@(deadline),@"deadline":@(deadline),@"next_poll_at":@(NSDate.date.timeIntervalSince1970+interval)};
   [NSUserDefaults.standardUserDefaults setObject:pending forKey:@"ZenithGitHubPendingDeviceFlow"];
-  [strongSelf showGitHubMessage:[NSString stringWithFormat:@"سيُفتح GitHub لتسجيل الدخول. رمز التحقق: %@ (نُسخ إلى الحافظة). وافق على التطبيق ثم عد إلى Zenith Studio؛ سيستأنف التحقق عند الرجوع.",userCode]];
+  strongSelf->_githubStatus.text=[NSString stringWithFormat:@"رمز الجهاز: %@ (نُسخ) — الصقه في Safari ثم وافق وارجع للتطبيق، وسيستأنف التحقق تلقائياً",userCode];
   NSURL *verificationURL=[NSURL URLWithString:uri];
-  if (!verificationURL || ![@[@"https"] containsObject:verificationURL.scheme.lowercaseString] || ![@[@"github.com"] containsObject:verificationURL.host.lowercaseString]) { [strongSelf finishGitHubDeviceFlowWithError:@"رابط التحقق الذي أعاده GitHub غير صالح؛ لم يتم فتحه."]; return; }
+  if (!verificationURL || ![verificationURL.scheme.lowercaseString isEqualToString:@"https"] || ![verificationURL.host.lowercaseString isEqualToString:@"github.com"] || ![verificationURL.path hasPrefix:@"/login/device"]) verificationURL=[NSURL URLWithString:@"https://github.com/login/device"];
   [[UIApplication sharedApplication] openURL:verificationURL options:@{} completionHandler:^(BOOL success) {
    if (!success) dispatch_async(dispatch_get_main_queue(),^{ __strong typeof(weakSelf) strongSelf = weakSelf; if (strongSelf) [strongSelf finishGitHubDeviceFlowWithError:@"تعذر فتح صفحة GitHub في Safari. افتح https://github.com/login/device يدوياً واستخدم الرمز المعروض."]; });
   }];
@@ -1346,7 +1346,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
         __strong typeof(weakSelf) strongSelf=weakSelf;
         if (!strongSelf || generation!=strongSelf->_githubPollGeneration) return;
         strongSelf->_githubPollInFlight=NO;
-        if (error) { [strongSelf finishGitHubDeviceFlowWithError:error.localizedDescription]; return; }
+        if (error) { if (deadline<=NSDate.date.timeIntervalSince1970) { [strongSelf finishGitHubDeviceFlowWithError:@"انتهت مهلة رمز الجهاز. ابدأ تسجيل الدخول إلى GitHub من جديد."]; } else { strongSelf->_githubStatus.text=@"انقطع الاتصال بـ GitHub — إعادة المحاولة تلقائياً…"; [strongSelf scheduleGitHubDevicePollAfter:MAX([pending[@"interval"] doubleValue],5)]; } return; }
         NSString *token=[json[@"access_token"] isKindOfClass:NSString.class]?json[@"access_token"]:@"";
         if (token.length) { [strongSelf verifyGitHubAccessToken:token generation:generation]; return; }
         NSString *oauthError=[json[@"error"] isKindOfClass:NSString.class]?json[@"error"]:@"";
@@ -1381,7 +1381,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf=weakSelf;
             if (!strongSelf || generation!=strongSelf->_githubPollGeneration || ![NSUserDefaults.standardUserDefaults dictionaryForKey:@"ZenithGitHubPendingDeviceFlow"]) return;
-            if (error || status<200 || status>=300 || ![user isKindOfClass:NSDictionary.class] || ![user[@"login"] isKindOfClass:NSString.class]) {
+            NSDictionary *pendingNow=[NSUserDefaults.standardUserDefaults dictionaryForKey:@"ZenithGitHubPendingDeviceFlow"]; if ((error || status==0 || status>=500) && [pendingNow[@"deadline"] doubleValue]>NSDate.date.timeIntervalSince1970) { strongSelf->_githubStatus.text=@"انقطع الاتصال أثناء التحقق — إعادة المحاولة تلقائياً…"; dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(5*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ [strongSelf verifyGitHubAccessToken:token generation:generation]; }); return; } if (error || status<200 || status>=300 || ![user isKindOfClass:NSDictionary.class] || ![user[@"login"] isKindOfClass:NSString.class]) {
                 [strongSelf finishGitHubDeviceFlowWithError:error?@"تعذر التحقق من جلسة GitHub بسبب مشكلة شبكة. لم يُحفظ التوكن.":IPAOAuthArabicError(nil,status)];
                 return;
             }
