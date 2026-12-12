@@ -1,0 +1,59 @@
+name: Run roundtrip patch
+on:
+  push:
+    branches: [fix/github-roundtrip]
+    paths: ['.github/workflows/run-roundtrip-patch.yml']
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/github-roundtrip
+          fetch-depth: 0
+      - name: Apply code patch only
+        run: |
+          python3 - <<'PY'
+          import pathlib, textwrap
+          p=pathlib.Path('.github/workflows/fix-roundtrip2.yml')
+          t=p.read_text(encoding='utf-8')
+          reps=[
+           ("seg(s,'    NSMutableArray","seg(s,'NSMutableArray"),
+           ("','    if(!files.count){'","','if(!files.count){'"),
+           ("seg(s,'        for(NSDictionary","seg(s,'for(NSDictionary"),
+           ("','        if(!valid||!entries.count){'","','if(!valid||!entries.count){'"),
+           ("seg(a,'        NSString *relative","seg(a,'NSString *relative"),
+           ("','        if(IgnoreMetadata(relative))continue;'","','if(IgnoreMetadata(relative))continue;'"),
+           ("old_finish='            if(index","old_finish='if(index"),
+           ("old_decode='                NSString","old_decode='NSString"),
+           ("old_write='                if(![data","old_write='if(![data"),
+           ("'    while((result=archive_read_next_header","'while((result=archive_read_next_header"),
+           ("'    archive_read_free(reader);'","'archive_read_free(reader);'"),
+           ("'            NSString *relative=files[index];","'NSString *relative=files[index];"),
+           (r"\n            NSData *data=[NSData",r"\nNSData *data=[NSData"),
+          ]
+          for old,new in reps:
+              if old not in t: print('missing',old)
+              t=t.replace(old,new,1)
+          start=t.index("python3 - <<'PY'")+len("python3 - <<'PY'")
+          end=t.index('\n          PY\n',start)
+          script=textwrap.dedent(t[start:end])
+          pathlib.Path('/tmp/patch.py').write_text(script,encoding='utf-8')
+          print('extracted patch script',len(script))
+          PY
+          python3 /tmp/patch.py
+          git checkout -- .github/workflows/ios-unsigned-ipa.yml
+          git status --short
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add App Tests
+          git diff --cached --stat
+          git commit -m 'Fix GitHub download/upload roundtrip for symlinks and paths'
+          CODE=$(git rev-parse HEAD)
+          git push origin HEAD:fix/github-roundtrip
+          git fetch origin main
+          git checkout -B tmp-main origin/main
+          git cherry-pick $CODE
+          git push origin tmp-main:main
