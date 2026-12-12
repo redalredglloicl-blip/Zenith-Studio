@@ -1,0 +1,272 @@
+name: Fix GitHub roundtrip 2
+on:
+  push:
+    branches: [fix/github-roundtrip]
+    paths: ['.github/workflows/fix-roundtrip2.yml']
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/github-roundtrip
+      - name: Apply patch
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+          def read(p): return pathlib.Path(p).read_text(encoding='utf-8')
+          def write(p,s): pathlib.Path(p).write_text(s,encoding='utf-8')
+          def rep(s,old,new,name):
+              if s.count(old)!=1:
+                  print('ANCHOR FAIL',name,s.count(old)); sys.exit(1)
+              return s.replace(old,new)
+          def seg(s,start,end,new,name):
+              i=s.find(start)
+              if i<0 or s.find(start,i+1)>=0:
+                  print('SEG START FAIL',name,i,s.count(start)); sys.exit(1)
+              j=s.find(end,i)
+              if j<0:
+                  print('SEG END FAIL',name); sys.exit(1)
+              return s[:i]+new+s[j:]
+          def regex(s,pat,new,name):
+              s2,n=re.subn(pat,lambda m:new,s,count=1,flags=re.M)
+              if n!=1:
+                  print('REGEX FAIL',name,n); sys.exit(1)
+              return s2
+          header=r'''#import <Foundation/Foundation.h>
+          static inline BOOL IPAHasControl(NSString *s){for(NSUInteger i=0;i<s.length;i++){unichar c=[s characterAtIndex:i];if(c<0x20||c==0x7f)return YES;}return NO;}
+          static inline BOOL IPAValidTreePath(NSString *p){
+           if(![p isKindOfClass:[NSString class]]||!p.length||p.length>1024||[p hasPrefix:@"/"]||IPAHasControl(p))return NO;
+           for(NSString *c in [p componentsSeparatedByString:@"/"]){
+            if(!c.length||[c isEqualToString:@"."]||[c isEqualToString:@".."]||[c lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>255)return NO;
+            NSString *t=[c lowercaseString];while([t hasSuffix:@"."]||[t hasSuffix:@" "])t=[t substringToIndex:t.length-1];
+            if([t isEqualToString:@".git"])return NO;
+           }
+           return YES;
+          }
+          static inline BOOL IPAValidSHA(id v){if(![v isKindOfClass:[NSString class]])return NO;NSString *s=v;if(s.length!=40&&s.length!=64)return NO;for(NSUInteger i=0;i<s.length;i++){unichar c=[s characterAtIndex:i];BOOL ok=(c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F');if(!ok)return NO;}return YES;}
+          static inline NSString *IPAInsidePath(NSString *base,NSString *target){
+           if(![target isKindOfClass:[NSString class]]||!target.length||target.length>1024||[target hasPrefix:@"/"]||IPAHasControl(target))return nil;
+           NSMutableArray *parts=[NSMutableArray array];
+           if(base.length)[parts addObjectsFromArray:[base componentsSeparatedByString:@"/"]];
+           for(NSString *c in [target componentsSeparatedByString:@"/"]){
+            if(!c.length||[c isEqualToString:@"."])continue;
+            if([c isEqualToString:@".."]){if(!parts.count)return nil;[parts removeLastObject];continue;}
+            [parts addObject:c];
+           }
+           if(!parts.count)return nil;
+           NSString *r=[parts componentsJoinedByString:@"/"];
+           return IPAValidTreePath(r)?r:nil;
+          }
+          static inline BOOL IPAClaimPath(NSMutableSet *seen,NSMutableSet *ancestors,NSString *path){
+           NSString *lower=[path lowercaseString];
+           if([seen containsObject:lower]||[ancestors containsObject:lower])return NO;
+           NSArray *parts=[path componentsSeparatedByString:@"/"];NSString *prefix=@"";
+           for(NSUInteger i=0;i+1<parts.count;i++){prefix=prefix.length?[prefix stringByAppendingFormat:@"/%@",parts[i]]:parts[i];NSString *pl=[prefix lowercaseString];if([seen containsObject:pl])return NO;[ancestors addObject:pl];}
+           [seen addObject:lower];return YES;
+          }
+          static inline NSString *IPAArchiveCleanPath(NSString *name){
+           if(![name isKindOfClass:[NSString class]]||!name.length||IPAHasControl(name))return nil;
+           NSString *n=[name stringByReplacingOccurrencesOfString:@"\\" withString:@"/"];
+           if([n hasPrefix:@"/"])return nil;
+           if(n.length>=2&&[n characterAtIndex:1]==':'&&((([n characterAtIndex:0]>='A')&&([n characterAtIndex:0]<='Z'))||(([n characterAtIndex:0]>='a')&&([n characterAtIndex:0]<='z'))))return nil;
+           NSMutableArray *parts=[NSMutableArray array];
+           for(NSString *c in [n componentsSeparatedByString:@"/"]){
+            if(!c.length||[c isEqualToString:@"."])continue;
+            if([c isEqualToString:@".."]){if(!parts.count)return nil;[parts removeLastObject];continue;}
+            [parts addObject:c];
+           }
+           NSString *r=[parts componentsJoinedByString:@"/"];
+           if(!r.length)return @"";
+           return IPAValidTreePath(r)?r:nil;
+          }
+          '''
+          write('App/GitHubPathSafety.h',header)
+          tests=r'''#import <Foundation/Foundation.h>
+          #import "GitHubPathSafety.h"
+          static int failures=0;
+          static void Check(BOOL ok,NSString *name){if(!ok){failures++;NSLog(@"FAIL %@",name);}else NSLog(@"PASS %@",name);}
+          int main(void){@autoreleasepool{
+           Check(IPAValidTreePath(@"Sources/Tweak.xm"),@"normal");
+           Check(IPAValidTreePath(@".github/workflows/build.yml"),@"hidden-github");
+           Check(IPAValidTreePath(@"a:b\\c.txt"),@"colon-backslash-literal");
+           Check(!IPAValidTreePath(@"../escape"),@"dotdot");
+           Check(!IPAValidTreePath(@"/absolute"),@"absolute");
+           Check(!IPAValidTreePath(@"a//b"),@"empty-component");
+           Check(!IPAValidTreePath(@".git/config"),@"git-dir");
+           Check(!IPAValidTreePath(@".GIT./config"),@"git-dir-alias");
+           Check([IPAInsidePath(@"a/b",@"../c.txt") isEqualToString:@"a/c.txt"],@"link-inside");
+           Check(IPAInsidePath(@"a",@"../../escape")==nil,@"link-escape");
+           Check(IPAInsidePath(@"",@"/etc/passwd")==nil,@"link-absolute");
+           Check([IPAArchiveCleanPath(@"a/../b.txt") isEqualToString:@"b.txt"],@"archive-normalize");
+           Check(IPAArchiveCleanPath(@"../escape")==nil,@"archive-escape");
+           Check(IPAArchiveCleanPath(@"C:/escape")==nil,@"archive-drive");
+           Check([IPAArchiveCleanPath(@"dir\\file:1.txt") isEqualToString:@"dir/file:1.txt"],@"archive-windows-colon");
+           NSMutableSet *seen=[NSMutableSet set],*anc=[NSMutableSet set];
+           Check(IPAClaimPath(seen,anc,@"Foo/a.txt"),@"claim-first");
+           Check(!IPAClaimPath(seen,anc,@"foo/A.txt"),@"claim-case-collision");
+           Check(!IPAClaimPath(seen,anc,@"Foo"),@"claim-file-dir-collision");
+           Check(IPAValidSHA(@"0123456789abcdef0123456789abcdef01234567"),@"sha");
+           Check(!IPAValidSHA(@"../../etc"),@"sha-invalid");
+           if(failures){NSLog(@"%d failures",failures);return 1;}
+           NSLog(@"All GitHub path safety tests passed");
+          }return 0;}
+          '''
+          pathlib.Path('Tests').mkdir(exist_ok=True)
+          write('Tests/GitHubPathSafetyTests.m',tests)
+          s=read('App/GitHubRepositories.m')
+          s=rep(s,'#import "GitHubRepositories.h"\n',r'''#import "GitHubRepositories.h"
+          #import "GitHubPathSafety.h"
+          #import <sys/stat.h>
+          #import <fcntl.h>
+          #import <unistd.h>
+          static NSData *IPAReadRegularFile(NSString *full){int fd=open([full fileSystemRepresentation],O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return nil;struct stat st;if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<0||st.st_size>50*1024*1024){close(fd);return nil;}NSMutableData *d=[NSMutableData dataWithCapacity:(NSUInteger)st.st_size];char buf[65536];ssize_t n;while((n=read(fd,buf,sizeof(buf)))>0)[d appendBytes:buf length:(NSUInteger)n];close(fd);if(n<0||(long long)d.length!=(long long)st.st_size)return nil;return d;}
+          ''','imports')
+          new_upload=r'''    NSMutableArray *files=[NSMutableArray array];NSDirectoryEnumerator *en=[fm enumeratorAtPath:path];NSString *rel;NSUInteger skippedUpload=0;
+              while((rel=[en nextObject])){
+                  NSArray *parts=[rel componentsSeparatedByString:@"/"];
+                  if([parts[0] isEqualToString:@"Output"]||[parts[0] isEqualToString:@".ipa-build"]){[en skipDescendants];continue;}
+                  BOOL inGit=NO;for(NSString *part in parts)if([[part lowercaseString] isEqualToString:@".git"])inGit=YES;
+                  if(inGit){[en skipDescendants];continue;}
+                  if([[rel lastPathComponent] isEqualToString:@".DS_Store"])continue;
+                  NSString *full=[path stringByAppendingPathComponent:rel];struct stat st;
+                  if(lstat([full fileSystemRepresentation],&st)){skippedUpload++;continue;}
+                  if(S_ISDIR(st.st_mode)){
+                      if([fm fileExistsAtPath:[full stringByAppendingPathComponent:@".git"]]){skippedUpload++;[en skipDescendants];}
+                      continue;
+                  }
+                  if(S_ISLNK(st.st_mode)){
+                      [en skipDescendants];
+                      NSString *target=[fm destinationOfSymbolicLinkAtPath:full error:nil];
+                      NSString *dir=[rel stringByDeletingLastPathComponent];
+                      if(!IPAValidTreePath(rel)||!IPAInsidePath(dir,target)){skippedUpload++;continue;}
+                      [files addObject:@{@"path":rel,@"mode":@"120000",@"linkTarget":target}];continue;
+                  }
+                  if(!S_ISREG(st.st_mode)){skippedUpload++;continue;}
+                  if(st.st_size>50*1024*1024){[self ipaFinish:done ok:NO message:[NSString stringWithFormat:@"الملف %@ أكبر من حد الرفع الآمن 50MB.",rel]];return;}
+                  if(!IPAValidTreePath(rel)){skippedUpload++;continue;}
+                  [files addObject:@{@"path":rel,@"mode":(st.st_mode&0111)?@"100755":@"100644"}];
+              }
+              [files sortUsingComparator:^NSComparisonResult(id a,id b){return [a[@"path"] compare:b[@"path"]];}];
+          '''
+          s=seg(s,'    NSMutableArray *files=[NSMutableArray array];NSDirectoryEnumerator *en=[fm enumeratorAtPath:path];NSString *rel;','    if(!files.count){',new_upload,'upload-enumeration')
+          s=rep(s,'            NSString *relative=files[index];\n            NSData *data=[NSData dataWithContentsOfFile:[path stringByAppendingPathComponent:relative]];',
+          '            NSString *relative=files[index][@"path"];\n            NSString *linkTarget=files[index][@"linkTarget"];\n            NSData *data=linkTarget?[linkTarget dataUsingEncoding:NSUTF8StringEncoding]:IPAReadRegularFile([path stringByAppendingPathComponent:relative]);','upload-blob-data')
+          s=regex(s,r'^.*NSFilePosixPermissions.*\n.*100755.*$',
+          '                if(!IPAValidSHA(blob[@"sha"])){[self ipaFinish:done ok:NO message:@"أعاد GitHub معرّف ملف غير صالح أثناء الرفع."];return;}\n                [tree addObject:@{@"path":relative,@"mode":files[index][@"mode"],@"type":@"blob",@"sha":blob[@"sha"]}];','upload-tree-mode')
+          s=regex(s,r'^.*ipaFinish:done ok:YES message:.*files\.count.*html_url.*$',
+          '                [self ipaFinish:done ok:YES message:[NSString stringWithFormat:@"رُفع المشروع إلى %@/%@ على فرع %@ (%lu ملفاً/رابطاً%@).\\n%@",owner,repo,branch,(unsigned long)files.count,skippedUpload?[NSString stringWithFormat:@"، وتُخطّي %lu عنصراً غير آمن أو وحدة فرعية",(unsigned long)skippedUpload]:@"",commit[@"html_url"]?:@""]];','upload-message')
+          new_entries=r'''        NSUInteger skippedEntries=0;NSMutableSet *seenPaths=[NSMutableSet set],*ancestorPaths=[NSMutableSet set];
+              for(NSDictionary *item in tree[@"tree"]){
+                  NSString *itemPath=item[@"path"],*type=item[@"type"],*mode=item[@"mode"];
+                  if([type isEqualToString:@"tree"])continue;
+                  if([type isEqualToString:@"commit"]){skippedEntries++;continue;}
+                  BOOL isLink=[mode isEqualToString:@"120000"];
+                  BOOL isFile=[mode isEqualToString:@"100644"]||[mode isEqualToString:@"100755"];
+                  if(![type isEqualToString:@"blob"]||(!isLink&&!isFile)){skippedEntries++;continue;}
+                  if(!IPAValidTreePath(itemPath)||!IPAValidSHA(item[@"sha"])){[self ipaFinish:done ok:NO message:@"رفض التنزيل: يحتوي المستودع مساراً يخرج عن مجلد المشروع أو معرّفاً غير صالح."];return;}
+                  if(!IPAClaimPath(seenPaths,ancestorPaths,itemPath)){[self ipaFinish:done ok:NO message:[NSString stringWithFormat:@"رفض التنزيل: تعارض مسارات لا يمكن حفظه بأمان على iOS: %@",itemPath]];return;}
+                  [entries addObject:item];
+                  if(!isLink&&([itemPath isEqualToString:@"IPAProject.json"]||[itemPath isEqualToString:@"Makefile"]))valid=YES;
+              }
+              [entries sortUsingComparator:^NSComparisonResult(id a,id b){BOOL al=[a[@"mode"] isEqualToString:@"120000"],bl=[b[@"mode"] isEqualToString:@"120000"];if(al!=bl)return al?NSOrderedDescending:NSOrderedAscending;return [a[@"path"] compare:b[@"path"]];}];
+          '''
+          s=seg(s,'        for(NSDictionary *item in tree[@"tree"]){','        if(!valid||!entries.count){',new_entries,'download-entries')
+          anchor='__block NSUInteger index=0;__block void(^next)(void);'
+          if s.count(anchor)<1:
+              print('ANCHOR FAIL next-decl',s.count(anchor));sys.exit(1)
+          i=s.rfind(anchor)
+          s=s[:i]+'NSMutableArray *pendingLinks=[NSMutableArray array];__block NSUInteger skippedLinks=0,createdLinks=0;'+anchor+s[i+len(anchor):]
+          old_finish='            if(index>=entries.count){'
+          new_finish=r'''            if(index>=entries.count){
+                  for(NSDictionary *link in pendingLinks){
+                      NSString *relative=link[@"path"],*target=link[@"target"];
+                      NSString *destination=[stage stringByAppendingPathComponent:relative];
+                      NSString *parent=[destination stringByDeletingLastPathComponent];
+                      [[NSFileManager defaultManager] createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:nil error:nil];
+                      BOOL ancestorLink=NO;NSString *prefix=stage;
+                      NSArray *parts=[relative componentsSeparatedByString:@"/"];
+                      for(NSUInteger i=0;i+1<parts.count;i++){prefix=[prefix stringByAppendingPathComponent:parts[i]];struct stat pst;if(lstat([prefix fileSystemRepresentation],&pst)||S_ISLNK(pst.st_mode))ancestorLink=YES;}
+                      struct stat dst;
+                      if(ancestorLink||lstat([destination fileSystemRepresentation],&dst)==0||symlink([target fileSystemRepresentation],[destination fileSystemRepresentation]))skippedLinks++;
+                      else createdLinks++;
+                  }'''
+          s=rep(s,old_finish,new_finish,'create-links')
+          s=regex(s,r'^.*ipaFinish:done ok:YES message:.*entries\.count.*$',
+          '                    [self ipaFinish:done ok:YES message:[NSString stringWithFormat:@"نُزّل التحديث من %@/%@ (%lu ملفاً، %lu رابطاً داخلياً%@).",owner,repo,(unsigned long)(entries.count-createdLinks-skippedLinks),(unsigned long)createdLinks,(skippedEntries+skippedLinks)?[NSString stringWithFormat:@"، وتُخطّي %lu عنصراً خارجياً أو وحدة فرعية",(unsigned long)(skippedEntries+skippedLinks)]:@""]];','download-message')
+          old_decode='                NSString *content=blob[@"content"]?:@"";NSString *clean=[[content componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] componentsJoinedByString:@""];NSData *data=clean.length?[[NSData alloc] initWithBase64EncodedString:clean options:0]:nil;'
+          new_decode=r'''                NSString *content=blob[@"content"];
+                  if(![content isKindOfClass:[NSString class]]||(blob[@"encoding"]&&![blob[@"encoding"] isEqualToString:@"base64"])){[self ipaFinish:done ok:NO message:[NSString stringWithFormat:@"محتوى %@ غير متاح بصيغة base64 (قد يكون كبيراً جداً).",relative]];return;}
+                  NSString *clean=[[content componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] componentsJoinedByString:@""];
+                  NSData *data=clean.length?[[NSData alloc] initWithBase64EncodedString:clean options:0]:[NSData data];
+                  if([blob[@"size"] isKindOfClass:[NSNumber class]]&&data&&data.length!=[blob[@"size"] unsignedLongLongValue])data=nil;
+                  if(data&&[item[@"mode"] isEqualToString:@"120000"]){
+                      NSString *target=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+                      NSString *dir=[relative stringByDeletingLastPathComponent];
+                      if(IPAInsidePath(dir,target))[pendingLinks addObject:@{@"path":relative,@"target":target}];
+                      else skippedLinks++;
+                      next();return;
+                  }'''
+          s=rep(s,old_decode,new_decode,'download-decode')
+          old_write='                if(![data writeToFile:destination options:NSDataWritingAtomic error:&error]){[self ipaFinish:done ok:NO message:error.localizedDescription?:@"تعذّرت كتابة ملف من المستودع."];return;}'
+          new_write=old_write+r'''
+                  if(![[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions:@([item[@"mode"] isEqualToString:@"100755"]?0755:0644)} ofItemAtPath:destination error:&error]){[self ipaFinish:done ok:NO message:error.localizedDescription?:@"تعذّر ضبط صلاحيات ملف من المستودع."];return;}'''
+          s=rep(s,old_write,new_write,'download-permissions')
+          write('App/GitHubRepositories.m',s)
+          a=read('App/ArchiveImport.m')
+          a=rep(a,'#import "ArchiveImport.h"\n','#import "ArchiveImport.h"\n#import "GitHubPathSafety.h"\n#import <sys/stat.h>\n','archive-imports')
+          new_clean=r'''static NSString *CleanRelativePath(NSString *name) { return IPAArchiveCleanPath(name); }
+          static NSUInteger MaterializeLinks(NSString *destination,NSArray *links){
+              NSUInteger made=0;NSFileManager *fm=[NSFileManager defaultManager];
+              for(NSDictionary *link in links){
+                  NSString *relative=link[@"path"],*target=link[@"target"];
+                  NSString *dir=[relative stringByDeletingLastPathComponent];
+                  NSString *resolved=[link[@"hard"] boolValue]?IPAInsidePath(@"",target):IPAInsidePath(dir,target);
+                  if(!resolved)continue;
+                  NSString *source=[destination stringByAppendingPathComponent:resolved];
+                  NSString *dest=[destination stringByAppendingPathComponent:relative];
+                  struct stat st;if(lstat([source fileSystemRepresentation],&st)||!S_ISREG(st.st_mode))continue;
+                  if(lstat([dest fileSystemRepresentation],&st)==0)continue;
+                  [fm createDirectoryAtPath:[dest stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+                  if([fm copyItemAtPath:source toPath:dest error:nil])made++;
+              }
+              return made;
+          }
+          '''
+          a=seg(a,'static NSString *CleanRelativePath(NSString *name) {','static ',new_clean,'archive-clean')
+          a=rep(a,'    while((result=archive_read_next_header(reader,&entry))==ARCHIVE_OK){',
+          '    NSMutableArray *pendingLinks=[NSMutableArray array];\n    while((result=archive_read_next_header(reader,&entry))==ARCHIVE_OK){','archive-pending')
+          new_type=r'''        NSString *relative=CleanRelativePath(EntryName(entry));
+              mode_t type=archive_entry_filetype(entry);
+              if(type==AE_IFLNK||type==AE_IFHARDLINK){
+                  const char *rawTarget=(type==AE_IFLNK)?archive_entry_symlink(entry):archive_entry_hardlink(entry);
+                  NSString *target=rawTarget?[NSString stringWithUTF8String:rawTarget]:nil;
+                  if(relative.length&&target)[pendingLinks addObject:@{@"path":relative,@"target":target,@"hard":@(type==AE_IFHARDLINK)}];
+                  continue;
+              }
+              if(type!=AE_IFREG&&type!=AE_IFDIR)continue;
+              if(!relative){if(!failure)failure=@"يحتوي الأرشيف على مسار غير آمن.";ok=NO;break;}
+          '''
+          a=seg(a,'        NSString *relative=CleanRelativePath(EntryName(entry));','        if(IgnoreMetadata(relative))continue;',new_type,'archive-type')
+          a=rep(a,'    archive_read_free(reader);',
+          '    if(ok)MaterializeLinks(destination.path,pendingLinks);\n    archive_read_free(reader);','archive-materialize')
+          write('App/ArchiveImport.m',a)
+          w=read('.github/workflows/ios-unsigned-ipa.yml')
+          if 'GitHub path safety tests' not in w:
+              w=regex(w,r'^(\s*- name: Checkout\n\s*uses: actions/checkout@v4\n)',
+              '    - name: Checkout\n      uses: actions/checkout@v4\n    - name: GitHub path safety tests\n      run: clang -fobjc-arc -framework Foundation -IApp Tests/GitHubPathSafetyTests.m -o /tmp/path-tests && /tmp/path-tests\n','workflow-tests')
+              write('.github/workflows/ios-unsigned-ipa.yml',w)
+          print('PATCH OK')
+          PY
+      - name: Commit and push
+        run: |
+          rm -f .github/workflows/fix-github-roundtrip.yml .github/workflows/fix-roundtrip2.yml .github/workflows/diagnose-roundtrip.yml
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git diff --cached --stat
+          git commit -m 'Fix GitHub download/upload roundtrip for symlinks and paths'
+          git push origin HEAD:fix/github-roundtrip
+          git push origin HEAD:main
