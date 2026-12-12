@@ -1,0 +1,50 @@
+name: Fix anchors 2
+on:
+  push:
+    branches: [fix/github-roundtrip]
+    paths: ['.github/workflows/fix-anchors2.yml']
+permissions:
+  contents: write
+  workflows: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/github-roundtrip
+      - name: Strip anchor indentation
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('.github/workflows/fix-roundtrip2.yml')
+          t=p.read_text(encoding='utf-8')
+          reps=[
+           ("seg(s,'    NSMutableArray","seg(s,'NSMutableArray"),
+           ("','    if(!files.count){'","','if(!files.count){'"),
+           ("seg(s,'        for(NSDictionary","seg(s,'for(NSDictionary"),
+           ("','        if(!valid||!entries.count){'","','if(!valid||!entries.count){'"),
+           ("seg(a,'        NSString *relative","seg(a,'NSString *relative"),
+           ("','        if(IgnoreMetadata(relative))continue;'","','if(IgnoreMetadata(relative))continue;'"),
+           ("old_finish='            if(index","old_finish='if(index"),
+           ("old_decode='                NSString","old_decode='NSString"),
+           ("old_write='                if(![data","old_write='if(![data"),
+           ("'    while((result=archive_read_next_header","'while((result=archive_read_next_header"),
+           ("'    archive_read_free(reader);'","'archive_read_free(reader);'"),
+           ("'            NSString *relative=files[index];","'NSString *relative=files[index];"),
+           (r"\n            NSData *data=[NSData",r"\nNSData *data=[NSData"),
+           ("permissions:\n  contents: write\njobs:","permissions:\n  contents: write\n  workflows: write\njobs:"),
+           ("rm -f .github/workflows/fix-github-roundtrip.yml","rm -f .github/workflows/fix-anchors.yml .github/workflows/fix-anchors2.yml .github/workflows/fix-github-roundtrip.yml"),
+          ]
+          for old,new in reps:
+              if old not in t: print('missing',old)
+              t=t.replace(old,new,1)
+          p.write_text(t,encoding='utf-8')
+          print('anchors fixed')
+          PY
+          rm -f .github/workflows/fix-anchors.yml .github/workflows/fix-anchors2.yml
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -m 'Fix patch anchors and workflow permission'
+          git push origin HEAD:fix/github-roundtrip
