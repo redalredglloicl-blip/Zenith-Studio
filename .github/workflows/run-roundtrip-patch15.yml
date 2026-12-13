@@ -1,0 +1,43 @@
+name: Run roundtrip patch 15
+on:
+  push:
+    branches: [fix/github-roundtrip]
+    paths: ['.github/workflows/run-roundtrip-patch15.yml']
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/github-roundtrip
+          fetch-depth: 0
+      - name: Apply code patch only
+        run: |
+          cat > /tmp/fixer.py <<'FIX'
+          import pathlib, re
+          p=pathlib.Path('/tmp/patch.py')
+          s=p.read_text(encoding='utf-8')
+          pat=r"s=rep\(s,' *NSString \*relative=files\[index\].*?'upload-blob-data'\)"
+          repl="s=regex(s,r'^.*relative=files\\[index\\];index\\+\\+;.*\\n.*ipaProgress.*\\n.*dataWithContentsOfFile.*$','    NSString *relative=files[index][@\"path\"];NSString *fileMode=files[index][@\"mode\"];NSString *linkTarget=files[index][@\"linkTarget\"];index++;\\n    [self ipaProgress:progress message:[NSString stringWithFormat:@\"جارٍ رفع %@ (%lu/%lu)…\",relative,(unsigned long)index,(unsigned long)files.count]];\\n    NSData *data=linkTarget?[linkTarget dataUsingEncoding:NSUTF8StringEncoding]:IPAReadRegularFile([path stringByAppendingPathComponent:relative]);','upload-blob-data')"
+          s2,n=re.subn(pat,lambda m:repl,s,count=1,flags=re.S)
+          assert n==1, 'upload blob rep call not found in patch.py'
+          pat2=r"s=regex\(s,r'\^.*ipaFinish:done ok:YES message:.*?'upload-message'\)"
+          repl2="s=regex(s,r'^.*ipaFinish:done ok:YES message:.*html_url.*files\\.count.*$','    [self ipaFinish:done ok:YES message:[NSString stringWithFormat:@\"رُفع المشروع بنجاح إلى %@/%@ على فرع %@ (%lu ملفاً/رابطاً%@).\\n%@\",owner,repo,branch,(unsigned long)files.count,skippedUpload?[NSString stringWithFormat:@\"، وتُخطّي %lu عنصراً غير آمن أو وحدة فرعية\",(unsigned long)skippedUpload]:@\"\",commit[@\"html_url\"]?:@\"\"]];','upload-message')"
+          s2,n=re.subn(pat2,lambda m:repl2,s2,count=1,flags=re.S)
+          assert n==1, 'upload message regex call not found in patch.py'
+          p.write_text(s2,encoding='utf-8')
+          print('patch.py anchors made regex-tolerant')
+          FIX
+          python3 - <<'PY'
+          import pathlib, re, textwrap
+          t=pathlib.Path('.github/workflows/run-roundtrip-patch2.yml').read_text(encoding='utf-8')
+          start=re.search(r'run: \|\n',t).end()
+          script=textwrap.dedent(t[start:])
+          assert 'python3 /tmp/patch.py' in script
+          script=script.replace('python3 /tmp/patch.py','python3 /tmp/fixer.py\npython3 /tmp/patch.py',1)
+          pathlib.Path('/tmp/run2.sh').write_text(script,encoding='utf-8')
+          print('prepared run2 script with fixer')
+          PY
+          bash -e /tmp/run2.sh
