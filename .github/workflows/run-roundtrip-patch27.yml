@@ -1,0 +1,87 @@
+name: Run roundtrip patch 27
+on:
+  push:
+    branches: [fix/github-roundtrip]
+    paths: ['.github/workflows/run-roundtrip-patch27.yml']
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/github-roundtrip
+          fetch-depth: 0
+      - name: Apply code patch only
+        run: |
+          cat > /tmp/fixer.py <<'FIX'
+          import pathlib, re
+          p=pathlib.Path('/tmp/patch.py')
+          s=p.read_text(encoding='utf-8')
+          for i,line in enumerate(s.splitlines()):
+              if 'archive-' in line:
+                  print('PATCHLINE',i+1,line[:400])
+          pat=r"s=rep\(s,' *NSString \*relative=files\[index\].*?'upload-blob-data'\)"
+          repl="s=regex(s,r'^.*relative=files\\[index\\];index\\+\\+;.*\\n.*ipaProgress.*\\n.*dataWithContentsOfFile.*$','    NSString *relative=files[index][@\"path\"];NSString *fileMode=files[index][@\"mode\"];NSString *linkTarget=files[index][@\"linkTarget\"];index++;\\n    [self ipaProgress:progress message:[NSString stringWithFormat:@\"جارٍ رفع %@ (%lu/%lu)…\",relative,(unsigned long)index,(unsigned long)files.count]];\\n    NSData *data=linkTarget?[linkTarget dataUsingEncoding:NSUTF8StringEncoding]:IPAReadRegularFile([path stringByAppendingPathComponent:relative]);','upload-blob-data')"
+          s,n=re.subn(pat,lambda m:repl,s,count=1,flags=re.S)
+          assert n==1, 'upload blob rep call not found in patch.py'
+          pat2=r"s=regex\(s,r'\^.*ipaFinish:done ok:YES message:.*?'upload-message'\)"
+          repl2=r'''s,_n=re.subn(r'^.*ipaFinish:done ok:YES message:.*تم رفع المشروع إلى GitHub بنجاح.*$',lambda m:'    [self ipaFinish:done ok:YES message:[NSString stringWithFormat:@"تم رفع المشروع إلى GitHub بنجاح (%lu ملفاً/رابطاً%@).",(unsigned long)files.count,skippedUpload?[NSString stringWithFormat:@"، وتُخطّي %lu عنصراً غير آمن أو وحدة فرعية",(unsigned long)skippedUpload]:@""]];',s,flags=re.M)
+          assert _n==2, f'upload-message: {_n}' '''
+          s,n=re.subn(pat2,lambda m:repl2,s,count=1,flags=re.S)
+          assert n==1, 'upload message regex call not found in patch.py'
+          pat3=r"s=seg\(s,[^\n]*?(\w+),'download-decode'\)"
+          s,n=re.subn(pat3,lambda m:"s=regex(s,r'^.*initWithBase64EncodedString.*$',"+m.group(1)+",'download-decode')",s,count=1)
+          print('download-decode seg replaced:',n)
+          def split_top(text):
+              parts=[];depth=0;quote=None;esc=False;start=0
+              for i,ch in enumerate(text):
+                  if esc:
+                      esc=False;continue
+                  if ch=='\\':
+                      esc=True;continue
+                  if quote:
+                      if ch==quote: quote=None
+                      continue
+                  if ch in '\'"': quote=ch
+                  elif ch in '([{': depth+=1
+                  elif ch in ')]}': depth-=1
+                  elif ch==',' and depth==0:
+                      parts.append(text[start:i]);start=i+1
+              parts.append(text[start:])
+              return parts
+          m=re.search(r"(\w+)=(?:rep|seg)\(\1,(.*?),['\"]archive-pending['\"]\)",s,flags=re.S)
+          print('archive-pending generic call:',m.group(0)[:400] if m else None)
+          if m:
+              var=m.group(1);args=split_top(m.group(2));new_expr=args[-1].strip()
+              code="_new=("+new_expr+")\n_new=re.sub(r'while\\([^\\n]*archive_read_next_header[^\\n]*',r'    while(ok&&(status=archive_read_next_header(reader,&entry))!=ARCHIVE_EOF){',_new)\n"+var+"=regex("+var+",r'^.*while\\(ok&&\\(status=archive_read_next_header.*$',_new,'archive-pending')"
+              s=s[:m.start()]+code+s[m.end():]
+              print('archive-pending generic replaced, new_expr:',new_expr[:200])
+          pat5=r"a=seg\(a,[^\n]*?,(\w+),'archive-type'\)"
+          s,n=re.subn(pat5,lambda m:"a,_n=re.subn(r'^.*NSString \\*name=EntryName\\(entry\\);NSString \\*relative=CleanRelativePath\\(name\\);.*\\n.*if\\(!relative\\).*\\n',lambda mm:"+m.group(1)+"+'\\n',a,count=1,flags=re.M)\nassert _n==1, f'archive-type: {_n}'",s,count=1)
+          print('archive-type seg replaced:',n)
+          def rep1(old,new,label):
+              global s
+              if old not in s:
+                  print(label,'skip: anchor already differs')
+                  return
+              print(label,'fixed')
+              s=s.replace(old,new)
+          rep1(r'for(NSDictionary *item in tree[\"tree\"])',r'for(NSDictionary *item in treeInfo[\"tree\"])','entries-tree')
+          rep1("s=rep(s,old_write,new_write,'download-permissions')",r'''s=regex(s,r'^.*\[data writeToFile:destination atomically:YES\].*$','                if(![data writeToFile:destination atomically:YES]){[fm removeItemAtPath:stage error:nil];[self ipaFinish:done ok:NO message:[NSString stringWithFormat:@"تعذّرت كتابة %@.",relative]];next=nil;return;}\n                [fm setAttributes:@{NSFilePosixPermissions:@([item[@"mode"] isEqualToString:@"100755"]?0755:0644)} ofItemAtPath:destination error:nil];','download-permissions')''','permissions')
+          rep1('NSString *relative=CleanRelativePath(EntryName(entry));','NSString *name=EntryName(entry);NSString *relative=CleanRelativePath(name);','archive-start')
+          p.write_text(s,encoding='utf-8')
+          print('patch.py anchors made tolerant')
+          FIX
+          python3 - <<'PY'
+          import pathlib, re, textwrap
+          t=pathlib.Path('.github/workflows/run-roundtrip-patch2.yml').read_text(encoding='utf-8')
+          start=re.search(r'run: \|\n',t).end()
+          script=textwrap.dedent(t[start:])
+          assert 'python3 /tmp/patch.py' in script
+          script=script.replace('python3 /tmp/patch.py','python3 /tmp/fixer.py\npython3 /tmp/patch.py',1)
+          pathlib.Path('/tmp/run2.sh').write_text(script,encoding='utf-8')
+          print('prepared run2 script with fixer')
+          PY
+          bash -e /tmp/run2.sh
