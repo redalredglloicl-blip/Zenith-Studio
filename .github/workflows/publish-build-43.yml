@@ -39,8 +39,8 @@ jobs:
           unzip -tq release/Zenith-Studio.ipa >/dev/null
           unzip -Z1 release/Zenith-Studio.ipa > ipa-files.txt
           grep -Fxq 'Payload/ZenithStudio.app/ZenithStudio' ipa-files.txt
-          grep -Fxq 'Payload/ZenithStudio.app/PlugIns/ZenithLiveActivity.appex/ZenithLiveActivity' ipa-files.txt
-          grep -Fxq 'Payload/ZenithStudio.app/PlugIns/ZenithShareExtension.appex/ZenithShareExtension' ipa-files.txt
+          grep -Fxq 'Payload/ZenithStudio.app/PlugIns/ZenithStudioLiveActivity.appex/ZenithStudioLiveActivity' ipa-files.txt
+          grep -Fxq 'Payload/ZenithStudio.app/PlugIns/ZenithStudioShare.appex/ZenithStudioShare' ipa-files.txt
           ls -lh release/Zenith-Studio.ipa
       - name: Publish direct IPA release
         env:
