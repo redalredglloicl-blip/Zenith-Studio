@@ -11,7 +11,7 @@ class GitHub401TemplatesTest(unittest.TestCase):
   for marker in ["ensureGitHubSessionForAction","gitHubOnly","chooseGitHubRepositoryWithToken","performUploadGitHub","performDownloadGitHubWithToken","scope=repo","ربط GitHub"]: self.assertIn(marker,ipa)
   self.assertNotIn("تسجيل دخول GitHub واختيار",ipa)
  def test_error_limit_and_logs(self):
-  for p in ["App/IPAStudio.m","App/main.m"]: self.assertIn("-ferror-limit=20",read(p),p)
+  for p in ["App/IPAStudio.m","App/main.m"]: self.assertIn('@"-ferror-limit", @"20"',read(p),p);self.assertNotIn("-ferror-limit=20",read(p),p)
   for p in ["App/IPAStudio.m","App/Studio.m"]:
    s=read(p);self.assertIn("120000",s,p);self.assertIn("ZenithStudio-BuildLog.txt",s,p);self.assertIn("تصدير السجل",s,p)
  def test_templates_multi_file(self):
