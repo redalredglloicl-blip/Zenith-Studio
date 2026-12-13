@@ -1,0 +1,65 @@
+name: Publish build 43 release
+
+on:
+  push:
+    branches: [publish/build-43-4cd94a8]
+
+permissions:
+  actions: read
+  contents: write
+
+env:
+  SOURCE_RUN_ID: "49138211909"
+  SOURCE_COMMIT: "4cd94a80d45dc52edf88c86e1aa9a07e52816b88"
+  TAG: "build-43-4cd94a8"
+  EXPECTED_SIZE: "96170472"
+  EXPECTED_SHA256: "59ee6cb5466f1e0162545fbf76ddf63c1dcb7a23563166639b0e72ea44fdf29f"
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download verified IPA artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID")"
+          test "$(jq -r .head_sha <<<"$run_json")" = "$SOURCE_COMMIT"
+          test "$(jq -r .head_branch <<<"$run_json")" = "main"
+          test "$(jq -r .conclusion <<<"$run_json")" = "success"
+          mkdir artifact release
+          gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name Zenith-Studio-ipa --dir artifact
+          mapfile -t ipas < <(find artifact -type f -name '*.ipa' -print)
+          test "${#ipas[@]}" -eq 1
+          cp "${ipas[0]}" release/Zenith-Studio.ipa
+          test "$(stat -c %s release/Zenith-Studio.ipa)" = "$EXPECTED_SIZE"
+          echo "$EXPECTED_SHA256  release/Zenith-Studio.ipa" | sha256sum -c -
+          unzip -tq release/Zenith-Studio.ipa >/dev/null
+          unzip -Z1 release/Zenith-Studio.ipa > ipa-files.txt
+          grep -Fxq 'Payload/ZenithStudio.app/ZenithStudio' ipa-files.txt
+          grep -Fxq 'Payload/ZenithStudio.app/PlugIns/ZenithLiveActivity.appex/ZenithLiveActivity' ipa-files.txt
+          grep -Fxq 'Payload/ZenithStudio.app/PlugIns/ZenithShareExtension.appex/ZenithShareExtension' ipa-files.txt
+          ls -lh release/Zenith-Studio.ipa
+      - name: Publish direct IPA release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          Verified unsigned IPA from main commit \`$SOURCE_COMMIT\` (Actions run 43).
+
+          - Asset: \`Zenith-Studio.ipa\` (direct IPA; no ZIP wrapper)
+          - Size: $EXPECTED_SIZE bytes
+          - SHA-256: \`$EXPECTED_SHA256\`
+          - Bundle: \`com.zenith.studio\`
+          - Build: Link SDK 26 apps against stable stubs for Liquid Glass.
+          EOF
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/Zenith-Studio.ipa --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --title "Zenith Studio — Build 43 (4cd94a8)" --notes-file release-notes.md --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" release/Zenith-Studio.ipa --target "$SOURCE_COMMIT" --title "Zenith Studio — Build 43 (4cd94a8)" --notes-file release-notes.md --repo "$GITHUB_REPOSITORY"
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,tagName,isDraft,isPrerelease,assets
