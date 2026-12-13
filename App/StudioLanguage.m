@@ -1447,7 +1447,7 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"يوجد ملف أو مجلد بهذا الاسم.":@"A file or folder with this name already exists.",
 @"يوجد ملف بهذا الاسم.":@"A file with this name already exists.",
 @"يُنزّل SDK 26.0 ويُجهّز تلقائياً عند عدم توفره؛ يبقى SDK 16.4 خياراً احتياطياً.":@"SDK 26.0 is downloaded and prepared automatically when unavailable; SDK 16.4 remains a fallback option.",
-@"… تم اختصار بداية السجل للعرض فقط؛ السجل الكامل محفوظ ويمكن تصديره.\\n":@"… Start of log truncated for display only; the full log is saved and can be exported.\\n"
+@"… تم اختصار بداية السجل للعرض فقط؛ السجل الكامل محفوظ ويمكن تصديره.\\n":@"… Start of log truncated for display only; the full log is saved and can be exported.\\n",
 @"أدخل ملف المشروع ونقر \"افتح\" في الزاوية اليمنى":@"Open a project file and tap \"Open\" in the top corner",
 @"Zenith Studio Technical authentication version \n \n Import multiple الشفرة المصدرية project folders or read on the run-on build-in Objective-C sample. \n \n: Arm64 iOS 15+ Z Rootless. deb \n جميع خطوات البناء المنفذة في إطار عملية تطبيق.":@"Zenith Studio\n\nImport a source project folder, or open the built-in Objective-C sample.\n\nTargets: arm64, iOS 15+, rootless .deb and .dylib.\nAll build steps run inside the app.",
 @"\n \n Reored import of الشفرة المصدرية: %@":@"\n\nRestored imported source: %@",
