@@ -10,6 +10,7 @@
 #import "RuntimeDiagnostics.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "Studio.h"
+#import "StudioLanguage.h"
 #import "CompilerController.h"
 #import "OutputNaming.h"
 #import "CompatibilityRepair.h"
@@ -347,7 +348,7 @@ static NSArray *StudioSettingSections(void){return @[
  @{@"title":@"البناء",@"rows":@[@[@"build",@"إعدادات البناء الافتراضية",@"hammer",@""],@[@"optimization",@"تحسين البناء",@"speedometer",@""],@[@"git",@"Git",@"point.3.connected.trianglepath.dotted",@""]]},
  @{@"title":@"الطرفية",@"rows":@[@[@"terminal",@"الطرفية",@"terminal",@""],@[@"tools",@"تثبيت الأدوات",@"shippingbox",@""]]},
  @{@"title":@"التقارير",@"rows":@[@[@"headers",@"ملفات ترويسة IPA",@"doc.text.magnifyingglass",@""],@[@"crash",@"تحليل الأعطال",@"waveform.path.ecg",@""]]},
- 
+ @{@"title":@"اللغة",@"rows":@[@[@"language",@"اللغة",@"globe",@""],@[@"developer",@"المطور",@"person.crop.circle",@"@Rosia1Q"]]},
  ];}
 @implementation StudioSettings
 - (NSArray *)rowAt:(NSIndexPath *)i{return StudioSettingSections()[i.section][@"rows"][i.row];}
@@ -362,6 +363,8 @@ static NSArray *StudioSettingSections(void){return @[
  NSArray *r=[self rowAt:i];NSString *key=r[0];NSUserDefaults *u=NSUserDefaults.standardUserDefaults;
  UITableViewCell *c=[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];c.textLabel.text=r[1];c.textLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];c.textLabel.numberOfLines=0;c.detailTextLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];c.detailTextLabel.textColor=UIColor.secondaryLabelColor;c.detailTextLabel.numberOfLines=0;c.detailTextLabel.text=r[3];c.imageView.image=[UIImage systemImageNamed:r[2]];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;c.accessibilityIdentifier=[@"settings." stringByAppendingString:key];
  if([key isEqual:@"optimization"])c.detailTextLabel.text=OptimizationName(GlobalOptimization());
+ if([key isEqual:@"language"])c.detailTextLabel.text=ZSStudioLanguageIsEnglish()?@"English":@"العربية";
+ if([key isEqual:@"developer"])c.detailTextLabel.text=@"@Rosia1Q";
  
  
  
@@ -375,6 +378,8 @@ static NSArray *StudioSettingSections(void){return @[
  else if([key isEqual:@"tools"])page=ZSTerminalISHToolsController(nil);
  else if([key isEqual:@"headers"])page=ZSTerminalClassDumpController();
  else if([key isEqual:@"crash"])page=[[StudioCrashTools alloc]initWithStyle:UITableViewStyleInsetGrouped];
+ else if([key isEqual:@"language"])page=ZSStudioLanguageController();
+ else if([key isEqual:@"developer"]){[UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://t.me/Rosia1Q"] options:@{} completionHandler:nil];return;}
  else if([key isEqual:@"optimization"]){StudioOptimizationPicker *picker=[[StudioOptimizationPicker alloc]initWithStyle:UITableViewStyleInsetGrouped];picker.selected=GlobalOptimization();picker.symbolPolicy=[NSUserDefaults.standardUserDefaults stringForKey:@"StudioSymbolPolicy"]?:@"auto";picker.symbolCompletion=^(NSString *value){[NSUserDefaults.standardUserDefaults setObject:value forKey:@"StudioSymbolPolicy"];return YES;};__weak typeof(self) weak=self;picker.completion=^(NSString *value){[NSUserDefaults.standardUserDefaults setObject:value forKey:@"StudioOptimization"];[weak.tableView reloadData];};page=picker;}
  if(page){[self.navigationController pushViewController:page animated:YES];return;}
  
@@ -1383,7 +1388,7 @@ static void OpenLinuxProjectTerminal(UIViewController *host,NSString *root){
 - (void)setSelectedViewController:(UIViewController *)controller{[super setSelectedViewController:controller];[self workspaceNavigationChanged:nil];}
 - (void)viewDidAppear:(BOOL)animated{[super viewDidAppear:animated];[self refreshWorkspaceTabBar];}
 - (void)dealloc{[NSNotificationCenter.defaultCenter removeObserver:self];}
-- (void)viewDidLoad{[super viewDidLoad];self.delegate=self;[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(workspaceNavigationChanged:) name:@"DylixWorkspaceNavigationChanged" object:nil];[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(workspaceNavigationChanged:) name:NSUserDefaultsDidChangeNotification object:nil];self.tabBar.tintColor=UIColor.whiteColor;self.tabBar.unselectedItemTintColor=UIColor.secondaryLabelColor;if(@available(iOS 26.0,*)){}else{UITabBarAppearance *a=[UITabBarAppearance new];[a configureWithDefaultBackground];a.backgroundEffect=UIAccessibilityIsReduceTransparencyEnabled()?nil:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial];if(UIAccessibilityIsReduceTransparencyEnabled())a.backgroundColor=UIColor.systemBackgroundColor;self.tabBar.standardAppearance=a;self.tabBar.scrollEdgeAppearance=a;}}
+- (void)viewDidLoad{[super viewDidLoad];self.delegate=self;[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(workspaceNavigationChanged:) name:@"ZenithStudioWorkspaceNavigationChanged" object:nil];[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(workspaceNavigationChanged:) name:NSUserDefaultsDidChangeNotification object:nil];self.tabBar.tintColor=UIColor.whiteColor;self.tabBar.unselectedItemTintColor=UIColor.secondaryLabelColor;if(@available(iOS 26.0,*)){}else{UITabBarAppearance *a=[UITabBarAppearance new];[a configureWithDefaultBackground];a.backgroundEffect=UIAccessibilityIsReduceTransparencyEnabled()?nil:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial];if(UIAccessibilityIsReduceTransparencyEnabled())a.backgroundColor=UIColor.systemBackgroundColor;self.tabBar.standardAppearance=a;self.tabBar.scrollEdgeAppearance=a;}}
 @end
 UIViewController *TMCStudioRoot(void) {
  TFStudioTabs *tabs=[TFStudioTabs new];TFWorkspaceListNavigation *projects=[[TFWorkspaceListNavigation alloc] initWithRootViewController:[[StudioHome alloc] initWithStyle:UITableViewStyleGrouped]];

@@ -44,16 +44,16 @@ if actual_sdk != installed_sdk.resolve():
     args.sdk_root = actual_sdk
 sysroot = str(actual_sdk)
 
-app = ROOT / 'build' / platform / 'TheosMobileCompiler.app'
+app = ROOT / 'build' / platform / 'ZenithStudio.app'
 if app.exists():
     shutil.rmtree(app)
 app.mkdir(parents=True, exist_ok=True)
-shutil.copyfile(ROOT / 'LICENSE', app / 'Dylix-LICENSE.txt')
+shutil.copyfile(ROOT / 'LICENSE', app / 'LICENSE.txt')
 frameworks = app / 'Frameworks'
 frameworks.mkdir(exist_ok=True)
 names = ['ios_system', 'libLLVM', 'clang', 'lld'] + ([] if args.simulator else ['perl'])
 for name in names:
-    bundle = pathlib.Path(os.environ.get('DYLIX_TOOLCHAIN_ROOT', str(ROOT))) / 'Vendor' / (name + '.xcframework')
+    bundle = pathlib.Path(os.environ.get('ZENITH_TOOLCHAIN_ROOT', str(ROOT))) / 'Vendor' / (name + '.xcframework')
     info = plistlib.loads((bundle / 'Info.plist').read_bytes())
     match = next(x for x in info['AvailableLibraries']
                  if x['SupportedPlatform'] == 'ios' and arch in x['SupportedArchitectures']
@@ -132,19 +132,19 @@ shutil.copy2(flex_source / 'manifest.json', flex_dest / 'manifest.json')
 if args.profile:
     shutil.copy2(args.profile, app / 'embedded.mobileprovision')
 info = {
-    'CFBundleExecutable': 'TheosMobileCompiler', 'CFBundleIdentifier': args.bundle_id,
+    'CFBundleExecutable': 'ZenithStudio', 'CFBundleIdentifier': args.bundle_id,
     'CFBundleName': 'Zenith Studio', 'CFBundleDisplayName': 'Zenith Studio',
     'CFBundleDevelopmentRegion': 'ar', 'CFBundleLocalizations': ['ar', 'en'],
-    'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.1.4', 'CFBundleVersion': '284', 'DylixEdition': 'opensource',
+    'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.1.4', 'CFBundleVersion': '284',
     'CFBundleDocumentTypes': [{'CFBundleTypeName':'Zenith Studio Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
     'CFBundleURLTypes': [{'CFBundleURLName':'Zenith Studio Incoming','CFBundleURLSchemes':['zenithstudio']}],
     'UIApplicationSceneManifest': {
         'UIApplicationSupportsMultipleScenes': False,
         'UISceneConfigurations': {
             'UIWindowSceneSessionRoleApplication': [{
-                'UISceneConfigurationName': 'Dylix',
+                'UISceneConfigurationName': 'Zenith Studio',
                 'UISceneClassName': 'UIWindowScene',
-                'UISceneDelegateClassName': 'DylixSceneDelegate',
+                'UISceneDelegateClassName': 'ZenithStudioSceneDelegate',
             }],
         },
     },
@@ -161,13 +161,13 @@ asset_result = subprocess.run(['xcrun', 'actool', '--compile', str(app), '--plat
                 '--output-partial-info-plist', str(icon_info),
                 str(ROOT / 'Resources/Assets.xcassets')])
 if asset_result.returncode:
-    previous_ipa = ROOT / 'build' / f"Dylix-1.0.5-build141-unsigned.ipa"
+    previous_ipa = ROOT / 'build' / f"Zenith-Studio-previous-unsigned.ipa"
     catalog = ROOT / 'Resources/Assets.xcassets'
     newest_asset = max((p.stat().st_mtime for p in catalog.rglob('*') if p.is_file()), default=0)
     if not previous_ipa.exists() or previous_ipa.stat().st_mtime < newest_asset or not icon_info.exists():
         raise SystemExit('Asset catalog compilation failed and no current packaged assets are available')
     with zipfile.ZipFile(previous_ipa) as previous:
-        (app / 'Assets.car').write_bytes(previous.read('Payload/TheosMobileCompiler.app/Assets.car'))
+        (app / 'Assets.car').write_bytes(previous.read('Payload/ZenithStudio.app/Assets.car'))
     print('actool failed; reused unchanged Assets.car from the previous IPA', flush=True)
 info.update(plistlib.loads(icon_info.read_bytes()))
 (app / 'Info.plist').write_bytes(plistlib.dumps(info))
@@ -188,7 +188,7 @@ cmd = ['xcrun', '--sdk', sdk, 'clang', '-arch', arch, '-isysroot', sysroot,
        '-fobjc-arc', '-fmodules', '-framework', 'Network', '-framework', 'CoreImage', '-I' + str(ROOT / 'Vendor/libgit2/include'), '-weak_framework', 'BackgroundTasks', '-framework', 'AVFoundation', '-framework', 'UserNotifications', '-framework', 'AuthenticationServices', '-framework', 'Security', '-framework', 'CoreFoundation', '-liconv', '-framework', 'UIKit', '-framework', 'CoreGraphics', '-framework', 'QuartzCore', '-framework', 'Foundation', '-framework', 'UniformTypeIdentifiers', '-framework', 'WebKit', '-framework', 'JavaScriptCore', '-larchive',
        '-F' + str(frameworks), '-framework', 'ios_system',
        '-Wl,-needed_framework,libLLVM',
-       '-Wl,-rpath,@executable_path/Frameworks', str(ROOT / 'App/main.m'), str(ROOT / 'App/Build/TMCBuildCheckpoint.m'), str(ROOT / 'App/Build/TFScreenAwake.m'), str(ROOT / 'App/Build/ZSBuildBackground.m'), str(ROOT / 'App/RuntimeDiagnostics.m'), str(ROOT / 'App/ArchiveImport.m'), str(ROOT / 'App/TheosMakefile.m'), str(ROOT / 'App/DebPackage.m'), str(ROOT / 'App/OutputNaming.m'), str(ROOT / 'App/CompatibilityRepair.m'), str(ROOT / 'App/Studio.m'), str(ROOT / 'App/IPAStudio.m'), str(ROOT / 'App/IPAProEditor.m'), str(ROOT / 'App/ProjectSafety.m'), str(ROOT / 'App/ProjectTrash.m'), str(ROOT / 'App/GlassSupport.m'), str(ROOT / 'App/GitService.m'), str(ROOT / 'App/GitUI.m'), str(ROOT / 'App/GitHubRepositories.m'), str(ROOT / 'App/GitPATGuide.m'), str(ROOT / 'App/LinkSupport.m'), str(ROOT / 'App/GitAutomation.m'), str(ROOT / 'App/GitDiffView.m'), str(gitlib), str(ROOT / 'Vendor/MBProgressHUD/MBProgressHUD.m'), '-o', str(app / 'TheosMobileCompiler')]
+       '-Wl,-rpath,@executable_path/Frameworks', str(ROOT / 'App/main.m'), str(ROOT / 'App/Build/TMCBuildCheckpoint.m'), str(ROOT / 'App/Build/TFScreenAwake.m'), str(ROOT / 'App/Build/ZSBuildBackground.m'), str(ROOT / 'App/RuntimeDiagnostics.m'), str(ROOT / 'App/ArchiveImport.m'), str(ROOT / 'App/TheosMakefile.m'), str(ROOT / 'App/DebPackage.m'), str(ROOT / 'App/OutputNaming.m'), str(ROOT / 'App/CompatibilityRepair.m'), str(ROOT / 'App/Studio.m'), str(ROOT / 'App/StudioLanguage.m'), str(ROOT / 'App/IPAStudio.m'), str(ROOT / 'App/IPAProEditor.m'), str(ROOT / 'App/ProjectSafety.m'), str(ROOT / 'App/ProjectTrash.m'), str(ROOT / 'App/GlassSupport.m'), str(ROOT / 'App/GitService.m'), str(ROOT / 'App/GitUI.m'), str(ROOT / 'App/GitHubRepositories.m'), str(ROOT / 'App/GitPATGuide.m'), str(ROOT / 'App/LinkSupport.m'), str(ROOT / 'App/GitAutomation.m'), str(ROOT / 'App/GitDiffView.m'), str(gitlib), str(ROOT / 'Vendor/MBProgressHUD/MBProgressHUD.m'), '-o', str(app / 'ZenithStudio')]
 # iSH host objects are ARM64 only; never link macOS or device archives into a simulator.
 ish_enabled = arch == 'arm64'
 if ish_enabled:
@@ -265,11 +265,11 @@ for name in names:
     subprocess.run(['codesign', '--force', '--sign', args.identity, str(frameworks / (name + '.framework'))], check=True)
 # Share Extension passes copied files through an explicitly entitled App Group.
 # Re-signing must preserve matching group rights in both provisioning profiles.
-share = app / 'PlugIns/TweakForgeShare.appex'
+share = app / 'PlugIns/ZenithStudioShare.appex'
 share.mkdir(parents=True, exist_ok=True)
 share_info = {
- 'CFBundleExecutable':'TweakForgeShare','CFBundleIdentifier':args.bundle_id + '.share',
- 'CFBundleName':'TweakForgeShare','CFBundleDisplayName':'Zenith Studio','CFBundlePackageType':'XPC!',
+ 'CFBundleExecutable':'ZenithStudioShare','CFBundleIdentifier':args.bundle_id + '.share',
+ 'CFBundleName':'Zenith Studio','CFBundleDisplayName':'Zenith Studio','CFBundlePackageType':'XPC!',
  'CFBundleShortVersionString':'1.1.4','CFBundleVersion':info['CFBundleVersion'],
  'MinimumOSVersion':'15.0','UIDeviceFamily':[1,2],
  'CFBundleSupportedPlatforms':info['CFBundleSupportedPlatforms'],
@@ -282,7 +282,7 @@ share_info = {
 share_cmd=['xcrun','--sdk',sdk,'clang','-arch',arch,'-isysroot',sysroot,
  '-mios-simulator-version-min=15.0' if args.simulator else '-miphoneos-version-min=15.0',
  '-fobjc-arc','-fapplication-extension','-framework','UIKit','-framework','Foundation','-framework','UniformTypeIdentifiers',
- '-Wl,-e,_NSExtensionMain',str(ROOT / 'ShareExtension/ShareViewController.m'),str(ROOT / 'ShareExtension/TFShareLauncher.m'),str(ROOT / 'ShareExtension/TFShareFileProvider.m'),str(ROOT / 'ShareExtension/TFShareFolderArchive.m'),'-larchive',str(ROOT / 'App/Incoming/TFShareTransfer.m'),str(ROOT / 'App/Incoming/TFShareGroups.m'),'-o',str(share / 'TweakForgeShare')]
+ '-Wl,-e,_NSExtensionMain',str(ROOT / 'ShareExtension/ShareViewController.m'),str(ROOT / 'ShareExtension/TFShareLauncher.m'),str(ROOT / 'ShareExtension/TFShareFileProvider.m'),str(ROOT / 'ShareExtension/TFShareFolderArchive.m'),'-larchive',str(ROOT / 'App/Incoming/TFShareTransfer.m'),str(ROOT / 'App/Incoming/TFShareGroups.m'),'-o',str(share / 'ZenithStudioShare')]
 if args.sdk_root:
     share_cmd.append('-F' + str(pathlib.Path(sysroot) / 'System/Library/SubFrameworks'))
 if args.share_profile:

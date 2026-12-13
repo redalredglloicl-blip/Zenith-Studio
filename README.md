@@ -16,4 +16,3 @@ Zenith Studio تطبيق iOS لبناء مشاريع dylib وIPA على الجه
 
 ## الترخيص والنسب
 
-Zenith Studio مشتق من Dylix للمطوّر yangkok886 / Xuegao، مع الحفاظ على تاريخ Git ونسب GPL. الترخيص GPL-3.0-or-later؛ انظر `LICENSE` و`THIRD_PARTY_NOTICES.md`.
