@@ -37,4 +37,11 @@ class GitHub401TemplatesTest(unittest.TestCase):
   for marker in ['#import "ArchiveImport.h"',"isArchiveFileName","هل تريد فك ضغط الملف؟",'@"نعم"','@"لا"',"TMCExtractArchive","TMCExtractDebPackage","removeImportedArchiveCopy","collectExtractedConflictsFrom","mergeExtractedFrom","processImportedURLs","TMCArchivePassword"]: self.assertIn(marker,s,marker)
   for suffix in ['@".zip"','@".7z"','@".rar"','@".tar"','@".gz"','@".bz2"','@".xz"']: self.assertIn(suffix,s,suffix)
 
+ def test_scene_lifecycle_launch(self):
+  ipa=read("App/IPAStudio.m")
+  for marker in ["UIApplicationSceneManifest","UISceneDelegateClassName","UIWindowSceneSessionRoleApplication","UILaunchScreen","IPADetectSceneDelegateClass","IPAFallbackSceneDelegateSource","ZenithSceneSupport.m","Sources/SceneDelegate","configurationForConnectingSceneSession","initWithWindowScene"]: self.assertIn(marker,ipa,marker)
+  self.assertNotIn("initWithFrame:UIScreen.mainScreen.bounds",ipa)
+  for path,marker in [("Resources/IPATemplates/ZenithIPAHost.m","ZenithSceneDelegate"),("Resources/IPATemplates/ZenithSwiftBridge.m","ZenithNativeSceneDelegate")]:
+   s=read(path);self.assertIn(marker,s);self.assertIn("UIWindowSceneDelegate",s);self.assertIn("initWithWindowScene",s);self.assertNotIn("initWithFrame:UIScreen.mainScreen.bounds",s)
+
 if __name__=="__main__": unittest.main()

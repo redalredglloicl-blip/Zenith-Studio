@@ -239,16 +239,28 @@ JSExportAs(storageSet, - (void)storageSet:(NSString *)key value:(NSString *)valu
 }
 @end
 
-@interface ZenithAppDelegate : UIResponder <UIApplicationDelegate>
+@interface ZenithSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property (nonatomic, strong) UIWindow *window;
 @end
 
-@implementation ZenithAppDelegate
-- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
-    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+@implementation ZenithSceneDelegate
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {
+    if (![scene isKindOfClass:UIWindowScene.class]) return;
+    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     self.window.rootViewController = [[UINavigationController alloc] initWithRootViewController:[ZenithHostViewController new]];
     [self.window makeKeyAndVisible];
-    return YES;
+}
+@end
+
+@interface ZenithAppDelegate : UIResponder <UIApplicationDelegate>
+@end
+
+@implementation ZenithAppDelegate
+- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options { return YES; }
+- (UISceneConfiguration *)application:(UIApplication *)application configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession options:(UISceneConnectionOptions *)options {
+    UISceneConfiguration *configuration = [[UISceneConfiguration alloc] initWithName:@"Default Configuration" sessionRole:connectingSceneSession.role];
+    configuration.delegateClass = ZenithSceneDelegate.class;
+    return configuration;
 }
 @end
 

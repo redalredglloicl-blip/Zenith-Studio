@@ -9,8 +9,10 @@
 @interface ZenithNativeHostController : UIViewController
 @end
 
-@interface ZenithNativeAppDelegate : UIResponder <UIApplicationDelegate>
+@interface ZenithNativeSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property (nonatomic, strong) UIWindow *window;
+@end
+@interface ZenithNativeAppDelegate : UIResponder <UIApplicationDelegate>
 @end
 
 static NSMutableArray *ZenithNativeControls(void) { static NSMutableArray *items; static dispatch_once_t once; dispatch_once(&once,^{items=[NSMutableArray new];}); return items; }
@@ -42,7 +44,7 @@ static NSString *ZenithNativeTitle(void) { return [NSUserDefaults.standardUserDe
 + (void)storageSet:(NSString *)key value:(NSString *)value { if(key.length)[NSUserDefaults.standardUserDefaults setObject:value ?: @"" forKey:[@"ZenithUser." stringByAppendingString:key]]; }
 + (NSString *)storageGet:(NSString *)key { id value=key.length?[NSUserDefaults.standardUserDefaults objectForKey:[@"ZenithUser." stringByAppendingString:key]]:nil;return [value isKindOfClass:NSString.class]?value:@""; }
 + (void)log:(id)value { NSLog(@"Zenith Swift: %@",value); }
-+ (void)alert:(NSString *)message { dispatch_async(dispatch_get_main_queue(),^{UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Zenith" message:message ?: @"" preferredStyle:UIAlertControllerStyleAlert];[alert addAction:[UIAlertAction actionWithTitle:@"حسناً" style:UIAlertActionStyleDefault handler:nil]];UIViewController *host=UIApplication.sharedApplication.keyWindow.rootViewController;[host presentViewController:alert animated:YES completion:nil];}); }
++ (void)alert:(NSString *)message { dispatch_async(dispatch_get_main_queue(),^{UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"Zenith" message:message ?: @"" preferredStyle:UIAlertControllerStyleAlert];[alert addAction:[UIAlertAction actionWithTitle:@"حسناً" style:UIAlertActionStyleDefault handler:nil]];UIViewController *host=((UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject).keyWindow.rootViewController;[host presentViewController:alert animated:YES completion:nil];}); }
 + (void)run { @autoreleasepool { UIApplicationMain(0,NULL,nil,NSStringFromClass(ZenithNativeAppDelegate.class)); } }
 @end
 
@@ -55,8 +57,17 @@ static NSString *ZenithNativeTitle(void) { return [NSUserDefaults.standardUserDe
 }
 @end
 
+@implementation ZenithNativeSceneDelegate
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {
+    if (![scene isKindOfClass:UIWindowScene.class]) return;
+    self.window=[[UIWindow alloc]initWithWindowScene:(UIWindowScene *)scene];UINavigationController *navigation=[[UINavigationController alloc]initWithRootViewController:[ZenithNativeHostController new]];navigation.topViewController.title=ZenithNativeTitle();self.window.rootViewController=navigation;[self.window makeKeyAndVisible];
+}
+@end
 @implementation ZenithNativeAppDelegate
-- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
-    self.window=[[UIWindow alloc]initWithFrame:UIScreen.mainScreen.bounds];UINavigationController *navigation=[[UINavigationController alloc]initWithRootViewController:[ZenithNativeHostController new]];navigation.topViewController.title=ZenithNativeTitle();self.window.rootViewController=navigation;[self.window makeKeyAndVisible];return YES;
+- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options { return YES; }
+- (UISceneConfiguration *)application:(UIApplication *)application configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession options:(UISceneConnectionOptions *)options {
+    UISceneConfiguration *configuration=[[UISceneConfiguration alloc]initWithName:@"Default Configuration" sessionRole:connectingSceneSession.role];
+    configuration.delegateClass=ZenithNativeSceneDelegate.class;
+    return configuration;
 }
 @end
