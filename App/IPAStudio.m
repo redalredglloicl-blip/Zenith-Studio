@@ -1423,12 +1423,12 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     if (IPASourceUsesIOS26(sources) || minimum.doubleValue > 16.4) {
         sdkConfig[@"sdkVersion"] = @"26.0";
         log(@"يتطلب المشروع SDK 26.0؛ تم اختياره.");
-    } else {
-        // SDK 26 downloadable tbd/library versions make LLD-generated apps crash on launch after resigning; embedded 16.4 is device-proven.
-        if (![IPAConfigString(config, @"sdkVersion", @"16.4") isEqualToString:@"16.4"])
-            log(@"تم استخدام SDK 16.4 المدمج؛ SDK 26 يسبب كراش التطبيقات المولّدة بعد التوقيع.");
-        sdkConfig[@"sdkVersion"] = @"16.4";
     }
+    // An explicit SDK 26 choice is honoured (Liquid Glass needs the app
+    // linked-on SDK to be 26). The crash with SDK 26 was in linking
+    // against its downloadable tbd stubs with LLD 14, so compilation uses
+    // SDK 26 headers while linking uses the device-proven embedded 16.4
+    // stubs below; LC_BUILD_VERSION/DTSDKName still record SDK 26.
     NSDictionary *sdkSettings = TMCSDKBuildSettings(sdkConfig, NSUserDefaults.standardUserDefaults, &error);
     if (!sdkSettings) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز إعدادات SDK: %@", error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
     NSString *sdkVersion = sdkSettings[@"sdkVersion"] ?: @"16.4"; if ([sdkSettings[@"deploymentTarget"] isKindOfClass:NSString.class]) minimum = sdkSettings[@"deploymentTarget"];
@@ -1437,6 +1437,12 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     if (progress) progress(@"تجهيز SDK", 0.12); NSString *sdk = TMCPrepareSelectedSDK(NSBundle.mainBundle, cacheRoot, sdkVersion, &error);
     if (!sdk.length) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز SDK %@: %@", sdkVersion, error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
     log([NSString stringWithFormat:@"SDK: %@ — أقل iOS: %@ — arm64", sdkVersion, minimum]);
+    NSString *linkSDK = sdk;
+    if ([sdkVersion isEqualToString:@"26.0"]) {
+        linkSDK = TMCPrepareSelectedSDK(NSBundle.mainBundle, cacheRoot, @"16.4", &error);
+        if (!linkSDK.length) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز SDK الربط 16.4: %@", error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
+        log(@"تجميع برؤوس SDK 26.0 وربط بمكتبات SDK 16.4 المستقرة؛ يبقى التطبيق SDK 26 ليدعم Liquid Glass.");
+    }
     NSFileManager *sdkFileManager = NSFileManager.defaultManager;
     NSMutableArray *allFrameworks = [NSMutableArray array];
     for (NSString *framework in [detectedFrameworks arrayByAddingObjectsFromArray:manualFrameworks]) {
@@ -1518,7 +1524,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     // an Xcode-built app instead of being only the display/executable name.
     NSString *linkedExecutablePath = [buildDir stringByAppendingPathComponent:bundleID];
     [fm removeItemAtPath:linkedExecutablePath error:nil];
-    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-execute", @"-pie", @"-adhoc_codesign", @"-headerpad", @"0x1000", @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", sdk, @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
+    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-execute", @"-pie", @"-adhoc_codesign", @"-headerpad", @"0x1000", @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", linkSDK, @"-L", [linkSDK stringByAppendingPathComponent:@"usr/lib"], @"-L", [sdk stringByAppendingPathComponent:@"usr/lib"], @"-F", [linkSDK stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
     // Apple ld emits chained fixups for modern iOS. The embedded LLD 14
     // accepts -fixup_chains but does not implement it (verified in the
     // generated IPA: still LC_DYLD_INFO_ONLY, and such apps are killed at
@@ -1552,6 +1558,16 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     NSString *linkOutput = nil;
     int linkStatus = TMCRunCompilerTool(linkArguments, &linkOutput);
     if (linkOutput.length) log(linkOutput);
+    if ((linkStatus != 0 || ![fm fileExistsAtPath:linkedExecutablePath]) && [sdkVersion isEqualToString:@"26.0"]) {
+        // Symbols introduced in iOS 26 (e.g. UIGlassEffect) are absent from
+        // the 16.4 link stubs; resolve only those at runtime from the
+        // already-loaded system frameworks instead of linking SDK 26 tbd.
+        log(@"إعادة الربط مع حل رموز iOS 26 الجديدة وقت التشغيل...");
+        [linkArguments insertObjects:@[@"-undefined", @"dynamic_lookup"] atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(1, 2)]];
+        linkOutput = nil;
+        linkStatus = TMCRunCompilerTool(linkArguments, &linkOutput);
+        if (linkOutput.length) log(linkOutput);
+    }
     if (linkStatus != 0 || ![fm fileExistsAtPath:linkedExecutablePath]) { *errorMessage = @"فشل ربط الملف التنفيذي. تأكد من وجود main ومن الإطارات والمكتبات. راجع سجل البناء."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     [fm removeItemAtPath:executablePath error:nil];
     if (![fm moveItemAtPath:linkedExecutablePath toPath:executablePath error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر وضع الملف التنفيذي داخل الحزمة: %@", error.localizedDescription ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
@@ -2094,7 +2110,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 - (void)settingsButtonReleased:(UIButton *)button { [UIView animateWithDuration:0.16 animations:^{ button.alpha=button.enabled?1.0:0.45; button.transform=CGAffineTransformIdentity; }]; }
 - (void)dismissKeyboard { [self.view endEditing:YES]; } - (void)copyLog:(UILongPressGestureRecognizer *)gesture { if (gesture.state != UIGestureRecognizerStateBegan) return; UIPasteboard.generalPasteboard.string = [NSString stringWithContentsOfFile:IPABuildLogPath(self.projectPath) encoding:NSUTF8StringEncoding error:nil] ?: _logView.text ?: @""; [_logView selectAll:nil]; UIMenuController *menu = UIMenuController.sharedMenuController; [menu showMenuFromView:_logView rect:_logView.bounds]; IPAShowAlert(self, @"تم النسخ", @"تم نسخ سجل البناء كاملاً."); }
 - (void)chooseSDK {
-    UIAlertController *sheet=[UIAlertController alertControllerWithTitle:@"إصدار SDK" message:@"SDK 16.4 المدمج هو الافتراضي المستقر؛ SDK 26.0 يُستخدم فقط عند حاجة المشروع." preferredStyle:UIAlertControllerStyleActionSheet];
+    UIAlertController *sheet=[UIAlertController alertControllerWithTitle:@"إصدار SDK" message:@"SDK 26.0 يدعم Liquid Glass؛ SDK 16.4 هو الافتراضي." preferredStyle:UIAlertControllerStyleActionSheet];
     for (NSString *version in @[@"16.4", @"26.0"]) [sheet addAction:[UIAlertAction actionWithTitle:[@"SDK " stringByAppendingString:version] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { _sdkField.text=version; }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
     sheet.popoverPresentationController.sourceView=self.view;
