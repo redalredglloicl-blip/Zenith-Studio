@@ -1,0 +1,84 @@
+name: Publish verified build 51
+
+on:
+  push:
+    branches: ["publish/build-51-c8d5b11"]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_RUN_ID: "49162514824"
+      SOURCE_SHA: "c8d5b118da299b7e2d7bd71f32e7b2cfdf3757ed"
+      EXPECTED_SIZE: "96165009"
+      EXPECTED_SHA256: "ad0e59a97671c077ccf67b35c5784d8b087eb83044a7277eb3654169242fa938"
+      TAG: "build-51-c8d5b11"
+    steps:
+      - name: Verify source run and download artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = "false"
+          run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID")"
+          test "$(jq -r .head_sha <<<"$run_json")" = "$SOURCE_SHA"
+          test "$(jq -r .head_branch <<<"$run_json")" = "main"
+          test "$(jq -r .status <<<"$run_json")" = "completed"
+          test "$(jq -r .conclusion <<<"$run_json")" = "success"
+          mkdir -p artifact
+          gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name Zenith-Studio-ipa --dir artifact
+          test -f artifact/Zenith-Studio.ipa
+          test "$(stat -c %s artifact/Zenith-Studio.ipa)" = "$EXPECTED_SIZE"
+          echo "$EXPECTED_SHA256  artifact/Zenith-Studio.ipa" | sha256sum -c -
+          python3 - <<'PY'
+          import plistlib, stat, zipfile
+          path = 'artifact/Zenith-Studio.ipa'
+          with zipfile.ZipFile(path) as z:
+              assert z.testzip() is None
+              infos = z.infolist()
+              names = [i.filename for i in infos]
+              symlinks = [i.filename for i in infos if stat.S_ISLNK(i.external_attr >> 16)]
+              assert not symlinks, symlinks
+              app_plists = [n for n in names if n.startswith('Payload/') and n.count('/') == 2 and n.endswith('.app/Info.plist')]
+              assert len(app_plists) == 1, app_plists
+              app_plist = app_plists[0]
+              app_prefix = app_plist[:-len('Info.plist')]
+              app_info = plistlib.loads(z.read(app_plist))
+              assert app_info.get('CFBundleIdentifier') == 'com.zenith.studio', app_info.get('CFBundleIdentifier')
+              executable = app_info.get('CFBundleExecutable')
+              assert executable and (app_prefix + executable) in names, executable
+              appex_plists = [n for n in names if n.startswith(app_prefix + 'PlugIns/') and n.endswith('.appex/Info.plist')]
+              appex_ids = {plistlib.loads(z.read(n)).get('CFBundleIdentifier') for n in appex_plists}
+              assert 'com.zenith.studio.ShareExtension' in appex_ids, appex_ids
+              assert 'com.zenith.studio.LiveActivity' in appex_ids, appex_ids
+              print(f'IPA OK: {len(names)} entries, app={app_prefix}, extensions={sorted(appex_ids)}')
+          PY
+      - name: Create GitHub Release with direct IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists" >&2
+            exit 1
+          fi
+          cat > release-notes.md <<EOF
+          Audit GitHub download to build path.
+
+          Build 51 from main commit $SOURCE_SHA.
+          Source workflow run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID
+          Direct asset: Zenith-Studio.ipa
+          Size: $EXPECTED_SIZE bytes
+          SHA-256: $EXPECTED_SHA256
+          Verified: public repository, source run, commit, branch, success, file size, SHA-256, ZIP integrity, no symlinks, app bundle, Share extension, and Live Activity extension.
+          EOF
+          gh release create "$TAG" artifact/Zenith-Studio.ipa --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "Zenith Studio Build 51 (c8d5b11)" --notes-file release-notes.md --latest
+          release_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG")"
+          test "$(jq -r '[.assets[] | select(.name == "Zenith-Studio.ipa")] | length' <<<"$release_json")" = "1"
+          test "$(jq -r '.assets[] | select(.name == "Zenith-Studio.ipa") | .size' <<<"$release_json")" = "$EXPECTED_SIZE"
+          digest="$(jq -r '.assets[] | select(.name == "Zenith-Studio.ipa") | .digest // empty' <<<"$release_json")"
+          if [ -n "$digest" ]; then test "$digest" = "sha256:$EXPECTED_SHA256"; fi
+          jq -r '.html_url' <<<"$release_json"
