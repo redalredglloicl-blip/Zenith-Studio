@@ -1,0 +1,26 @@
+name: Publish IPA release asset
+
+on: push
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Zenith-Studio-ipa
+          run-id: 49087960966
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create release with IPA asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -l Zenith-Studio.ipa
+          test "$(stat -c%s Zenith-Studio.ipa)" = "96126974"
+          gh release create build-33-2a643f0 Zenith-Studio.ipa --title "Zenith Studio build 33 (2a643f0)" --notes "Direct download alternative for Zenith-Studio.ipa (96126974 bytes) from Actions run 49087960966. SHA256: c9adc793a7e77d45952cfbfebbc8b216187c74a163fae2f7e192045b8de5960d" --target "$GITHUB_SHA"
+          echo "DOWNLOAD: https://github.com/redalredglloicl-blip/Zenith-Studio/releases/download/build-33-2a643f0/Zenith-Studio.ipa" >> "$GITHUB_STEP_SUMMARY"
