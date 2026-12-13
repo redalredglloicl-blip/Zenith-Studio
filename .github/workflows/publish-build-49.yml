@@ -1,0 +1,66 @@
+name: Publish verified build 49 release
+
+on:
+  push:
+    branches:
+      - publish/build-49-896f0b3
+
+permissions:
+  actions: read
+  contents: write
+
+env:
+  SOURCE_RUN_ID: "49155307542"
+  SOURCE_SHA: "896f0b392008d0749e5af6f3ecd1156e105940c1"
+  EXPECTED_SIZE: "96162659"
+  EXPECTED_SHA256: "efcd28f18f790d5631012179afa79e59412a83508faccd237fcf1d0840129548"
+  RELEASE_TAG: "build-49-896f0b3"
+
+jobs:
+  publish:
+    name: Publish verified Zenith-Studio.ipa
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download and verify IPA artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}" > run.json
+          test "$(jq -r .head_sha run.json)" = "$SOURCE_SHA"
+          test "$(jq -r .head_branch run.json)" = "main"
+          test "$(jq -r .conclusion run.json)" = "success"
+          mkdir artifact
+          gh run download "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name Zenith-Studio-ipa --dir artifact
+          test "$(find artifact -type f | wc -l | tr -d ' ')" = "1"
+          test -f artifact/Zenith-Studio.ipa
+          test "$(stat -c %s artifact/Zenith-Studio.ipa)" = "$EXPECTED_SIZE"
+          test "$(sha256sum artifact/Zenith-Studio.ipa | cut -d' ' -f1)" = "$EXPECTED_SHA256"
+          unzip -t artifact/Zenith-Studio.ipa >/dev/null
+          unzip -Z1 artifact/Zenith-Studio.ipa > ipa-files.txt
+          grep -Fxq 'Payload/Zenith-Studio.app/Zenith-Studio' ipa-files.txt
+          grep -Fxq 'Payload/Zenith-Studio.app/PlugIns/ShareExtension.appex/ShareExtension' ipa-files.txt
+          grep -Fxq 'Payload/Zenith-Studio.app/Info.plist' ipa-files.txt
+
+      - name: Publish direct IPA release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'NOTES'
+          Fix crash after GitHub project download.
+
+          Build 49 from main commit 896f0b3.
+          Direct asset: Zenith-Studio.ipa
+          Size: 96162659 bytes
+          SHA-256: efcd28f18f790d5631012179afa79e59412a83508faccd237fcf1d0840129548
+          Verified: source run, commit, branch, success, file size, SHA-256, ZIP integrity, app executable, ShareExtension executable, and Info.plist.
+          NOTES
+          gh release create "$RELEASE_TAG" \
+            artifact/Zenith-Studio.ipa \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$SOURCE_SHA" \
+            --title "Zenith Studio Build 49 (896f0b3)" \
+            --notes-file release-notes.md \
+            --latest
