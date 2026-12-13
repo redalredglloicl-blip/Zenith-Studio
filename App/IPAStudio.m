@@ -1084,7 +1084,99 @@ static BOOL IPAReserveCodeSignatureSpace(NSString *path, NSString **errorMessage
     }
     return YES;
 }
-static BOOL IPAValidateGeneratedExecutable(NSString *path, NSString **errorMessage) {
+
+static uint32_t IPAEncodeMachOVersion(NSString *version) {
+    NSArray<NSString *> *parts = [version componentsSeparatedByString:@"."];
+    uint32_t major = parts.count > 0 ? (uint32_t)parts[0].integerValue : 0;
+    uint32_t minor = parts.count > 1 ? (uint32_t)parts[1].integerValue : 0;
+    uint32_t patch = parts.count > 2 ? (uint32_t)parts[2].integerValue : 0;
+    return (major << 16) | ((minor & 0xff) << 8) | (patch & 0xff);
+}
+
+// Zenith enhanced SDK: the downloadable SDK 26 sysroot and even
+// -platform_version ios <min> 26.0 during LLD linking produced apps that
+// crash after signing (build 43), while the embedded SDK 16.4 path opens
+// on device (Yy.ipa). So an SDK 26 / Liquid Glass build is compiled and
+// linked entirely with the stable embedded 16.4 toolchain, Glass class
+// declarations are injected for Objective-C, iOS 26-only symbols resolve
+// by dynamic lookup at runtime, and only after linking is the recorded
+// linked-on SDK raised to 26.0 (LC_BUILD_VERSION.sdk here, DTSDKName in
+// Info.plist) so iOS enables the Liquid Glass appearance. The minimum OS
+// is never touched.
+static BOOL IPAWriteZenithGlassHeader(NSString *path, NSString **errorMessage) {
+    NSString *header = @"#pragma once\n"
+        "#if defined(__OBJC__)\n"
+        "#import <UIKit/UIKit.h>\n"
+        "#undef __IPHONE_OS_VERSION_MAX_ALLOWED\n"
+        "#define __IPHONE_OS_VERSION_MAX_ALLOWED 260000\n"
+        "#ifndef __IPHONE_26_0\n"
+        "#define __IPHONE_26_0 260000\n"
+        "#endif\n"
+        "typedef NS_ENUM(NSInteger, UIGlassEffectStyle) {\n"
+        "    UIGlassEffectStyleRegular = 0,\n"
+        "    UIGlassEffectStyleClear = 1,\n"
+        "};\n"
+        "__attribute__((availability(ios, introduced=26.0)))\n"
+        "@interface UIGlassEffect : UIVisualEffect\n"
+        "+ (nonnull instancetype)effectWithStyle:(UIGlassEffectStyle)style;\n"
+        "@property (nonatomic, readonly) UIGlassEffectStyle style;\n"
+        "@property (nonatomic, strong, nullable) UIColor *tintColor;\n"
+        "@property (nonatomic, getter=isInteractive) BOOL interactive;\n"
+        "@end\n"
+        "__attribute__((availability(ios, introduced=26.0)))\n"
+        "@interface UIGlassContainerEffect : UIVisualEffect\n"
+        "@property (nonatomic) CGFloat spacing;\n"
+        "@end\n"
+        "#endif\n";
+    NSError *error = nil;
+    if (![header writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
+        if (errorMessage) *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز دعم Liquid Glass: %@", error.localizedDescription ?: @"خطأ غير معروف"];
+        return NO;
+    }
+    return YES;
+}
+static BOOL IPAPatchLinkedSDKVersion(NSString *path, NSString *sdkVersion, NSString *minimum, NSString **errorMessage) {
+    NSMutableData *data = [NSMutableData dataWithContentsOfFile:path];
+    if (data.length < sizeof(struct mach_header_64)) {
+        if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج ناقص أو غير صالح.";
+        return NO;
+    }
+    uint8_t *bytes = data.mutableBytes;
+    struct mach_header_64 header;
+    memcpy(&header, bytes, sizeof(header));
+    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 || header.filetype != MH_EXECUTE) {
+        if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج ليس تطبيق arm64 صالحاً.";
+        return NO;
+    }
+    uint32_t expectedMinimum = IPAEncodeMachOVersion(minimum);
+    NSUInteger offset = sizeof(header);
+    for (uint32_t index = 0; index < header.ncmds; index++) {
+        if (offset > data.length || data.length - offset < sizeof(struct load_command)) break;
+        struct load_command command;
+        memcpy(&command, bytes + offset, sizeof(command));
+        if (command.cmdsize < sizeof(command) || command.cmdsize > data.length - offset) break;
+        if (command.cmd == LC_BUILD_VERSION && command.cmdsize >= sizeof(struct build_version_command)) {
+            struct build_version_command build;
+            memcpy(&build, bytes + offset, sizeof(build));
+            if (build.platform != PLATFORM_IOS || build.minos != expectedMinimum) {
+                if (errorMessage) *errorMessage = @"تعذر رفع SDK التطبيق إلى 26.0 مع الحفاظ على أقل iOS.";
+                return NO;
+            }
+            build.sdk = IPAEncodeMachOVersion(sdkVersion);
+            memcpy(bytes + offset, &build, sizeof(build));
+            NSError *error = nil;
+            if (![data writeToFile:path options:NSDataWritingAtomic error:&error]) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:@"تعذر رفع SDK التطبيق إلى 26.0: %@", error.localizedDescription ?: @"خطأ غير معروف"];
+                return NO;
+            }
+            return YES;
+        }
+        offset += command.cmdsize;
+    }
+    if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج لا يحتوي LC_BUILD_VERSION لرفع SDK إلى 26.0.";
+    return NO;
+}
+static BOOL IPAValidateGeneratedExecutable(NSString *path, NSString *expectedSDKVersion, NSString *expectedMinimum, NSString **errorMessage) {
     NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
     if (data.length < sizeof(struct mach_header_64)) {
         if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج ناقص أو غير صالح.";
@@ -1103,6 +1195,7 @@ static BOOL IPAValidateGeneratedExecutable(NSString *path, NSString **errorMessa
     BOOL hasChainedFixups = NO;
     BOOL hasLegacyFixups = NO;
     uint32_t minimumOS = 0;
+    uint32_t linkedSDK = 0;
     NSUInteger offset = sizeof(header);
     for (uint32_t index = 0; index < header.ncmds; index++) {
         if (offset > data.length || data.length - offset < sizeof(struct load_command)) {
@@ -1131,6 +1224,7 @@ static BOOL IPAValidateGeneratedExecutable(NSString *path, NSString **errorMessa
             memcpy(&build, bytes + offset, sizeof(build));
             targetsIOS = build.platform == PLATFORM_IOS;
             minimumOS = build.minos;
+            linkedSDK = build.sdk;
         } else if (command.cmd == LC_VERSION_MIN_IPHONEOS) {
             targetsIOS = YES;
             if (command.cmdsize >= sizeof(struct version_min_command)) {
@@ -1147,6 +1241,11 @@ static BOOL IPAValidateGeneratedExecutable(NSString *path, NSString **errorMessa
     }
     if (!hasMain || !targetsIOS) {
         if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج لا يحتوي نقطة دخول iOS صالحة.";
+        return NO;
+    }
+    if (minimumOS != IPAEncodeMachOVersion(expectedMinimum) ||
+        linkedSDK != IPAEncodeMachOVersion(expectedSDKVersion)) {
+        if (errorMessage) *errorMessage = @"إصدار SDK أو أقل iOS في الملف التنفيذي لا يطابق إعدادات المشروع.";
         return NO;
     }
     // Chained fixups are the format Apple ld emits for iOS 14+ and the
@@ -1424,24 +1523,26 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         sdkConfig[@"sdkVersion"] = @"26.0";
         log(@"يتطلب المشروع SDK 26.0؛ تم اختياره.");
     }
-    // An explicit SDK 26 choice is honoured (Liquid Glass needs the app
-    // linked-on SDK to be 26). The crash with SDK 26 was in linking
-    // against its downloadable tbd stubs with LLD 14, so compilation uses
-    // SDK 26 headers while linking uses the device-proven embedded 16.4
-    // stubs below; LC_BUILD_VERSION/DTSDKName still record SDK 26.
+    // An explicit SDK 26 choice is honoured as Zenith enhanced SDK:
+    // Liquid Glass needs the recorded linked-on SDK to be 26, but the
+    // downloadable SDK 26 sysroot and -platform_version ... 26.0 during
+    // LLD linking both crash after signing (build 43). Compilation and
+    // linking therefore use only the device-proven embedded 16.4 SDK,
+    // with injected Glass declarations and dynamic lookup for iOS 26
+    // symbols; LC_BUILD_VERSION.sdk is raised to 26.0 after linking.
     NSDictionary *sdkSettings = TMCSDKBuildSettings(sdkConfig, NSUserDefaults.standardUserDefaults, &error);
     if (!sdkSettings) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز إعدادات SDK: %@", error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
     NSString *sdkVersion = sdkSettings[@"sdkVersion"] ?: @"16.4"; if ([sdkSettings[@"deploymentTarget"] isKindOfClass:NSString.class]) minimum = sdkSettings[@"deploymentTarget"];
+    BOOL enhancedGlassSDK = [sdkVersion isEqualToString:@"26.0"];
+    NSString *toolchainSDKVersion = enhancedGlassSDK ? @"16.4" : sdkVersion;
     NSString *cacheRoot = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-    if ([sdkVersion isEqual:@"26.0"] && !TMCSDKIsInstalled(NSBundle.mainBundle, cacheRoot, sdkVersion)) log(@"جارٍ تنزيل وتجهيز SDK iOS 26.0 تلقائياً...");
-    if (progress) progress(@"تجهيز SDK", 0.12); NSString *sdk = TMCPrepareSelectedSDK(NSBundle.mainBundle, cacheRoot, sdkVersion, &error);
-    if (!sdk.length) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز SDK %@: %@", sdkVersion, error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
-    log([NSString stringWithFormat:@"SDK: %@ — أقل iOS: %@ — arm64", sdkVersion, minimum]);
+    if (progress) progress(@"تجهيز SDK", 0.12); NSString *sdk = TMCPrepareSelectedSDK(NSBundle.mainBundle, cacheRoot, toolchainSDKVersion, &error);
+    if (!sdk.length) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز SDK %@: %@", toolchainSDKVersion, error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
     NSString *linkSDK = sdk;
-    if ([sdkVersion isEqualToString:@"26.0"]) {
-        linkSDK = TMCPrepareSelectedSDK(NSBundle.mainBundle, cacheRoot, @"16.4", &error);
-        if (!linkSDK.length) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز SDK الربط 16.4: %@", error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
-        log(@"تجميع برؤوس SDK 26.0 وربط بمكتبات SDK 16.4 المستقرة؛ يبقى التطبيق SDK 26 ليدعم Liquid Glass.");
+    if (enhancedGlassSDK) {
+        log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع Liquid Glass — أقل iOS: %@ — arm64. يُختم التطبيق SDK 26.0 بعد الربط.", minimum]);
+    } else {
+        log([NSString stringWithFormat:@"SDK: %@ — أقل iOS: %@ — arm64", sdkVersion, minimum]);
     }
     NSFileManager *sdkFileManager = NSFileManager.defaultManager;
     NSMutableArray *allFrameworks = [NSMutableArray array];
@@ -1450,7 +1551,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         BOOL exists = [sdkFileManager fileExistsAtPath:[[sdk stringByAppendingPathComponent:@"System/Library/Frameworks"] stringByAppendingPathComponent:[framework stringByAppendingPathExtension:@"framework"]]];
         if (!exists) exists = [sdkFileManager fileExistsAtPath:[[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"VendorFrameworks"] stringByAppendingPathComponent:[framework stringByAppendingPathExtension:@"framework"]]];
         if (!exists) {
-            *errorMessage = [NSString stringWithFormat:@"الإطار «%@» غير موجود في SDK %@ المحدد.", framework, sdkVersion];
+            *errorMessage = [NSString stringWithFormat:@"الإطار «%@» غير موجود في SDK %@ المحدد.", framework, toolchainSDKVersion];
             return NO;
         }
     }
@@ -1458,6 +1559,11 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     NSString *headers = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"ClangInclude"];
     NSString *include = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Include"];
     NSString *vendorFrameworks = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"VendorFrameworks"];
+    NSString *glassHeader = [buildDir stringByAppendingPathComponent:@"ZenithGlass.h"];
+    if (enhancedGlassSDK) {
+        NSString *glassError = nil;
+        if (!IPAWriteZenithGlassHeader(glassHeader, &glassError)) { *errorMessage = glassError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    }
     NSMutableArray<NSString *> *objects = [NSMutableArray array];
     for (NSUInteger index = 0; index < sources.count; index++) {
         NSString *source = sources[index];
@@ -1469,7 +1575,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         if (cpp) [arguments addObjectsFromArray:@[@"-stdlib=libc++", @"-std=gnu++17", @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include/c++/v1"]]];
         [arguments addObjectsFromArray:@[@"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"], @"-I", include, @"-I", projectPath, @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-mframe-pointer=non-leaf", @"-funwind-tables=1"]];
         if (nativeSwiftToolchain) [arguments addObjectsFromArray:@[@"-I", buildDir]];
-        if ([sdkVersion isEqualToString:@"26.0"]) [arguments addObjectsFromArray:@[@"-DTARGET_OS_IPHONE=1", @"-DTARGET_OS_IOS=1", @"-DTARGET_OS_MAC=1", @"-DTARGET_OS_OSX=0", @"-DTARGET_OS_MACCATALYST=0", @"-F", [sdk stringByAppendingPathComponent:@"System/Library/SubFrameworks"]]];
+        if (enhancedGlassSDK && objc) [arguments addObjectsFromArray:@[@"-include", glassHeader]];
         [arguments addObject:[ZSRemotePatch buildSettings][@"optimization"] ?: @"-O2"];
         [arguments addObjectsFromArray:[ZSRemotePatch buildSettings][@"compilerFlags"] ?: @[]];
         if (cpp) [arguments addObjectsFromArray:@[@"-x", objc ? @"objective-c++" : @"c++", @"-fcxx-exceptions"]];
@@ -1524,7 +1630,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     // an Xcode-built app instead of being only the display/executable name.
     NSString *linkedExecutablePath = [buildDir stringByAppendingPathComponent:bundleID];
     [fm removeItemAtPath:linkedExecutablePath error:nil];
-    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-execute", @"-pie", @"-adhoc_codesign", @"-headerpad", @"0x1000", @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", linkSDK, @"-L", [linkSDK stringByAppendingPathComponent:@"usr/lib"], @"-L", [sdk stringByAppendingPathComponent:@"usr/lib"], @"-F", [linkSDK stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
+    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-execute", @"-pie", @"-adhoc_codesign", @"-headerpad", @"0x1000", @"-platform_version", @"ios", minimum, toolchainSDKVersion, @"-syslibroot", linkSDK, @"-L", [linkSDK stringByAppendingPathComponent:@"usr/lib"], @"-F", [linkSDK stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
     // Apple ld emits chained fixups for modern iOS. The embedded LLD 14
     // accepts -fixup_chains but does not implement it (verified in the
     // generated IPA: still LC_DYLD_INFO_ONLY, and such apps are killed at
@@ -1560,8 +1666,8 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     if (linkOutput.length) log(linkOutput);
     if ((linkStatus != 0 || ![fm fileExistsAtPath:linkedExecutablePath]) && [sdkVersion isEqualToString:@"26.0"]) {
         // Symbols introduced in iOS 26 (e.g. UIGlassEffect) are absent from
-        // the 16.4 link stubs; resolve only those at runtime from the
-        // already-loaded system frameworks instead of linking SDK 26 tbd.
+        // the enhanced 16.4 stubs; resolve only those at runtime from the
+        // already-loaded system frameworks (dynamic lookup).
         log(@"إعادة الربط مع حل رموز iOS 26 الجديدة وقت التشغيل...");
         [linkArguments insertObjects:@[@"-undefined", @"dynamic_lookup"] atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(1, 2)]];
         linkOutput = nil;
@@ -1576,9 +1682,13 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         if (!IPAConvertLegacyFixupsToChained(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
         log(@"تم تحويل إصلاحات dyld إلى chained fixups مثل بناء Apple.");
     }
+    if (enhancedGlassSDK) {
+        if (!IPAPatchLinkedSDKVersion(executablePath, sdkVersion, minimum, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+        log(@"تم ختم التطبيق SDK 26.0 بعد الربط لدعم Liquid Glass، مع الحفاظ على أقل iOS.");
+    }
     if (!IPAReserveCodeSignatureSpace(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     log(@"تم حجز مساحة توقيع كاملة داخل الملف التنفيذي حتى يكتب الموقّع الاستحقاقات والتوقيع الحقيقي.");
-    if (!IPAValidateGeneratedExecutable(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    if (!IPAValidateGeneratedExecutable(executablePath, sdkVersion, minimum, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     [fm setAttributes:@{NSFilePosixPermissions: @0755} ofItemAtPath:executablePath error:nil];
     NSString *resourcesDir = [projectPath stringByAppendingPathComponent:@"Resources"];
     if (!IPACopyTree(resourcesDir, appDir, NO, executableName, errorMessage) || !IPACopyTree(projectPath, appDir, YES, executableName, errorMessage)) { [fm removeItemAtPath:finalIPA error:nil]; return NO; }
@@ -1600,6 +1710,10 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     plist[@"UILaunchScreen"] = @{};
     if (hasIcon) plist[@"CFBundleIcons"] = @{@"CFBundlePrimaryIcon": @{@"CFBundleIconFiles": @[@"AppIcon"], @"UIPrerenderedIcon": @NO}};
     [plist addEntriesFromDictionary:[ZSRemotePatch generatedPlistOverrides]];
+    plist[@"MinimumOSVersion"] = minimum;
+    plist[@"DTPlatformName"] = @"iphoneos";
+    plist[@"DTPlatformVersion"] = sdkVersion;
+    plist[@"DTSDKName"] = [@"iphoneos" stringByAppendingString:sdkVersion];
     NSData *plistData = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListXMLFormat_v1_0 options:0 error:&error];
     if (!plistData || ![plistData writeToFile:[appDir stringByAppendingPathComponent:@"Info.plist"] options:NSDataWritingAtomic error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر كتابة Info.plist: %@", error.localizedDescription ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     if (![@"APPL????" writeToFile:[appDir stringByAppendingPathComponent:@"PkgInfo"] atomically:YES encoding:NSASCIIStringEncoding error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر كتابة PkgInfo: %@", error.localizedDescription ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
