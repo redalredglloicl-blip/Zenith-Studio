@@ -1,0 +1,30 @@
+name: Run roundtrip patch 11
+on:
+  push:
+    branches: [fix/github-roundtrip]
+    paths: ['.github/workflows/run-roundtrip-patch11.yml']
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/github-roundtrip
+          fetch-depth: 0
+      - name: Apply code patch only
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, textwrap
+          t=pathlib.Path('.github/workflows/run-roundtrip-patch8.yml').read_text(encoding='utf-8')
+          start=re.search(r'run: \|\n',t).end()
+          script=textwrap.dedent(t[start:])
+          b=chr(92)*4
+          new='files'+b+'[index'+b+'+'+b+'+'+b+'];'
+          script2,n=re.subn(r'files\\+\[index\\+\];index\\+\+\\+\+;',lambda m:new,script,count=1)
+          assert n==1, 'index pattern not found in run8 script'
+          pathlib.Path('/tmp/run8.sh').write_text(script2,encoding='utf-8')
+          print('prepared run8 script with index fix')
+          PY
+          bash -e /tmp/run8.sh
