@@ -1,0 +1,25 @@
+name: Reupload IPA to alternative host
+
+on: push
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  reupload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Zenith-Studio-ipa
+          run-id: 49087960966
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify IPA and upload to alternative host
+        run: |
+          ls -l Zenith-Studio.ipa
+          bash scripts/upload_ipa.sh Zenith-Studio.ipa > upload.log 2>&1 || true
+          cat upload.log
+          cat upload.log >> "$GITHUB_STEP_SUMMARY"
+          grep -q '^DOWNLOAD: ' upload.log
