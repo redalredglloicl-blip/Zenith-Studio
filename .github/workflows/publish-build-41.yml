@@ -1,0 +1,66 @@
+name: Publish build 41 release
+
+on:
+  push:
+    branches:
+      - publish/build-41-2ec7982
+    paths:
+      - .github/workflows/publish-build-41.yml
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_RUN_ID: "49133422138"
+      SOURCE_COMMIT: "2ec7982d76f0cfbe59967527ef02119356d52168"
+      EXPECTED_SIZE: "96169527"
+      EXPECTED_SHA256: "faa223929bb20a99c9b9d8a75c1a8a344ebff37ed456c3882b9be17a08adbd60"
+      RELEASE_TAG: "build-41-2ec7982"
+    steps:
+      - name: Download verified build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Zenith-Studio-unsigned-ipa
+          path: artifact
+          github-token: ${{ github.token }}
+          run-id: ${{ env.SOURCE_RUN_ID }}
+      - name: Verify IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f artifact/Zenith-Studio.ipa
+          actual_size=$(stat -c%s artifact/Zenith-Studio.ipa)
+          actual_sha=$(sha256sum artifact/Zenith-Studio.ipa | awk '{print $1}')
+          echo "size=$actual_size"
+          echo "sha256=$actual_sha"
+          test "$actual_size" = "$EXPECTED_SIZE"
+          test "$actual_sha" = "$EXPECTED_SHA256"
+          python3 -m zipfile -t artifact/Zenith-Studio.ipa
+      - name: Publish GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          ## Zenith Studio — Build 41
+
+          Convert generated IPA fixups to chained fixups.
+
+          - Source branch: main
+          - Source commit: $SOURCE_COMMIT
+          - Source workflow run: https://github.com/${{ github.repository }}/actions/runs/$SOURCE_RUN_ID
+          - File: Zenith-Studio.ipa
+          - Size: $EXPECTED_SIZE bytes
+          - SHA-256: $EXPECTED_SHA256
+          EOF
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" artifact/Zenith-Studio.ipa --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$RELEASE_TAG" --title "Zenith Studio — Build 41 (2ec7982)" --notes-file release-notes.md --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$RELEASE_TAG" artifact/Zenith-Studio.ipa --target "$SOURCE_COMMIT" --title "Zenith Studio — Build 41 (2ec7982)" --notes-file release-notes.md --repo "$GITHUB_REPOSITORY"
+          fi
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url,tagName,isDraft,isPrerelease,assets
