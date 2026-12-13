@@ -193,9 +193,24 @@ subprocess.run(['xcrun', '--sdk', sdk, 'swiftc', '-parse-as-library', '-emit-obj
                 str(ROOT / 'LiveActivity/ZSBuildActivityAttributes.swift'),
                 str(ROOT / 'LiveActivity/ZSBuildActivityManager.swift'),
                 '-o', str(activity_object)], check=True)
+# Query target info for the actual Swift target. Without -target/-sdk, swiftc
+# reports the host (macOS zippered) runtime paths, and the linker then pulls
+# macosx libswiftCompatibility*.a archives into the iOS binary.
 swift_info = json.loads(subprocess.check_output(
-    ['xcrun', '--sdk', sdk, 'swiftc', '-print-target-info'], text=True))
-swift_lib_paths = swift_info.get('paths', {}).get('runtimeLibraryPaths', [])
+    ['xcrun', '--sdk', sdk, 'swiftc', '-target', swift_target, '-sdk', sysroot,
+     '-print-target-info'], text=True))
+swift_platform = 'iphonesimulator' if args.simulator else 'iphoneos'
+swift_lib_paths = []
+for swift_lib_path in swift_info.get('paths', {}).get('runtimeLibraryPaths', []):
+    parts = pathlib.PurePath(swift_lib_path).parts
+    if any(part in ('macosx', 'maccatalyst') or 'zippered' in part for part in parts):
+        raise SystemExit('Swift runtime path is not for ' + swift_platform + ': ' + swift_lib_path)
+    if swift_platform in parts or pathlib.Path(swift_lib_path).is_relative_to(pathlib.Path(sysroot)):
+        swift_lib_paths.append(swift_lib_path)
+if not any(swift_platform in pathlib.PurePath(path).parts for path in swift_lib_paths):
+    raise SystemExit('No ' + swift_platform + ' Swift runtime library path in target info: '
+                     + repr(swift_info.get('paths', {}).get('runtimeLibraryPaths', [])))
+print('Swift runtime library paths: ' + ', '.join(swift_lib_paths), flush=True)
 cmd = ['xcrun', '--sdk', sdk, 'clang', '-arch', arch, '-isysroot', sysroot,
        '-mios-simulator-version-min=15.0' if args.simulator else '-miphoneos-version-min=15.0',
        '-fobjc-arc', '-fmodules', '-framework', 'Network', '-framework', 'CoreImage', '-I' + str(ROOT / 'Vendor/libgit2/include'), '-weak_framework', 'BackgroundTasks', '-weak_framework', 'ActivityKit', '-weak_framework', 'WidgetKit', '-framework', 'AVFoundation', '-framework', 'UserNotifications', '-framework', 'AuthenticationServices', '-framework', 'Security', '-framework', 'CoreFoundation', '-liconv', '-framework', 'UIKit', '-framework', 'CoreGraphics', '-framework', 'QuartzCore', '-framework', 'Foundation', '-framework', 'UniformTypeIdentifiers', '-framework', 'WebKit', '-framework', 'JavaScriptCore', '-larchive',
@@ -204,7 +219,10 @@ cmd = ['xcrun', '--sdk', sdk, 'clang', '-arch', arch, '-isysroot', sysroot,
        '-Wl,-rpath,@executable_path/Frameworks', str(ROOT / 'App/main.m'), str(ROOT / 'App/Build/TMCBuildCheckpoint.m'), str(ROOT / 'App/Build/TFScreenAwake.m'), str(ROOT / 'App/Build/ZSBuildBackground.m'), str(ROOT / 'App/RuntimeDiagnostics.m'), str(ROOT / 'App/ArchiveImport.m'), str(ROOT / 'App/TheosMakefile.m'), str(ROOT / 'App/DebPackage.m'), str(ROOT / 'App/OutputNaming.m'), str(ROOT / 'App/CompatibilityRepair.m'), str(ROOT / 'App/Studio.m'), str(ROOT / 'App/StudioLanguage.m'), str(ROOT / 'App/IPAStudio.m'), str(ROOT / 'App/IPAProEditor.m'), str(ROOT / 'App/ProjectSafety.m'), str(ROOT / 'App/ProjectTrash.m'), str(ROOT / 'App/GlassSupport.m'), str(ROOT / 'App/GitService.m'), str(ROOT / 'App/GitUI.m'), str(ROOT / 'App/GitHubRepositories.m'), str(ROOT / 'App/GitPATGuide.m'), str(ROOT / 'App/LinkSupport.m'), str(ROOT / 'App/GitAutomation.m'), str(ROOT / 'App/GitDiffView.m'), str(gitlib), str(ROOT / 'Vendor/MBProgressHUD/MBProgressHUD.m'), '-o', str(app / 'ZenithStudio')]
 cmd.append(str(activity_object))
 for swift_lib_path in swift_lib_paths:
-    cmd.extend(['-L' + swift_lib_path, '-Wl,-rpath,' + swift_lib_path])
+    # Search path only: these are build-machine toolchain/SDK directories.
+    # The Swift runtime itself ships in /usr/lib/swift on device, so no
+    # build-machine rpath may be embedded in the app binary.
+    cmd.append('-L' + swift_lib_path)
 cmd.extend(['-lswiftCore', '-lswiftFoundation', '-lswiftDispatch', '-lswiftObjectiveC', '-lswiftUIKit'])
 # iSH host objects are ARM64 only; never link macOS or device archives into a simulator.
 ish_enabled = arch == 'arm64'
