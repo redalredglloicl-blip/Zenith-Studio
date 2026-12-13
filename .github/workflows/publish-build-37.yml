@@ -1,0 +1,52 @@
+name: Publish build 37 release
+
+on:
+  push:
+    branches:
+      - publish/build-37-b4d7887
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v0.1.0-build37-b4d7887
+    steps:
+      - name: Download verified build 37 artifact
+        run: |
+          set -euo pipefail
+          mkdir -p artifact
+          gh run download 49098671900 \
+            --repo "$GITHUB_REPOSITORY" \
+            --name Zenith-Studio-ipa \
+            --dir artifact
+          test -s artifact/Zenith-Studio.ipa
+          unzip -t artifact/Zenith-Studio.ipa >/dev/null
+          unzip -l artifact/Zenith-Studio.ipa | grep -E 'Payload/[^/]+\.app/Info\.plist' >/dev/null
+          SIZE="$(stat -c %s artifact/Zenith-Studio.ipa)"
+          SHA="$(sha256sum artifact/Zenith-Studio.ipa | awk '{print $1}')"
+          test "$SIZE" = "96130731"
+          test "$SHA" = "47adf5fefc43095ddd9d5290d790e46824e4438a5ff2874e0dba7a19758b2f3f"
+          echo "IPA_SIZE=$SIZE" >> "$GITHUB_ENV"
+          echo "IPA_SHA256=$SHA" >> "$GITHUB_ENV"
+          echo "Verified Zenith-Studio.ipa size=$SIZE sha256=$SHA"
+      - name: Create GitHub Release with direct IPA
+        run: |
+          set -euo pipefail
+          NOTES="Verified direct IPA from successful build 37 on main commit b4d7887ee390b03465fb2482bd34705a78e3400b.\n\nFile: Zenith-Studio.ipa\nSize: ${IPA_SIZE} bytes\nSHA-256: ${IPA_SHA256}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifact/Zenith-Studio.ipa --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --latest --notes "$NOTES"
+          else
+            gh release create "$TAG" artifact/Zenith-Studio.ipa \
+              --repo "$GITHUB_REPOSITORY" \
+              --target b4d7887ee390b03465fb2482bd34705a78e3400b \
+              --title "Zenith Studio 0.1.0 (build 37)" \
+              --notes "$NOTES" \
+              --latest
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets
