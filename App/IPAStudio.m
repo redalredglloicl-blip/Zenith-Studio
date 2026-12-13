@@ -1192,7 +1192,7 @@ static BOOL IPACreateProject(NSString *name, NSString *projectType, NSString **c
     if ([fm fileExistsAtPath:path]) { *errorMessage = @"يوجد مشروع IPA بهذا الاسم. اختر اسماً آخر."; return NO; }
     NSError *error = nil;
     if (![fm createDirectoryAtPath:[path stringByAppendingPathComponent:@"Resources"] withIntermediateDirectories:YES attributes:nil error:&error]) { *errorMessage = error.localizedDescription; return NO; }
-    NSDictionary *config = @{@"displayName": name, @"bundleID": @"com.example.myapp", @"version": @"1.0", @"build": @"1", @"minimumIOS": @"15.0", @"sdkVersion": @"26.0", @"frameworks": @"", @"libraries": @"", @"projectType": projectType ?: @"objc"};
+    NSDictionary *config = @{@"displayName": name, @"bundleID": @"com.example.myapp", @"version": @"1.0", @"build": @"1", @"minimumIOS": @"15.0", @"sdkVersion": @"16.4", @"frameworks": @"", @"libraries": @"", @"projectType": projectType ?: @"objc"};
     if (!IPAWriteConfig(path, config, &error)) { *errorMessage = error.localizedDescription; return NO; }
     if(!IPATemplateFiles(projectType,name).count){*errorMessage=@"نوع مشروع غير مدعوم.";return NO;} if(!IPAWriteTemplateFiles(path,IPATemplateFiles(projectType,name),errorMessage))return NO; *createdPath = path; return YES;
 }
@@ -1420,16 +1420,18 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         log([NSString stringWithFormat:@"الإطارات المكتشفة تلقائياً من المصدر: %@.", [detectedFrameworks componentsJoinedByString:@", "]]);
     }
     NSMutableDictionary *sdkConfig = [config mutableCopy]; sdkConfig[@"deploymentTarget"] = minimum;
-    if ([IPAConfigString(config, @"sdkVersion", @"26.0") isEqualToString:@"16.4"] && ![config[@"sdkVersionExplicit"] boolValue]) {
+    if (IPASourceUsesIOS26(sources) || minimum.doubleValue > 16.4) {
         sdkConfig[@"sdkVersion"] = @"26.0";
-        log(@"تم ترحيل إعداد SDK القديم إلى 26.0؛ يمكن اختيار 16.4 يدوياً بعد ذلك.");
-    } else if (IPASourceUsesIOS26(sources)) {
-        sdkConfig[@"sdkVersion"] = @"26.0";
-        log(@"يتطلب المصدر واجهات iOS 26؛ تم اختيار SDK 26.0.");
+        log(@"يتطلب المشروع SDK 26.0؛ تم اختياره.");
+    } else {
+        // SDK 26 downloadable tbd/library versions make LLD-generated apps crash on launch after resigning; embedded 16.4 is device-proven.
+        if (![IPAConfigString(config, @"sdkVersion", @"16.4") isEqualToString:@"16.4"])
+            log(@"تم استخدام SDK 16.4 المدمج؛ SDK 26 يسبب كراش التطبيقات المولّدة بعد التوقيع.");
+        sdkConfig[@"sdkVersion"] = @"16.4";
     }
     NSDictionary *sdkSettings = TMCSDKBuildSettings(sdkConfig, NSUserDefaults.standardUserDefaults, &error);
     if (!sdkSettings) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز إعدادات SDK: %@", error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
-    NSString *sdkVersion = sdkSettings[@"sdkVersion"] ?: @"26.0"; if ([sdkSettings[@"deploymentTarget"] isKindOfClass:NSString.class]) minimum = sdkSettings[@"deploymentTarget"];
+    NSString *sdkVersion = sdkSettings[@"sdkVersion"] ?: @"16.4"; if ([sdkSettings[@"deploymentTarget"] isKindOfClass:NSString.class]) minimum = sdkSettings[@"deploymentTarget"];
     NSString *cacheRoot = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
     if ([sdkVersion isEqual:@"26.0"] && !TMCSDKIsInstalled(NSBundle.mainBundle, cacheRoot, sdkVersion)) log(@"جارٍ تنزيل وتجهيز SDK iOS 26.0 تلقائياً...");
     if (progress) progress(@"تجهيز SDK", 0.12); NSString *sdk = TMCPrepareSelectedSDK(NSBundle.mainBundle, cacheRoot, sdkVersion, &error);
@@ -2008,8 +2010,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
     _bundleField = [self fieldWithTitle:@"معرّف الحزمة (Bundle ID)" value:IPAConfigString(config, @"bundleID", @"com.example.myapp") stack:stack ltr:YES];
     _versionField = [self fieldWithTitle:@"الإصدار" value:IPAConfigString(config, @"version", @"1.0") stack:stack ltr:YES];
     _buildField = [self fieldWithTitle:@"رقم البناء" value:IPAConfigString(config, @"build", @"1") stack:stack ltr:YES];
-    NSString *configuredSDK=IPAConfigString(config,@"sdkVersion",@"26.0");
-    if ([configuredSDK isEqual:@"16.4"]) configuredSDK=@"26.0";
+    NSString *configuredSDK=IPAConfigString(config,@"sdkVersion",@"16.4");
     _sdkField = [self fieldWithTitle:@"إصدار SDK" value:configuredSDK stack:stack ltr:YES];
     _minimumField = [self fieldWithTitle:@"أقل إصدار iOS" value:IPAConfigString(config, @"minimumIOS", @"15.0") stack:stack ltr:YES];
     _frameworksField = [self fieldWithTitle:@"إطارات إضافية" value:IPAConfigString(config, @"frameworks", @"") stack:stack ltr:YES];
@@ -2093,8 +2094,8 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 - (void)settingsButtonReleased:(UIButton *)button { [UIView animateWithDuration:0.16 animations:^{ button.alpha=button.enabled?1.0:0.45; button.transform=CGAffineTransformIdentity; }]; }
 - (void)dismissKeyboard { [self.view endEditing:YES]; } - (void)copyLog:(UILongPressGestureRecognizer *)gesture { if (gesture.state != UIGestureRecognizerStateBegan) return; UIPasteboard.generalPasteboard.string = [NSString stringWithContentsOfFile:IPABuildLogPath(self.projectPath) encoding:NSUTF8StringEncoding error:nil] ?: _logView.text ?: @""; [_logView selectAll:nil]; UIMenuController *menu = UIMenuController.sharedMenuController; [menu showMenuFromView:_logView rect:_logView.bounds]; IPAShowAlert(self, @"تم النسخ", @"تم نسخ سجل البناء كاملاً."); }
 - (void)chooseSDK {
-    UIAlertController *sheet=[UIAlertController alertControllerWithTitle:@"إصدار SDK" message:@"يُنزّل SDK 26.0 ويُجهّز تلقائياً عند عدم توفره؛ يبقى SDK 16.4 خياراً احتياطياً." preferredStyle:UIAlertControllerStyleActionSheet];
-    for (NSString *version in @[@"26.0", @"16.4"]) [sheet addAction:[UIAlertAction actionWithTitle:[@"SDK " stringByAppendingString:version] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { _sdkField.text=version; }]];
+    UIAlertController *sheet=[UIAlertController alertControllerWithTitle:@"إصدار SDK" message:@"SDK 16.4 المدمج هو الافتراضي المستقر؛ SDK 26.0 يُستخدم فقط عند حاجة المشروع." preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSString *version in @[@"16.4", @"26.0"]) [sheet addAction:[UIAlertAction actionWithTitle:[@"SDK " stringByAppendingString:version] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { _sdkField.text=version; }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
     sheet.popoverPresentationController.sourceView=self.view;
     [self presentViewController:sheet animated:YES completion:nil];

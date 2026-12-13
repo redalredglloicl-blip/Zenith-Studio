@@ -44,6 +44,12 @@ class GitHub401TemplatesTest(unittest.TestCase):
   for path,marker in [("Resources/IPATemplates/ZenithIPAHost.m","ZenithSceneDelegate"),("Resources/IPATemplates/ZenithSwiftBridge.m","ZenithNativeSceneDelegate")]:
    s=read(path);self.assertIn(marker,s);self.assertIn("UIWindowSceneDelegate",s);self.assertIn("initWithWindowScene",s);self.assertNotIn("initWithFrame:UIScreen.mainScreen.bounds",s)
 
+ def test_generated_ipa_sdk_default(self):
+  ipa=read("App/IPAStudio.m")
+  self.assertIn('@"sdkVersion": @"16.4"',ipa)
+  self.assertIn('sdkConfig[@"sdkVersion"] = @"16.4"',ipa)
+  self.assertNotIn("تم ترحيل إعداد SDK القديم",ipa)
+
  def test_generated_ipa_launch_path(self):
   ipa=read("App/IPAStudio.m")
   start=ipa.index("static NSString *IPADetectSceneDelegateClass")
