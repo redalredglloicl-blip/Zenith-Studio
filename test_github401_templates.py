@@ -63,6 +63,12 @@ class GitHub401TemplatesTest(unittest.TestCase):
   self.assertIn('@"CFBundleExecutable": executableName',ipa)
   self.assertIn('[executableName stringByAppendingPathExtension:@"app"]',ipa)
   self.assertIn('@"Payload" stringByAppendingPathComponent:rel',ipa)
+  # Regression: the supplied ZenithApp.ipa contained only Info.plist and the
+  # executable. Generated bundles must include the standard signer-facing
+  # bundle seal files, a bundle-ID code-signature identifier, header room for
+  # resigning, and modern chained fixups on supported deployment targets.
+  for marker in ["IPAWriteCodeResources","_CodeSignature","CodeResources","PkgInfo","APPL????",'@"CFBundleSignature": @"????"',"linkedExecutablePath","[buildDir stringByAppendingPathComponent:bundleID]",'@"-headerpad", @"0x1000"','@"-fixup_chains"',"minimumMajor > 13"]:
+   self.assertIn(marker,ipa,marker)
 
 
 if __name__=="__main__": unittest.main()

@@ -10,6 +10,7 @@
 #import <AuthenticationServices/AuthenticationServices.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <JavaScriptCore/JavaScriptCore.h>
+#import <CommonCrypto/CommonDigest.h>
 #include <mach-o/loader.h>
 #include <mach/machine.h>
 #include <math.h>
@@ -416,6 +417,82 @@ static BOOL IPAWriteZip(NSString *payloadPath, NSString *zipPath, NSString **err
     IPAAppendLE32(zip, (uint32_t)central.length); IPAAppendLE32(zip, centralOffset); IPAAppendLE16(zip, 0);
     NSError *error = nil;
     if (![zip writeToFile:zipPath options:NSDataWritingAtomic error:&error]) { *errorMessage = error.localizedDescription; return NO; }
+    return YES;
+}
+
+
+static BOOL IPAWriteCodeResources(NSString *appDir, NSString *executableName, NSString **errorMessage) {
+    // A signer such as eSign/zsign rewrites this file, but the unsigned IPA
+    // must still look like a complete Xcode app bundle. ZenithApp.ipa only
+    // contained Info.plist and the executable: no PkgInfo and no
+    // _CodeSignature/CodeResources. Some signer/install paths reject that
+    // incomplete bundle before the app process starts, which matches the
+    // observed instant crash with no app crash report.
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableDictionary *files = [NSMutableDictionary dictionary];
+    NSMutableDictionary *files2 = [NSMutableDictionary dictionary];
+    NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:appDir];
+    NSString *relative = nil;
+    while ((relative = [enumerator nextObject])) {
+        if ([relative isEqualToString:executableName] ||
+            [relative isEqualToString:@"Info.plist"] ||
+            [relative isEqualToString:@"PkgInfo"] ||
+            [relative isEqualToString:@"embedded.mobileprovision"] ||
+            [relative hasPrefix:@"_CodeSignature/"]) continue;
+        NSString *full = [appDir stringByAppendingPathComponent:relative];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+        if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
+        NSData *data = [NSData dataWithContentsOfFile:full];
+        if (!data) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:@"تعذر قراءة الملف أثناء إنشاء CodeResources: %@", relative];
+            return NO;
+        }
+        unsigned char sha1[CC_SHA1_DIGEST_LENGTH];
+        unsigned char sha256[CC_SHA256_DIGEST_LENGTH];
+        CC_SHA1(data.bytes, (CC_LONG)data.length, sha1);
+        CC_SHA256(data.bytes, (CC_LONG)data.length, sha256);
+        BOOL optional = [relative.pathExtension.lowercaseString isEqualToString:@"lproj"] ||
+                        [relative rangeOfString:@".lproj/"].location != NSNotFound;
+        if (optional) {
+            files[relative] = @{@"hash": [NSData dataWithBytes:sha1 length:sizeof(sha1)], @"optional": @YES};
+            files2[relative] = @{@"hash2": [NSData dataWithBytes:sha256 length:sizeof(sha256)], @"optional": @YES};
+        } else {
+            files[relative] = [NSData dataWithBytes:sha1 length:sizeof(sha1)];
+            files2[relative] = @{@"hash2": [NSData dataWithBytes:sha256 length:sizeof(sha256)]};
+        }
+    }
+    NSDictionary *rules = @{
+        @"^.*": @YES,
+        @"^.*\\.lproj/": @{@"optional": @YES, @"weight": @1000},
+        @"^.*\\.lproj/locversion.plist$": @{@"omit": @YES, @"weight": @1100},
+        @"^Base\\.lproj/": @{@"weight": @1010},
+        @"^version\\.plist$": @YES
+    };
+    NSDictionary *rules2 = @{
+        @".*": @YES,
+        @".*\\.dSYM($|/)": @{@"weight": @11},
+        @"^(.*/)?\\.DS_Store$": @{@"omit": @YES, @"weight": @2000},
+        @"^.*\\.lproj/": @{@"optional": @YES, @"weight": @1000},
+        @"^.*\\.lproj/locversion.plist$": @{@"omit": @YES, @"weight": @1100},
+        @"^Base\\.lproj/": @{@"weight": @1010},
+        @"^Info\\.plist$": @{@"omit": @YES, @"weight": @20},
+        @"^PkgInfo$": @{@"omit": @YES, @"weight": @20},
+        @"^embedded\\.mobileprovision$": @{@"weight": @20},
+        @"^version\\.plist$": @YES
+    };
+    NSDictionary *codeResources = @{@"files": files, @"files2": files2, @"rules": rules, @"rules2": rules2};
+    NSError *error = nil;
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:codeResources
+                                                               format:NSPropertyListBinaryFormat_v1_0
+                                                              options:0
+                                                                error:&error];
+    NSString *signatureDir = [appDir stringByAppendingPathComponent:@"_CodeSignature"];
+    if (!data ||
+        ![fm createDirectoryAtPath:signatureDir withIntermediateDirectories:YES attributes:nil error:&error] ||
+        ![data writeToFile:[signatureDir stringByAppendingPathComponent:@"CodeResources"] options:NSDataWritingAtomic error:&error]) {
+        if (errorMessage) *errorMessage = [NSString stringWithFormat:@"تعذر إنشاء _CodeSignature/CodeResources: %@", error.localizedDescription ?: @"خطأ غير معروف"];
+        return NO;
+    }
     return YES;
 }
 
@@ -902,7 +979,20 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         if (!copied) { *errorMessage=@"لم توجد مكتبات Swift الديناميكية القابلة للتضمين."; return NO; }
     }
     NSString *executablePath = [appDir stringByAppendingPathComponent:executableName];
-    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-execute", @"-pie", @"-adhoc_codesign", @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", sdk, @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
+    // LLD uses the output file name as the ad-hoc CodeDirectory identifier.
+    // Link under the bundle ID first, then move it to CFBundleExecutable, so
+    // the placeholder signature identifier matches CFBundleIdentifier like
+    // an Xcode-built app instead of being only the display/executable name.
+    NSString *linkedExecutablePath = [buildDir stringByAppendingPathComponent:bundleID];
+    [fm removeItemAtPath:linkedExecutablePath error:nil];
+    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-execute", @"-pie", @"-adhoc_codesign", @"-headerpad", @"0x1000", @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", sdk, @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
+    // Apple ld emits chained fixups for modern iOS; LLD 14 leaves legacy
+    // LC_DYLD_INFO_ONLY unless asked. Use the modern format whenever the
+    // deployment target supports it (iOS 13.4+).
+    NSArray<NSString *> *minimumParts = [minimum componentsSeparatedByString:@"."];
+    NSInteger minimumMajor = minimumParts.count ? minimumParts[0].integerValue : 0;
+    NSInteger minimumMinor = minimumParts.count > 1 ? minimumParts[1].integerValue : 0;
+    if (minimumMajor > 13 || (minimumMajor == 13 && minimumMinor >= 4)) [linkArguments addObject:@"-fixup_chains"];
     if (usesJavaScriptCoreHost) [linkArguments addObjectsFromArray:@[@"-framework", @"JavaScriptCore"]];
     if (nativeSwiftToolchain) {
         NSString *runtime=IPASwiftRuntimePath();
@@ -920,12 +1010,14 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     for (NSString *framework in allFrameworks) if (![defaultFrameworks containsObject:framework]) [linkArguments addObjectsFromArray:@[@"-framework", framework]];
     for (NSString *library in manualLibraries) [linkArguments addObject:[@"-l" stringByAppendingString:library]];
     [linkArguments addObjectsFromArray:objects];
-    [linkArguments addObjectsFromArray:@[@"-o", executablePath]];
+    [linkArguments addObjectsFromArray:@[@"-o", linkedExecutablePath]];
     log(@"ربط الملف التنفيذي arm64..."); if (progress) progress(@"ربط الملف التنفيذي", 0.85);
     NSString *linkOutput = nil;
     int linkStatus = TMCRunCompilerTool(linkArguments, &linkOutput);
     if (linkOutput.length) log(linkOutput);
-    if (linkStatus != 0 || ![fm fileExistsAtPath:executablePath]) { *errorMessage = @"فشل ربط الملف التنفيذي. تأكد من وجود main ومن الإطارات والمكتبات. راجع سجل البناء."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    if (linkStatus != 0 || ![fm fileExistsAtPath:linkedExecutablePath]) { *errorMessage = @"فشل ربط الملف التنفيذي. تأكد من وجود main ومن الإطارات والمكتبات. راجع سجل البناء."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    [fm removeItemAtPath:executablePath error:nil];
+    if (![fm moveItemAtPath:linkedExecutablePath toPath:executablePath error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر وضع الملف التنفيذي داخل الحزمة: %@", error.localizedDescription ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     NSString *executableError = nil;
     if (!IPAValidateGeneratedExecutable(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     [fm setAttributes:@{NSFilePosixPermissions: @0755} ofItemAtPath:executablePath error:nil];
@@ -942,7 +1034,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         NSString *icon = [projectPath stringByAppendingPathComponent:@"AppIcon.png"];
         if ([fm fileExistsAtPath:icon]) { [fm copyItemAtPath:icon toPath:[appDir stringByAppendingPathComponent:@"AppIcon.png"] error:nil]; hasIcon = [fm fileExistsAtPath:[appDir stringByAppendingPathComponent:@"AppIcon.png"]]; }
     }
-    NSMutableDictionary *plist = [@{@"CFBundleExecutable": executableName, @"CFBundleIdentifier": bundleID, @"CFBundleName": displayName, @"CFBundleDisplayName": displayName, @"CFBundleShortVersionString": version, @"CFBundleVersion": buildNumber, @"CFBundlePackageType": @"APPL", @"LSRequiresIPhoneOS": @YES, @"CFBundleInfoDictionaryVersion": @"6.0", @"MinimumOSVersion": minimum, @"UIDeviceFamily": @[@1, @2], @"UIRequiredDeviceCapabilities": @[@"arm64"], @"UISupportedInterfaceOrientations": @[@"UIInterfaceOrientationPortrait", @"UIInterfaceOrientationLandscapeLeft", @"UIInterfaceOrientationLandscapeRight"], @"CFBundleDevelopmentRegion": @"ar", @"CFBundleLocalizations": @[@"ar", @"en"], @"CFBundleSupportedPlatforms": @[@"iPhoneOS"], @"DTPlatformName": @"iphoneos", @"DTPlatformVersion": sdkVersion, @"DTSDKName": [@"iphoneos" stringByAppendingString:sdkVersion], @"UIApplicationSupportsIndirectInputEvents": @YES} mutableCopy];
+    NSMutableDictionary *plist = [@{@"CFBundleExecutable": executableName, @"CFBundleIdentifier": bundleID, @"CFBundleName": displayName, @"CFBundleDisplayName": displayName, @"CFBundleShortVersionString": version, @"CFBundleVersion": buildNumber, @"CFBundlePackageType": @"APPL", @"CFBundleSignature": @"????", @"LSRequiresIPhoneOS": @YES, @"CFBundleInfoDictionaryVersion": @"6.0", @"MinimumOSVersion": minimum, @"UIDeviceFamily": @[@1, @2], @"UIRequiredDeviceCapabilities": @[@"arm64"], @"UISupportedInterfaceOrientations": @[@"UIInterfaceOrientationPortrait", @"UIInterfaceOrientationLandscapeLeft", @"UIInterfaceOrientationLandscapeRight"], @"CFBundleDevelopmentRegion": @"ar", @"CFBundleLocalizations": @[@"ar", @"en"], @"CFBundleSupportedPlatforms": @[@"iPhoneOS"], @"DTPlatformName": @"iphoneos", @"DTPlatformVersion": sdkVersion, @"DTSDKName": [@"iphoneos" stringByAppendingString:sdkVersion], @"UIApplicationSupportsIndirectInputEvents": @YES} mutableCopy];
     if (!sceneDelegateClass.length) { *errorMessage = @"تعذر تحديد SceneDelegate منفّذ داخل التطبيق."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     NSMutableDictionary *sceneConfiguration = [@{@"UISceneConfigurationName": @"Default Configuration", @"UISceneClassName": @"UIWindowScene", @"UISceneDelegateClassName": sceneDelegateClass} mutableCopy];
     plist[@"UIApplicationSceneManifest"] = @{@"UIApplicationSupportsMultipleScenes": @NO, @"UISceneConfigurations": @{@"UIWindowSceneSessionRoleApplication": @[sceneConfiguration]}};
@@ -950,6 +1042,9 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     if (hasIcon) plist[@"CFBundleIcons"] = @{@"CFBundlePrimaryIcon": @{@"CFBundleIconFiles": @[@"AppIcon"], @"UIPrerenderedIcon": @NO}};
     NSData *plistData = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListXMLFormat_v1_0 options:0 error:&error];
     if (!plistData || ![plistData writeToFile:[appDir stringByAppendingPathComponent:@"Info.plist"] options:NSDataWritingAtomic error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر كتابة Info.plist: %@", error.localizedDescription ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    if (![@"APPL????" writeToFile:[appDir stringByAppendingPathComponent:@"PkgInfo"] atomically:YES encoding:NSASCIIStringEncoding error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر كتابة PkgInfo: %@", error.localizedDescription ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    NSString *codeResourcesError = nil;
+    if (!IPAWriteCodeResources(appDir, executableName, &codeResourcesError)) { *errorMessage = codeResourcesError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     if (progress) progress(@"تغليف IPA", 0.95); log(@"تغليف Payload داخل IPA بدون روابط رمزية...");
     NSString *zipError = nil;
     NSString *temporaryIPA = [buildDir stringByAppendingPathComponent:ipaName];
