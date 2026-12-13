@@ -1496,10 +1496,37 @@ NSString *ZSStudioLocalized(NSString *text){
   NSString *v=ZSReverse()[text]; return v?:text;
  }
 }
-static void ZSSwizzle(Class c,SEL orig,SEL repl){Method a=class_getInstanceMethod(c,orig),b=class_getInstanceMethod(c,repl);if(a&&b)method_exchangeImplementations(a,b);}
-static void ZSSwizzleClass(Class c,SEL orig,SEL repl){Method a=class_getClassMethod(c,orig),b=class_getClassMethod(c,repl);if(a&&b)method_exchangeImplementations(a,b);}
-// Each replacement uses a selector unique to its class. Sharing one selector
-// (e.g. zs_setTitle:) between UIViewController and its subclass
+// Localize inherited methods on the target class before exchanging them.
+// class_getInstanceMethod also returns superclass methods; exchanging one of
+// those directly rewrites the superclass for every subclass. That was the
+// launch crash: UIView inherits setAccessibilityLabel: from NSObject's
+// accessibility category, so the old exchange installed the UIView-only
+// replacement on NSObject and UIBarButtonItem then sent itself the missing
+// zs_viewSetAccessibilityLabel: selector. The same hazard applied to
+// UITabBarItem/UIBarButtonItem, which both inherit setTitle: from UIBarItem.
+// class_addMethod succeeds only when the target does not implement orig
+// itself; in that case install the replacement as a target-only override and
+// point the replacement selector at the inherited implementation. When orig
+// is already direct on the target, add fails and a plain exchange is safe.
+static void ZSSwizzle(Class c,SEL orig,SEL repl){
+ Method a=class_getInstanceMethod(c,orig),b=class_getInstanceMethod(c,repl);
+ if(!a||!b)return;
+ IMP origIMP=method_getImplementation(a),replIMP=method_getImplementation(b);
+ const char *types=method_getTypeEncoding(a);
+ if(class_addMethod(c,orig,replIMP,types))class_replaceMethod(c,repl,origIMP,types);
+ else method_exchangeImplementations(a,b);
+}
+static void ZSSwizzleClass(Class c,SEL orig,SEL repl){
+ Method a=class_getClassMethod(c,orig),b=class_getClassMethod(c,repl);
+ if(!a||!b)return;
+ Class meta=object_getClass(c);
+ IMP origIMP=method_getImplementation(a),replIMP=method_getImplementation(b);
+ const char *types=method_getTypeEncoding(a);
+ if(class_addMethod(meta,orig,replIMP,types))class_replaceMethod(meta,repl,origIMP,types);
+ else method_exchangeImplementations(a,b);
+}
+// Each replacement also uses a selector unique to its class. Sharing one
+// selector (e.g. zs_setTitle:) between UIViewController and its subclass
 // UIAlertController made [self zs_setTitle:] dispatch back into the alert's
 // original setTitle:, which calls super setTitle:, recursing until stack overflow.
 @interface UILabel (ZS) @end
@@ -1568,6 +1595,12 @@ static void ZSSwizzleClass(Class c,SEL orig,SEL repl){Method a=class_getClassMet
 @implementation UIView (ZS)
 - (void)zs_viewSetAccessibilityLabel:(NSString *)t{[self zs_viewSetAccessibilityLabel:ZSStudioLocalized(t)];}
 @end
+// UIBarButtonItem/UITabBarItem are UIBarItem (NSObject), not UIView, so they
+// need their own localized override; ZSSwizzle keeps it off NSObject itself.
+@interface UIBarItem (ZS) @end
+@implementation UIBarItem (ZS)
+- (void)zs_barItemSetAccessibilityLabel:(NSString *)t{[self zs_barItemSetAccessibilityLabel:ZSStudioLocalized(t)];}
+@end
 @interface ZSStudioLanguageInstaller : NSObject @end
 @implementation ZSStudioLanguageInstaller
 + (void)load{
@@ -1588,6 +1621,7 @@ static void ZSSwizzleClass(Class c,SEL orig,SEL repl){Method a=class_getClassMet
  ZSSwizzle(UINavigationItem.class,@selector(setTitle:),@selector(zs_navItemSetTitle:));
  ZSSwizzle(UINavigationItem.class,@selector(setPrompt:),@selector(zs_navItemSetPrompt:));
  ZSSwizzle(UIView.class,@selector(setAccessibilityLabel:),@selector(zs_viewSetAccessibilityLabel:));
+ ZSSwizzle(UIBarItem.class,@selector(setAccessibilityLabel:),@selector(zs_barItemSetAccessibilityLabel:));
  [UIView appearance].semanticContentAttribute=ZSStudioLanguageIsEnglish()?UISemanticContentAttributeForceLeftToRight:UISemanticContentAttributeForceRightToLeft;
 }
 @end
