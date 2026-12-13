@@ -1236,6 +1236,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     if (progress) progress(@"تجهيز ملفات المشروع", 0.02);
     NSDictionary *config = IPAReadConfig(projectPath);
     NSString *projectType = IPAConfigString(config, @"projectType", @"objc");
+    if ([@[@"swift",@"dart"] containsObject:projectType]) { *errorMessage = @"هذه اللغة البرمجية غير مدعومة بشكل كامل في الوقت الحالي."; return NO; }
     if (![@[@"objc", @"objcxx", @"c", @"cpp", @"javascript", @"swift", @"dart"] containsObject:projectType]) { *errorMessage = [NSString stringWithFormat:@"نوع مشروع IPA غير معروف: %@.", projectType]; return NO; }
     BOOL nativeSwiftToolchain = [projectType isEqual:@"swift"] && IPASwiftFrontendPath()!=nil;
     BOOL usesJavaScriptCoreHost = [@[@"javascript", @"dart"] containsObject:projectType] || ([projectType isEqual:@"swift"] && !nativeSwiftToolchain);
@@ -1498,7 +1499,7 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
         BOOL objc = [@[@"m", @"mm"] containsObject:ext];
         NSString *object = [buildDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%lu.o", (unsigned long)index]];
         NSMutableArray *arguments = [@[@"clang", @"-cc1", @"-ferror-limit", @"20", @"-fdiagnostics-parseable-fixits", @"-triple", [NSString stringWithFormat:@"arm64-apple-ios%@", minimum], @"-emit-obj", @"-target-cpu", @"apple-a7", @"-target-feature", @"+neon", @"-target-feature", @"+fp-armv8", @"-target-abi", @"darwinpcs", @"-fgnuc-version=4.2.1", @"-mrelocation-model", @"pic", @"-pic-level", @"2", @"-fblocks", @"-isysroot", sdk, @"-internal-isystem", headers] mutableCopy];
-        if (cpp) [arguments addObjectsFromArray:@[@"-stdlib=libc++", @"-std=gnu++20", @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include/c++/v1"]]];
+        if (cpp) [arguments addObjectsFromArray:@[@"-stdlib=libc++", @"-std=gnu++17", @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include/c++/v1"]]];
         [arguments addObjectsFromArray:@[@"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"], @"-I", include, @"-I", projectPath, @"-I", source.stringByDeletingLastPathComponent, @"-I", [projectPath stringByAppendingPathComponent:@"Sources"], @"-I", [projectPath stringByAppendingPathComponent:@"App"], @"-I", [projectPath stringByAppendingPathComponent:@"include"], @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-mframe-pointer=non-leaf", @"-funwind-tables=1"]];
         if (nativeSwiftToolchain) [arguments addObjectsFromArray:@[@"-I", buildDir]];
         [arguments addObjectsFromArray:@[@"-include", glassHeader]]; if (!cpp) [arguments addObject:@"-std=gnu17"];
@@ -2603,7 +2604,9 @@ if (![authSession start]) { strongSelf->_githubAuthSession=nil; [strongSelf fini
         @{@"title":@"Dart",@"type":@"dart"}
     ];
     for (NSDictionary *option in options) {
-        [types addAction:[UIAlertAction actionWithTitle:option[@"title"] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        BOOL unsupported=[@[@"swift",@"dart"] containsObject:option[@"type"]];
+        NSString *optionTitle=unsupported?[NSString stringWithFormat:@"%@ — غير مدعومة بشكل كامل في الوقت الحالي",option[@"title"]]:option[@"title"];
+        UIAlertAction *languageAction=[UIAlertAction actionWithTitle:optionTitle style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
             UIAlertController *nameAlert=[UIAlertController alertControllerWithTitle:option[@"title"] message:@"أدخل اسم التطبيق" preferredStyle:UIAlertControllerStyleAlert];
             [nameAlert addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder=@"اسم التطبيق"; }];
             [nameAlert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
@@ -2628,7 +2631,9 @@ if (![authSession start]) { strongSelf->_githubAuthSession=nil; [strongSelf fini
             }]];
             __strong typeof(weakSelf) strongSelf=weakSelf;
             if (strongSelf) [strongSelf presentViewController:nameAlert animated:YES completion:nil];
-        }]];
+        }];
+        languageAction.enabled=!unsupported;
+        [types addAction:languageAction];
     }
     [types addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
     types.popoverPresentationController.sourceView=self.view;

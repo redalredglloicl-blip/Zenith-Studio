@@ -187,6 +187,8 @@ static BOOL IPAValidBranch(NSString *s){return s.length&&s.length<200&&![s conta
      if([mode isEqual:@"120000"])[linkEntries addObject:item];else [entries addObject:item];}
     BOOL valid=NO;for(NSDictionary *item in entries){NSString *relative=item[@"path"];if([relative isEqual:@"IPAProject.json"]||[@[@"m",@"mm",@"c",@"cpp",@"cc",@"cxx",@"h",@"hh",@"hpp",@"swift",@"dart",@"js",@"mjs",@"json",@"html",@"css",@"txt",@"png",@"jpg",@"jpeg",@"gif",@"webp",@"svg"] containsObject:relative.pathExtension.lowercaseString])valid=YES;}
     if(!entries.count||!valid){[self ipaFinish:done ok:NO message:@"لا يحتوي الفرع مشروع IPA صالحاً (IPAProject.json أو ملفات مصدر). لم يتغير المشروع المحلي."];return;}
+    BOOL hasSwiftDart=NO,hasSupported=NO;for(NSDictionary *item in entries){NSString *ext=[item[@"path"] pathExtension].lowercaseString;if([@[@"swift",@"dart"] containsObject:ext])hasSwiftDart=YES;if([@[@"m",@"mm",@"c",@"cpp",@"cc",@"cxx",@"cp",@"c++",@"js",@"mjs"] containsObject:ext])hasSupported=YES;}
+    if(hasSwiftDart&&!hasSupported){[self ipaFinish:done ok:NO message:@"هذه اللغة البرمجية غير مدعومة بشكل كامل في الوقت الحالي. لم يتغير المشروع المحلي."];return;}
     [entries addObjectsFromArray:linkEntries];
     NSFileManager *fm=NSFileManager.defaultManager;
     NSString *stage=[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"ZenithIPA-%@",NSUUID.UUID.UUIDString]];

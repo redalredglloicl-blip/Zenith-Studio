@@ -56,6 +56,7 @@ BOOL TMCSDKIsInstalled(NSBundle *bundle,NSString *cacheRoot,NSString *version){
 BOOL TMCWriteEnhancedSDKHeader(NSString *path, NSError **error){
  NSString *header=@"#pragma once\n"
  "#undef __IPHONE_OS_VERSION_MAX_ALLOWED\n#define __IPHONE_OS_VERSION_MAX_ALLOWED 260000\n"
+ "#if defined(__cplusplus)\nnamespace std{typedef decltype(nullptr) nullptr_t;} using std::nullptr_t;\n#endif\n"
  "#if defined(__OBJC__)\n"
  "#import <UIKit/UIKit.h>\n"
  "#undef __IPHONE_OS_VERSION_MAX_ALLOWED\n#define __IPHONE_OS_VERSION_MAX_ALLOWED 260000\n"

@@ -145,7 +145,7 @@ static NSArray<NSString *> *sourcePaths(NSString *root) {
     NSArray *names = [config[@"sources"] isKindOfClass:NSArray.class] ? config[@"sources"] : [[NSFileManager.defaultManager contentsOfDirectoryAtPath:root error:nil] sortedArrayUsingSelector:@selector(compare:)];
     for (NSString *name in names) {
         NSString *path = projectPath(root, name);
-        if (!path || ![@[@"x", @"xm", @"m", @"mm", @"c", @"cpp"] containsObject:path.pathExtension.lowercaseString]) continue;
+        if (!path || ![@[@"x", @"xm", @"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"cp", @"c++"] containsObject:path.pathExtension.lowercaseString]) continue;
         BOOL directory = NO;
         if ([NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&directory] && !directory) [paths addObject:path];
     }
@@ -498,7 +498,7 @@ static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSStrin
         NSMutableArray *sources = [NSMutableArray array];
         NSMutableArray *plists = [NSMutableArray array];
         for (NSString *file in files) {
-            if ([@[@"x", @"xm", @"m", @"mm", @"c", @"cpp"] containsObject:file.pathExtension.lowercaseString]) [sources addObject:file];
+            if ([@[@"x", @"xm", @"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"cp", @"c++"] containsObject:file.pathExtension.lowercaseString]) [sources addObject:file];
             if ([file.pathExtension.lowercaseString isEqualToString:@"plist"]) [plists addObject:file];
         }
         NSArray *configuredSources = sourcePaths(dest);
@@ -747,7 +747,7 @@ static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSStrin
             if(!cpp&&[cStandards containsObject:config[@"cStandard"]])[arguments addObject:[@"-std=" stringByAppendingString:config[@"cStandard"]]];
             if (cpp) {
                 NSArray *standards=@[@"c++98",@"gnu++98",@"c++11",@"gnu++11",@"c++14",@"gnu++14",@"c++17",@"gnu++17",@"c++20",@"gnu++20"];
-                NSString *standard=[standards containsObject:config[@"cxxStandard"]]?config[@"cxxStandard"]:@"gnu++17";
+                NSString *standard=[standards containsObject:config[@"cxxStandard"]]?config[@"cxxStandard"]:@"gnu++17"; if([standard hasSuffix:@"++20"])standard=@"gnu++17";
                 [arguments addObjectsFromArray:@[[@"-std=" stringByAppendingString:standard], @"-stdlib=libc++", @"-fcxx-exceptions", @"-fexceptions"]];
                 [arguments insertObjects:@[@"-internal-isystem", [cppSDK stringByAppendingPathComponent:@"usr/include/c++/v1"]] atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(2, 2)]];
             }

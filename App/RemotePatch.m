@@ -437,7 +437,7 @@ static void ZSRemotePatchShowToast(NSString *text, BOOL spinning, float progress
     if (self.showProgress) {
         long long expected = task.response.expectedContentLength;
         float fraction = expected > 0 ? (float)self.data.length / (float)expected : -1;
-        ZSRemotePatchShowToast(ZSRemotePatchEnglish() ? @"Downloading internal patch…" : @"جارٍ تنزيل الرقعة الداخلية…",
+        ZSRemotePatchShowToast(ZSRemotePatchEnglish() ? @"Downloading internal updates…" : @"جارٍ تنزيل التحديثات الداخلية وإصلاحات للأخطاء…",
                                YES, fraction, NO);
     }
 }
@@ -491,14 +491,14 @@ static void ZSRemotePatchShowToast(NSString *text, BOOL spinning, float progress
     @synchronized (self) {
         if (ZSRemotePatchRefreshing) {
             if (completion) dispatch_async(dispatch_get_main_queue(), ^{
-                completion(NO, ZSRemotePatchEnglish() ? @"Patch check is already running." : @"فحص الرقعة يعمل الآن.");
+                completion(NO, ZSRemotePatchEnglish() ? @"Update check is already running." : @"فحص التحديثات الداخلية يعمل الآن.");
             });
             return;
         }
         ZSRemotePatchRefreshing = YES;
     }
     if (showProgress)
-        ZSRemotePatchShowToast(ZSRemotePatchEnglish() ? @"Checking for internal patch…" : @"جارٍ فحص الرقعة الداخلية…",
+        ZSRemotePatchShowToast(ZSRemotePatchEnglish() ? @"Checking for internal updates…" : @"جارٍ فحص التحديثات الداخلية وإصلاحات للأخطاء…",
                                YES, -1, NO);
 
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:ZSRemotePatchURL]
@@ -535,14 +535,14 @@ static void ZSRemotePatchShowToast(NSString *text, BOOL spinning, float progress
         }
         id object = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         if (object == NSNull.null || !object) {
-            finish(NO, english ? @"No internal patch is published." : @"لا توجد رقعة داخلية منشورة.", NO);
+            finish(NO, english ? @"No internal updates is published." : @"لا توجد تحديثات داخلية منشورة.", NO);
             return;
         }
         NSString *reason = nil;
         if (![object isKindOfClass:NSDictionary.class] || !ZSRemotePatchValidate(object, &reason)) {
             @synchronized (strongSelf) { ZSRemotePatchStatusCode = @"invalid"; }
             finish(NO, english ? @"The published patch is invalid and was ignored."
-                               : @"الرقعة المنشورة غير صالحة وتم تجاهلها.", YES);
+                               : @"التحديثات المنشورة غير صالحة وتم تجاهلها.", YES);
             return;
         }
         NSDictionary *patch = object;
@@ -551,36 +551,18 @@ static void ZSRemotePatchShowToast(NSString *text, BOOL spinning, float progress
         NSString *hash = ZSRemotePatchHash(data);
         NSInteger suppressed = [NSUserDefaults.standardUserDefaults integerForKey:@"ZSRemotePatchSuppressedVersion"];
 
-        if (patch[@"enabled"] && ![patch[@"enabled"] boolValue]) {
-            if (remoteVersion >= currentVersion && currentVersion > 0) {
-                NSString *currentPath = ZSRemotePatchPath(@"current.json");
-                NSString *previousPath = ZSRemotePatchPath(@"previous.json");
-                [NSFileManager.defaultManager removeItemAtPath:previousPath error:nil];
-                [NSFileManager.defaultManager moveItemAtPath:currentPath toPath:previousPath error:nil];
-                ZSRemotePatchSetCurrent(nil, nil, @"disabled");
-                finish(YES, english ? @"Internal patch disabled; bundled data restored."
-                                    : @"تم تعطيل الرقعة الداخلية واستعادة البيانات الأصلية.", YES);
-            } else {
-                finish(YES, english ? @"Internal patch is disabled." : @"الرقعة الداخلية معطلة.", NO);
-            }
-            return;
-        }
-        if (remoteVersion <= suppressed) {
-            finish(YES, english ? @"Rolled-back patch remains suppressed."
-                                : @"الرقعة التي تم الرجوع عنها ما زالت موقوفة.", NO);
-            return;
-        }
+        // Mandatory automatic updates: enabled=false never rolls back to bundled data.
         if (remoteVersion < currentVersion) {
             finish(YES, english ? @"A newer cached patch is already active."
-                                : @"توجد رقعة أحدث مفعلة من الكاش.", NO);
+                                : @"توجد تحديثات أحدث مفعلة.", NO);
             return;
         }
         if (remoteVersion == currentVersion) {
             if ([hash isEqual:ZSRemotePatchCurrentHash]) {
-                finish(YES, english ? @"Internal patch is up to date." : @"الرقعة الداخلية محدثة.", NO);
+                finish(YES, english ? @"Internal updates is up to date." : @"التحديثات الداخلية وإصلاحات للأخطاء محدثة.", NO);
             } else {
                 finish(NO, english ? @"Patch changed without increasing patchVersion; ignored."
-                                   : @"تغيرت الرقعة دون زيادة patchVersion؛ تم تجاهلها.", YES);
+                                   : @"تغيرت التحديثات دون زيادة patchVersion؛ تم تجاهلها.", YES);
             }
             return;
         }
@@ -589,7 +571,7 @@ static void ZSRemotePatchShowToast(NSString *text, BOOL spinning, float progress
         NSString *previousPath = ZSRemotePatchPath(@"previous.json");
         NSString *temporaryPath = ZSRemotePatchPath(@"candidate.json");
         if (![data writeToFile:temporaryPath options:NSDataWritingAtomic error:nil]) {
-            finish(NO, english ? @"Could not cache the patch." : @"تعذر حفظ الرقعة في الكاش.", YES);
+            finish(NO, english ? @"Could not cache the patch." : @"تعذر حفظ التحديثات الداخلية.", YES);
             return;
         }
         [NSFileManager.defaultManager removeItemAtPath:previousPath error:nil];
@@ -599,43 +581,23 @@ static void ZSRemotePatchShowToast(NSString *text, BOOL spinning, float progress
         if (![NSFileManager.defaultManager moveItemAtPath:temporaryPath toPath:currentPath error:&moveError]) {
             if ([NSFileManager.defaultManager fileExistsAtPath:previousPath])
                 [NSFileManager.defaultManager moveItemAtPath:previousPath toPath:currentPath error:nil];
-            finish(NO, english ? @"Could not activate the patch." : @"تعذر تفعيل الرقعة.", YES);
+            finish(NO, english ? @"Could not activate the patch." : @"تعذر تفعيل التحديثات الداخلية.", YES);
             return;
         }
         [NSUserDefaults.standardUserDefaults removeObjectForKey:@"ZSRemotePatchSuppressedVersion"];
         ZSRemotePatchSetCurrent(patch, hash, @"applied");
         NSString *message = english
-            ? [NSString stringWithFormat:@"Internal patch %ld applied.", (long)remoteVersion]
-            : [NSString stringWithFormat:@"تم تطبيق الرقعة الداخلية %ld.", (long)remoteVersion];
+            ? [NSString stringWithFormat:@"Internal updates %ld applied.", (long)remoteVersion]
+            : [NSString stringWithFormat:@"تم تطبيق التحديثات الداخلية %ld.", (long)remoteVersion];
         finish(YES, message, YES);
     };
     [[session dataTaskWithRequest:request] resume];
 }
 
 + (void)rollbackWithCompletion:(void (^)(BOOL, NSString *))completion {
-    ZSRemotePatchLoadCached();
     BOOL english = ZSRemotePatchEnglish();
-    NSInteger currentVersion = [self patchVersion];
-    NSString *currentPath = ZSRemotePatchPath(@"current.json");
-    NSString *previousPath = ZSRemotePatchPath(@"previous.json");
-    NSString *swapPath = ZSRemotePatchPath(@"rollback-swap.json");
-    NSFileManager *fm = NSFileManager.defaultManager;
-    [fm removeItemAtPath:swapPath error:nil];
-    BOOL hadCurrent = [fm fileExistsAtPath:currentPath];
-    BOOL hadPrevious = [fm fileExistsAtPath:previousPath];
-    if (hadCurrent) [fm moveItemAtPath:currentPath toPath:swapPath error:nil];
-    if (hadPrevious) [fm moveItemAtPath:previousPath toPath:currentPath error:nil];
-    if (hadCurrent) [fm moveItemAtPath:swapPath toPath:previousPath error:nil];
-    if (currentVersion > 0)
-        [NSUserDefaults.standardUserDefaults setInteger:currentVersion forKey:@"ZSRemotePatchSuppressedVersion"];
-    NSString *hash = nil;
-    NSDictionary *patch = ZSRemotePatchReadFile(@"current.json", &hash);
-    ZSRemotePatchSetCurrent(patch, hash, patch ? @"rolled-back" : @"bundled");
-    NSString *message = patch
-        ? (english ? @"Rolled back to the previous patch." : @"تم الرجوع إلى الرقعة السابقة.")
-        : (english ? @"Rolled back to bundled data." : @"تم الرجوع إلى البيانات الأصلية.");
-    ZSRemotePatchShowToast(message, NO, -1, YES);
-    if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(YES, message); });
+    NSString *message = english ? @"Internal updates are mandatory and cannot be rolled back." : @"التحديثات الداخلية إجبارية ولا يمكن الرجوع عنها.";
+    if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, message); });
 }
 
 + (NSInteger)patchVersion {
@@ -654,8 +616,8 @@ static void ZSRemotePatchShowToast(NSString *text, BOOL spinning, float progress
                 @"offline-cached": @"offline, using cache", @"invalid": @"invalid remote patch ignored"}
             : @{@"cached": @"من الكاش", @"applied": @"مطبقة", @"rolled-back": @"تم الرجوع",
                 @"offline-cached": @"بدون اتصال، من الكاش", @"invalid": @"رقعة بعيدة غير صالحة"};
-        return english ? [NSString stringWithFormat:@"Patch %ld · %@", (long)version, labels[status] ?: status]
-                       : [NSString stringWithFormat:@"رقعة %ld · %@", (long)version, labels[status] ?: status];
+        return english ? [NSString stringWithFormat:@"Update %ld · %@", (long)version, labels[status] ?: status]
+                       : [NSString stringWithFormat:@"تحديث %ld · %@", (long)version, labels[status] ?: status];
     }
     return english ? @"Bundled data" : @"البيانات الأصلية";
 }
