@@ -1,0 +1,68 @@
+name: Publish verified Zenith Studio Build 52 IPA
+
+on:
+  push:
+    branches:
+      - "publish/build-52-c1ca978"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download and verify Build 52 IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh run download 49165163846 --repo "$GITHUB_REPOSITORY" --name "Zenith-Studio-ipa" --dir dist
+          test -f dist/Zenith-Studio.ipa
+          test "$(find dist -type f | wc -l | tr -d ' ')" = "1"
+          test "$(stat -c %s dist/Zenith-Studio.ipa)" = "96163932"
+          echo "367a965e0f862c6a96c0e75bbe744f8bfcf515e2fed563a5a2831bd3299afa82  dist/Zenith-Studio.ipa" | sha256sum -c -
+          python3 - <<'PY'
+          import plistlib, zipfile
+          path = "dist/Zenith-Studio.ipa"
+          with zipfile.ZipFile(path) as z:
+              names = z.namelist()
+              assert not any((i.external_attr >> 16) & 0o170000 == 0o120000 for i in z.infolist()), "symlink found"
+              apps = sorted({n.split("/")[1] for n in names if n.startswith("Payload/") and len(n.split("/")) > 2 and n.split("/")[1].endswith(".app")})
+              assert apps == ["ZenithStudio.app"], apps
+              def bid(p):
+                  return plistlib.loads(z.read(p))["CFBundleIdentifier"]
+              assert bid("Payload/ZenithStudio.app/Info.plist") == "com.zenithstudio.app"
+              exts = {
+                  "Payload/ZenithStudio.app/PlugIns/LiveActivityExtension.appex/Info.plist": "com.zenithstudio.app.LiveActivity",
+                  "Payload/ZenithStudio.app/PlugIns/ShareExtension.appex/Info.plist": "com.zenithstudio.app.ShareExtension",
+              }
+              for p, expected in exts.items():
+                  assert bid(p) == expected, (p, bid(p))
+          print("Verified IPA structure and bundle identifiers")
+          PY
+      - name: Create verified GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "build-52-c1ca978" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release build-52-c1ca978 already exists"
+            exit 1
+          fi
+          cat > release-notes.md <<'EOF'
+          Zenith Studio Build 52
+
+          - Source commit: c1ca978aabc6459c4c6a7ba40873ad0df34563d8
+          - Build run: https://github.com/redalredglloicl-blip/Zenith-Studio/actions/runs/49165163846
+          - Asset: Zenith-Studio.ipa (direct IPA, unsigned)
+          - Size: 96163932 bytes
+          - SHA-256: 367a965e0f862c6a96c0e75bbe744f8bfcf515e2fed563a5a2831bd3299afa82
+          - App bundle ID: com.zenithstudio.app
+          - LiveActivity bundle ID: com.zenithstudio.app.LiveActivity
+          - ShareExtension bundle ID: com.zenithstudio.app.ShareExtension
+          EOF
+          gh release create "build-52-c1ca978" "dist/Zenith-Studio.ipa" --repo "$GITHUB_REPOSITORY" --target "c1ca978aabc6459c4c6a7ba40873ad0df34563d8" --title "Zenith Studio Build 52 (c1ca978)" --notes-file release-notes.md --latest
+          gh release view "build-52-c1ca978" --repo "$GITHUB_REPOSITORY" --json tagName,name,isDraft,isPrerelease,url,assets
