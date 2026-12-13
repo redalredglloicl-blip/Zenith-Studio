@@ -35,10 +35,10 @@ jobs:
               assert apps == ["ZenithStudio.app"], apps
               def bid(p):
                   return plistlib.loads(z.read(p))["CFBundleIdentifier"]
-              assert bid("Payload/ZenithStudio.app/Info.plist") == "com.zenithstudio.app"
+              assert bid("Payload/ZenithStudio.app/Info.plist") == "com.zenith.studio"
               exts = {
-                  "Payload/ZenithStudio.app/PlugIns/LiveActivityExtension.appex/Info.plist": "com.zenithstudio.app.LiveActivity",
-                  "Payload/ZenithStudio.app/PlugIns/ShareExtension.appex/Info.plist": "com.zenithstudio.app.ShareExtension",
+                  "Payload/ZenithStudio.app/PlugIns/ZenithStudioLiveActivity.appex/Info.plist": "com.zenith.studio.activity",
+                  "Payload/ZenithStudio.app/PlugIns/ZenithStudioShare.appex/Info.plist": "com.zenith.studio.share",
               }
               for p, expected in exts.items():
                   assert bid(p) == expected, (p, bid(p))
@@ -60,9 +60,9 @@ jobs:
           - Asset: Zenith-Studio.ipa (direct IPA, unsigned)
           - Size: 96163932 bytes
           - SHA-256: 367a965e0f862c6a96c0e75bbe744f8bfcf515e2fed563a5a2831bd3299afa82
-          - App bundle ID: com.zenithstudio.app
-          - LiveActivity bundle ID: com.zenithstudio.app.LiveActivity
-          - ShareExtension bundle ID: com.zenithstudio.app.ShareExtension
+          - App bundle ID: com.zenith.studio
+          - LiveActivity bundle ID: com.zenith.studio.activity
+          - ShareExtension bundle ID: com.zenith.studio.share
           EOF
           gh release create "build-52-c1ca978" "dist/Zenith-Studio.ipa" --repo "$GITHUB_REPOSITORY" --target "c1ca978aabc6459c4c6a7ba40873ad0df34563d8" --title "Zenith Studio Build 52 (c1ca978)" --notes-file release-notes.md --latest
           gh release view "build-52-c1ca978" --repo "$GITHUB_REPOSITORY" --json tagName,name,isDraft,isPrerelease,url,assets
