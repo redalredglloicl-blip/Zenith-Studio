@@ -1,0 +1,66 @@
+name: Publish build 42 release
+
+on:
+  push:
+    branches:
+      - publish/build-42-58c2229
+    paths:
+      - .github/workflows/publish-build-42.yml
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_RUN_ID: "49137856944"
+      SOURCE_COMMIT: "58c22298b1431c4843a943c7a91fff48bcf5f548"
+      EXPECTED_SIZE: "96169891"
+      EXPECTED_SHA256: "12821ae2572fc822dc1b077f9fcb832299838a5e48149aa1d3b269dda2377511"
+      RELEASE_TAG: "build-42-58c2229"
+    steps:
+      - name: Download verified build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Zenith-Studio-ipa
+          path: artifact
+          github-token: ${{ github.token }}
+          run-id: ${{ env.SOURCE_RUN_ID }}
+      - name: Verify IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f artifact/Zenith-Studio.ipa
+          actual_size=$(stat -c%s artifact/Zenith-Studio.ipa)
+          actual_sha=$(sha256sum artifact/Zenith-Studio.ipa | awk '{print $1}')
+          echo "size=$actual_size"
+          echo "sha256=$actual_sha"
+          test "$actual_size" = "$EXPECTED_SIZE"
+          test "$actual_sha" = "$EXPECTED_SHA256"
+          python3 -m zipfile -t artifact/Zenith-Studio.ipa
+      - name: Publish GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          ## Zenith Studio — Build 42
+
+          Default generated IPA builds to embedded SDK 16.4.
+
+          - Source branch: main
+          - Source commit: $SOURCE_COMMIT
+          - Source workflow run: https://github.com/${{ github.repository }}/actions/runs/$SOURCE_RUN_ID
+          - File: Zenith-Studio.ipa
+          - Size: $EXPECTED_SIZE bytes
+          - SHA-256: $EXPECTED_SHA256
+          EOF
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" artifact/Zenith-Studio.ipa --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$RELEASE_TAG" --title "Zenith Studio — Build 42 (58c2229)" --notes-file release-notes.md --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$RELEASE_TAG" artifact/Zenith-Studio.ipa --target "$SOURCE_COMMIT" --title "Zenith Studio — Build 42 (58c2229)" --notes-file release-notes.md --repo "$GITHUB_REPOSITORY"
+          fi
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url,tagName,isDraft,isPrerelease,assets
