@@ -29,7 +29,13 @@ import ActivityKit
         if #available(iOS 16.1, *) {
             guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
             if let existing = activity as? Activity<ZSBuildActivityAttributes> {
-                Task { await existing.end(nil, dismissalPolicy: .immediate) }
+                Task {
+                    if #available(iOS 16.2, *) {
+                        await existing.end(nil, dismissalPolicy: .immediate)
+                    } else {
+                        await existing.end(using: nil, dismissalPolicy: .immediate)
+                    }
+                }
             }
             let state = ZSBuildActivityAttributes.ContentState(
                 stage: stage, fraction: 0, elapsedSeconds: 0,
