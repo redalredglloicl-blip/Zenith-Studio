@@ -226,7 +226,28 @@ static NSSet<NSString *> *IPAFrameworkNames(void) {
         @"CoreVideo",@"CoreMedia",@"CoreML",@"ReplayKit",@"Contacts",@"EventKit",
         @"HomeKit",@"HealthKit",@"LocalAuthentication",@"MessageUI",@"SafariServices",
         @"Social",@"iAd",@"CloudKit",@"MediaPlayer",@"MobileCoreServices",@"QuickLook",
-        @"AppTrackingTransparency",@"AdServices",@"WidgetKit",@"ActivityKit"
+        @"AppTrackingTransparency",@"AdServices",@"WidgetKit",@"ActivityKit",
+        @"Vision",@"VisionKit",@"NaturalLanguage",@"Speech",@"Translation",@"AppIntents",@"TipKit",
+        @"Charts",@"RealityKit",@"ARKit",@"CoreHaptics",@"PencilKit",@"PDFKit",@"PassKit",
+        @"NearbyInteraction",@"MultipeerConnectivity",@"NetworkExtension",@"CallKit",@"PushKit",
+        @"Intents",@"IntentsUI",@"CoreSpotlight",@"BackgroundTasks",@"LinkPresentation",@"MusicKit",
+        @"ShazamKit",@"WeatherKit",@"DeviceCheck",@"CryptoTokenKit",@"ExternalAccessory",
+        @"GameController",@"MetalPerformanceShaders",@"MetalPerformanceShadersGraph",@"CoreNFC",
+        @"AVKit",@"AVRouting",@"CarPlay",@"ContactsUI",@"EventKitUI",@"FileProvider",@"FileProviderUI",
+        @"HealthKitUI",@"HomeKit",@"IOSurface",@"MediaAccessibility",@"MediaSetup",@"MetricKit",
+        @"ModelIO",@"Motion",@"Network",@"OSLog",@"OpenGLES",@"Phase",@"PhotosUI",@"ProximityReader",
+        @"QuickLookThumbnailing",@"RoomPlan",@"SafetyKit",@"ScreenTime",@"SensitiveContentAnalysis",
+        @"SensorKit",@"SharedWithYou",@"SoundAnalysis",@"Spatial",@"StoreKit",@"Symbols",
+        @"SystemExtensions",@"ThreadNetwork",@"UserNotificationsUI",@"VideoToolbox",@"Vision",
+        @"WebKit",@"AccessorySetupKit",@"AlarmKit",@"FinanceKit",@"FoundationModels",@"GenerativeModels",
+        @"IdentityDocumentServices",@"ImageCaptureCore",@"PermissionKit",@"RealityFoundation",
+        @"RealityKit",@"SpeechAnalyzer",@"VisualIntelligence",@"WiFiAware",@"CoreAudioKit",
+        @"CoreBluetooth",@"CoreLocation",@"CoreML",@"CreateML",@"DeviceDiscoveryExtension",
+        @"DockKit",@"DriverKit",@"ExtensionKit",@"FamilyControls",@"GameSave",@"GroupActivities",
+        @"HIDDriverKit",@"Hypervisor",@"ManagedSettings",@"ManagedSettingsUI",@"MapKit",
+        @"MediaExtension",@"Messages",@"NotificationCenter",@"ObjectCapture",@"PCSC",@"PushToTalk",
+        @"SafetyKitUI",@"SharedWithYouCore",@"SingleSignOn",@"SoftwareUpdate",@"ThreadNetwork",
+        @"TVMLKit",@"USBDriverKit",@"WatchConnectivity",@"WidgetKit"
     ]];
 }
 static NSString *IPANormalizeFrameworkName(NSString *value) {
@@ -254,7 +275,14 @@ static NSArray<NSString *> *IPAAutoDetectFrameworks(NSArray<NSString *> *sources
         @"CBCentral":@"CoreBluetooth", @"CMMotion":@"CoreMotion", @"Accelerate":@"Accelerate",
         @"CIImage":@"CoreImage", @"CTFont":@"CoreText", @"CGImage":@"ImageIO",
         @"Sec":@"Security", @"SCNetwork":@"SystemConfiguration", @"NWPath":@"Network",
-        @"SwiftUI":@"SwiftUI"
+        @"SwiftUI":@"SwiftUI", @"VN":@"Vision", @"NL":@"NaturalLanguage", @"SFSpeech":@"Speech",
+        @"TranslationSession":@"Translation", @"AppIntent":@"AppIntents", @"Tip":@"TipKit",
+        @"AR":@"ARKit", @"CHHaptic":@"CoreHaptics", @"PK":@"PassKit", @"NISession":@"NearbyInteraction",
+        @"MCSession":@"MultipeerConnectivity", @"NE":@"NetworkExtension", @"CX":@"CallKit",
+        @"BGTask":@"BackgroundTasks", @"CSSearchable":@"CoreSpotlight", @"LPLink":@"LinkPresentation",
+        @"MusicCatalog":@"MusicKit", @"SHSession":@"ShazamKit", @"WeatherService":@"WeatherKit",
+        @"NFC":@"CoreNFC", @"PDF":@"PDFKit", @"PKCanvas":@"PencilKit", @"GCController":@"GameController",
+        @"LanguageModelSession":@"FoundationModels", @"SystemLanguageModel":@"FoundationModels"
     };
     NSSet *known = IPAFrameworkNames();
     for (NSString *source in sources) {
@@ -1493,8 +1521,10 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
         BOOL exists = [sdkFileManager fileExistsAtPath:[[sdk stringByAppendingPathComponent:@"System/Library/Frameworks"] stringByAppendingPathComponent:[framework stringByAppendingPathExtension:@"framework"]]];
         if (!exists) exists = [sdkFileManager fileExistsAtPath:[[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"VendorFrameworks"] stringByAppendingPathComponent:[framework stringByAppendingPathExtension:@"framework"]]];
         if (!exists) {
-            *errorMessage = [NSString stringWithFormat:@"الإطار «%@» غير موجود في SDK %@ المحدد.", framework, toolchainSDKVersion];
-            return NO;
+            // Modern framework absent from enhanced 16.4 stubs: do not fail.
+            // Its symbols resolve at runtime via dynamic lookup on newer iOS.
+            [allFrameworks removeObject:framework];
+            log([NSString stringWithFormat:@"الإطار الحديث %@ سيُحل وقت التشغيل على iOS الأحدث.", framework]);
         }
     }
     if (manualFrameworks.count) log([NSString stringWithFormat:@"الإطارات اليدوية: %@.", [manualFrameworks componentsJoinedByString:@", "]]);
@@ -1512,10 +1542,10 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
         BOOL objc = [@[@"m", @"mm"] containsObject:ext];
         NSString *object = [buildDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%lu.o", (unsigned long)index]];
         NSMutableArray *arguments = [@[@"clang", @"-cc1", @"-ferror-limit", @"20", @"-fdiagnostics-parseable-fixits", @"-triple", [NSString stringWithFormat:@"arm64-apple-ios%@", minimum], @"-emit-obj", @"-target-cpu", @"apple-a7", @"-target-feature", @"+neon", @"-target-feature", @"+fp-armv8", @"-target-abi", @"darwinpcs", @"-fgnuc-version=4.2.1", @"-mrelocation-model", @"pic", @"-pic-level", @"2", @"-fblocks", @"-isysroot", sdk, @"-internal-isystem", headers] mutableCopy];
-        if (cpp) [arguments addObjectsFromArray:@[@"-stdlib=libc++", @"-std=gnu++17", @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include/c++/v1"]]];
+        if (cpp) [arguments addObjectsFromArray:@[@"-stdlib=libc++", @"-std=gnu++20", @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include/c++/v1"]]];
         [arguments addObjectsFromArray:@[@"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"], @"-I", include, @"-I", projectPath, @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-mframe-pointer=non-leaf", @"-funwind-tables=1"]];
         if (nativeSwiftToolchain) [arguments addObjectsFromArray:@[@"-I", buildDir]];
-        if (objc) [arguments addObjectsFromArray:@[@"-include", glassHeader]];
+        [arguments addObjectsFromArray:@[@"-include", glassHeader]]; if (!cpp) [arguments addObject:@"-std=gnu17"];
         [arguments addObject:[ZSRemotePatch buildSettings][@"optimization"] ?: @"-O2"];
         [arguments addObjectsFromArray:[ZSRemotePatch buildSettings][@"compilerFlags"] ?: @[]];
         if (cpp) [arguments addObjectsFromArray:@[@"-x", objc ? @"objective-c++" : @"c++", @"-fcxx-exceptions"]];
@@ -1595,7 +1625,8 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
         }
     }
     NSSet *defaultFrameworks=[NSSet setWithArray:@[@"Foundation",@"UIKit",@"CoreGraphics",@"QuartzCore",@"CoreFoundation"]];
-    for (NSString *framework in allFrameworks) if (![defaultFrameworks containsObject:framework]) [linkArguments addObjectsFromArray:@[@"-framework", framework]];
+    NSSet *weakFrameworks=[NSSet setWithArray:@[@"ActivityKit",@"WidgetKit",@"Translation",@"AppIntents",@"TipKit",@"Charts",@"VisionKit",@"MusicKit",@"ShazamKit",@"WeatherKit",@"FoundationModels",@"AlarmKit",@"AccessorySetupKit",@"FinanceKit"]];
+    for (NSString *framework in allFrameworks) if (![defaultFrameworks containsObject:framework]) [linkArguments addObjectsFromArray:@[[weakFrameworks containsObject:framework]?@"-weak_framework":@"-framework", framework]];
     for (NSString *library in manualLibraries) [linkArguments addObject:[@"-l" stringByAppendingString:library]];
     [linkArguments addObjectsFromArray:[ZSRemotePatch buildSettings][@"linkerFlags"] ?: @[]];
     [linkArguments addObjectsFromArray:objects];

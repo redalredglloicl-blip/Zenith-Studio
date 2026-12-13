@@ -55,6 +55,7 @@ BOOL TMCSDKIsInstalled(NSBundle *bundle,NSString *cacheRoot,NSString *version){
 }
 BOOL TMCWriteEnhancedSDKHeader(NSString *path, NSError **error){
  NSString *header=@"#pragma once\n"
+ "#undef __IPHONE_OS_VERSION_MAX_ALLOWED\n#define __IPHONE_OS_VERSION_MAX_ALLOWED 260000\n"
  "#if defined(__OBJC__)\n"
  "#import <UIKit/UIKit.h>\n"
  "#undef __IPHONE_OS_VERSION_MAX_ALLOWED\n#define __IPHONE_OS_VERSION_MAX_ALLOWED 260000\n"
@@ -83,6 +84,33 @@ BOOL TMCWriteEnhancedSDKHeader(NSString *path, NSError **error){
  "+(nonnull instancetype)capsuleCornerConfiguration;\n@end\n"
  "__attribute__((availability(ios,introduced=26.0))) @interface UIView(ZenithEnhancedSDK)\n"
  "@property(nonatomic,strong,nullable)UICornerConfiguration *cornerConfiguration;\n@end\n"
+
+ "#if defined(__OBJC__)\n"
+ "// iOS 17-26 essentials absent from 16.4 headers; runtime-resolved.\n"
+ "__attribute__((availability(ios,introduced=17.0))) @interface UIContentUnavailableConfiguration:NSObject\n"
+ "+(nonnull instancetype)emptyConfiguration; +(nonnull instancetype)searchConfiguration; +(nonnull instancetype)loadingConfiguration;\n"
+ "@property(nonatomic,copy,nullable)NSString *text; @property(nonatomic,copy,nullable)NSString *secondaryText;\n"
+ "@property(nonatomic,strong,nullable)UIImage *image; @property(nonatomic,strong,nullable)UIButtonConfiguration *button;\n@end\n"
+ "__attribute__((availability(ios,introduced=17.0))) @interface UIViewController(ZenithEnhancedSDK17)\n"
+ "@property(nonatomic,strong,nullable)UIContentUnavailableConfiguration *contentUnavailableConfiguration;\n@end\n"
+ "__attribute__((availability(ios,introduced=17.0))) @interface UIScrollView(ZenithEnhancedSDK17)\n"
+ "@property(nonatomic)BOOL automaticallyAdjustsScrollIndicatorInsets;\n@end\n"
+ "__attribute__((availability(ios,introduced=18.0))) @interface UITab:NSObject\n"
+ "- (nonnull instancetype)initWithTitle:(nonnull NSString *)title image:(nullable UIImage *)image identifier:(nonnull NSString *)identifier viewControllerProvider:(nonnull UIViewController * _Nonnull (^)(UITab * _Nonnull))provider;\n"
+ "@property(nonatomic,copy,readonly,nonnull)NSString *title; @property(nonatomic,strong,readonly,nullable)UIImage *image;\n"
+ "@property(nonatomic,copy,readonly,nonnull)NSString *identifier; @property(nonatomic,strong,nullable)UIViewController *viewController;\n@end\n"
+ "__attribute__((availability(ios,introduced=18.0))) @interface UITabBarController(ZenithEnhancedSDK18)\n"
+ "@property(nonatomic,copy,nonnull)NSArray<UITab *> *tabs; @property(nonatomic,strong,nullable)UITab *selectedTab;\n@end\n"
+ "__attribute__((availability(ios,introduced=26.0))) @interface UISearchTab:UITab\n@end\n"
+ "__attribute__((availability(ios,introduced=26.0))) @interface UIView(ZenithEnhancedSDK26)\n"
+ "@property(nonatomic)BOOL prefersGlassEffect;\n@end\n"
+ "__attribute__((availability(ios,introduced=26.0))) @interface UINavigationBar(ZenithEnhancedSDK26)\n"
+ "@property(nonatomic)BOOL prefersLargeTitleGlassBackground;\n@end\n"
+ "__attribute__((availability(ios,introduced=26.0))) @interface UITabBar(ZenithEnhancedSDK26)\n"
+ "@property(nonatomic)BOOL minimizesOnScroll;\n@end\n"
+ "#endif\n"
+ "#ifndef __IPHONE_17_0\n#define __IPHONE_17_0 170000\n#endif\n"
+ "#ifndef __IPHONE_18_0\n#define __IPHONE_18_0 180000\n#endif\n"
  "#endif\n";
  return [header writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:error];
 }
