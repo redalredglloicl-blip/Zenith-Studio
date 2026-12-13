@@ -1,0 +1,40 @@
+name: Run roundtrip patch 7
+on:
+  push:
+    branches: [fix/github-roundtrip]
+    paths: ['.github/workflows/run-roundtrip-patch7.yml']
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/github-roundtrip
+          fetch-depth: 0
+      - name: Apply code patch only
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, textwrap
+          t=pathlib.Path('.github/workflows/run-roundtrip-patch6.yml').read_text(encoding='utf-8')
+          start=re.search(r'run: \|\n',t).end()
+          script=textwrap.dedent(t[start:])
+          fixer="""python3 - <<'FIX'
+          import pathlib, re
+          p=pathlib.Path('/tmp/patch.py')
+          s=p.read_text(encoding='utf-8')
+          pat=r"s=rep\\(s,' *NSString \\*relative=files\\[index\\].*?'upload-blob-data'\\)"
+          repl="s=regex(s,r'^ *NSString \\\\*relative=files\\\\[index\\\\];index\\\\+\\\\+;\\\\n *NSData \\\\*data=\\\\[NSData dataWithContentsOfFile:\\\\[path stringByAppendingPathComponent:relative\\\\]\\\\];$','    NSString *relative=files[index][@\\\"path\\\"];NSString *fileMode=files[index][@\\\"mode\\\"];NSString *linkTarget=files[index][@\\\"linkTarget\\\"];index++;\\\\n    NSData *data=linkTarget?[linkTarget dataUsingEncoding:NSUTF8StringEncoding]:IPAReadRegularFile([path stringByAppendingPathComponent:relative]);','upload-blob-data')"
+          s2,n=re.subn(pat,lambda m:repl,s,count=1,flags=re.S)
+          assert n==1, 'upload blob rep call not found in patch.py'
+          p.write_text(s2,encoding='utf-8')
+          print('patch.py upload blob anchor made regex-tolerant')
+          FIX
+          """
+          assert 'python3 /tmp/patch.py' in script
+          script=script.replace('python3 /tmp/patch.py',fixer+'python3 /tmp/patch.py',1)
+          pathlib.Path('/tmp/run6.sh').write_text(script,encoding='utf-8')
+          print('prepared run6 script with fixer')
+          PY
+          bash -e /tmp/run6.sh
