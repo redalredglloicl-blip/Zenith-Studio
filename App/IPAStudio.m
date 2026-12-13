@@ -50,7 +50,7 @@ static NSString *IPAConfigString(NSDictionary *config, NSString *key, NSString *
     return [value isKindOfClass:NSString.class] && [IPATrim(value) length] ? IPATrim(value) : fallback;
 }
 static BOOL IPAIsNativeSourceExtension(NSString *extension) {
-    return [@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"C"] containsObject:extension];
+    return [@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"cp", @"c++"] containsObject:extension.lowercaseString];
 }
 static NSString *IPATemplatePath(NSString *language, NSString *file) {
     return [[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"IPATemplates"] stringByAppendingPathComponent:[language stringByAppendingPathComponent:file]];
@@ -1257,17 +1257,17 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     NSString *ipaName = [executableName stringByAppendingPathExtension:@"ipa"];
     NSString *finalIPA = [outputDir stringByAppendingPathComponent:ipaName];
     [fm removeItemAtPath:finalIPA error:nil];
-    NSSet *extensions = [NSSet setWithArray:@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"C", @"swift", @"dart", @"js", @"mjs", @"json", @"html", @"css", @"txt", @"png", @"jpg", @"jpeg", @"gif", @"webp", @"svg"]];
+    NSSet *extensions = [NSSet setWithArray:@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"cp", @"c++", @"swift", @"dart", @"js", @"mjs", @"json", @"html", @"css", @"txt", @"png", @"jpg", @"jpeg", @"gif", @"webp", @"svg"]];
     NSMutableArray<NSString *> *sources = [NSMutableArray array];
     NSMutableArray<NSString *> *languageSources = [NSMutableArray array];
     NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:projectPath];
     NSString *relative = nil;
     while ((relative = [enumerator nextObject])) {
-        if ([relative hasPrefix:@".ipa-build/"] || [relative hasPrefix:@"Output/"] || [relative hasPrefix:@"Resources/"] || [relative hasPrefix:@".git/"]) continue;
+        NSArray<NSString *> *relativeParts = relative.pathComponents; if ([relativeParts containsObject:@".ipa-build"] || [relativeParts containsObject:@"Output"] || [relativeParts containsObject:@".git"]) { [enumerator skipDescendants]; continue; }
         NSString *full = [projectPath stringByAppendingPathComponent:relative];
         NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
         if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
-        NSString *extension = full.pathExtension;
+        NSString *extension = full.pathExtension.lowercaseString;
         if (![extensions containsObject:extension]) continue;
         if (IPAIsNativeSourceExtension(extension)) {
             if (usesJavaScriptCoreHost || nativeSwiftToolchain) {

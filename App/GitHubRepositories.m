@@ -195,6 +195,22 @@ static BOOL IPAValidBranch(NSString *s){return s.length&&s.length<200&&![s conta
     next=[^{ __attribute__((objc_precise_lifetime)) void(^keepAlive)(void)=next;
      if(index>=entries.count){
       next=nil;
+      // Unwrap a single nested project root (repo/ProjectName/...) so
+      // sources and IPAProject.json land at the project root.
+      {
+       NSSet *srcExt=[NSSet setWithArray:@[@"m",@"mm",@"c",@"cpp",@"cc",@"cxx",@"cp",@"c++",@"swift",@"dart",@"js",@"mjs"]];
+       BOOL rootHas=NO; NSDirectoryEnumerator *rootEn=[fm enumeratorAtPath:stage]; NSString *rootRel;
+       while((rootRel=[rootEn nextObject])){if([rootRel isEqual:@"IPAProject.json"]||[srcExt containsObject:rootRel.pathExtension.lowercaseString]){if(rootRel.pathComponents.count<=2){rootHas=YES;break;}}}
+       if(!rootHas){
+        NSArray *children=[fm contentsOfDirectoryAtPath:stage error:nil]?:@[];
+        NSMutableArray *dirs=[NSMutableArray array];
+        for(NSString *child in children){BOOL isDir=NO;if([fm fileExistsAtPath:[stage stringByAppendingPathComponent:child] isDirectory:&isDir]&&isDir&&![child hasPrefix:@"."])[dirs addObject:child];}
+        if(dirs.count==1){
+         NSString *inner=[stage stringByAppendingPathComponent:dirs.firstObject];
+         for(NSString *child in [fm contentsOfDirectoryAtPath:inner error:nil]?:@[]){
+          NSString *dest=[stage stringByAppendingPathComponent:child];
+          if(![fm fileExistsAtPath:dest])[fm moveItemAtPath:[inner stringByAppendingPathComponent:child] toPath:dest error:nil];}
+         [fm removeItemAtPath:inner error:nil];}}}
       NSData *oldConfigData=[NSData dataWithContentsOfFile:[path stringByAppendingPathComponent:@"IPAProject.json"]];
       NSDictionary *oldConfig=oldConfigData?[NSJSONSerialization JSONObjectWithData:oldConfigData options:0 error:nil]:nil;
       NSString *stageConfigPath=[stage stringByAppendingPathComponent:@"IPAProject.json"];
