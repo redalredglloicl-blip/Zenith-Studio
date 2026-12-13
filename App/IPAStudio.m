@@ -1,4 +1,5 @@
 #import "IPAStudio.h"
+#import "ArchiveImport.h"
 #import "SDKResources.h"
 #import "GitHubRepositories.h"
 #import "IPAProEditor.h"
@@ -791,7 +792,155 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 - (void)createFile{ [self createEntryFolder:NO]; }
 - (void)createFolder{ [self createEntryFolder:YES]; }
 - (void)importFile{UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc]initForOpeningContentTypes:@[UTTypeItem] asCopy:YES];picker.delegate=self;picker.allowsMultipleSelection=YES;[self presentViewController:picker animated:YES completion:nil];}
-- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls{for(NSURL *url in urls){NSString *name=url.lastPathComponent;if(![self validEntryName:name])continue;NSString *dest=[self pathForEntry:name];if([NSFileManager.defaultManager fileExistsAtPath:dest]){IPAShowAlert(self,@"موجود مسبقاً",[NSString stringWithFormat:@"%@ موجود في المجلد الحالي.",name]);continue;}NSError *error=nil;if(![NSFileManager.defaultManager copyItemAtURL:url toURL:[NSURL fileURLWithPath:dest] error:&error])IPAShowAlert(self,@"تعذر الاستيراد",error.localizedDescription?:@"");}[self reload];}
+- (BOOL)isArchiveFileName:(NSString *)name {
+    NSString *lower = name.lowercaseString;
+    for (NSString *suffix in @[@".zip", @".7z", @".rar", @".tar", @".tgz", @".tbz", @".tbz2", @".txz", @".cpio", @".deb", @".ipa", @".jar", @".war", @".ear", @".apk", @".xar", @".cab", @".lha", @".lzh", @".gz", @".bz2", @".xz", @".lzma", @".z"])
+        if ([lower hasSuffix:suffix]) return YES;
+    return NO;
+}
+- (void)removeImportedArchiveCopy:(NSURL *)url {
+    // The picker was opened with asCopy:YES, so this deletes only the
+    // temporary copy handed to the app, never the user's original file.
+    NSString *path = url.path.stringByStandardizingPath;
+    NSString *temporary = NSTemporaryDirectory().stringByStandardizingPath;
+    if ([path hasPrefix:[temporary stringByAppendingString:@"/"]] || [path containsString:@"/Documents/Inbox/"])
+        [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+}
+- (void)copyImportedFile:(NSURL *)url messages:(NSMutableArray<NSString *> *)messages {
+    NSString *name = url.lastPathComponent;
+    NSString *dest = [self pathForEntry:name];
+    if ([NSFileManager.defaultManager fileExistsAtPath:dest]) {
+        [messages addObject:[NSString stringWithFormat:@"%@ موجود في المجلد الحالي.", name]];
+        return;
+    }
+    NSError *error = nil;
+    if (![NSFileManager.defaultManager copyItemAtURL:url toURL:[NSURL fileURLWithPath:dest] error:&error])
+        [messages addObject:[NSString stringWithFormat:@"تعذر استيراد %@: %@", name, error.localizedDescription ?: @"خطأ غير معروف"]];
+}
+- (void)collectExtractedConflictsFrom:(NSString *)source into:(NSString *)destination relative:(NSString *)relative conflicts:(NSMutableArray<NSString *> *)conflicts {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *name in [fm contentsOfDirectoryAtPath:source error:nil] ?: @[]) {
+        NSString *childRelative = relative.length ? [relative stringByAppendingPathComponent:name] : name;
+        NSString *childSource = [source stringByAppendingPathComponent:name];
+        NSString *childDestination = [destination stringByAppendingPathComponent:name];
+        NSDictionary *sourceAttributes = [fm attributesOfItemAtPath:childSource error:nil];
+        BOOL sourceIsDirectory = [sourceAttributes[NSFileType] isEqualToString:NSFileTypeDirectory];
+        if (![self validEntryName:name] || [sourceAttributes[NSFileType] isEqualToString:NSFileTypeSymbolicLink] ||
+            (!relative.length && !self.currentFolder.length && [@[@"IPAProject.json", @".ipa-build", @"Output"] containsObject:name])) {
+            [conflicts addObject:childRelative];
+            continue;
+        }
+        BOOL destinationIsDirectory = NO;
+        if ([fm fileExistsAtPath:childDestination isDirectory:&destinationIsDirectory]) {
+            if (sourceIsDirectory && destinationIsDirectory)
+                [self collectExtractedConflictsFrom:childSource into:childDestination relative:childRelative conflicts:conflicts];
+            else
+                [conflicts addObject:childRelative];
+        }
+    }
+}
+- (BOOL)mergeExtractedFrom:(NSString *)source into:(NSString *)destination error:(NSError **)error {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:source error:error];
+    if (!names) return NO;
+    for (NSString *name in names) {
+        NSString *childSource = [source stringByAppendingPathComponent:name];
+        NSString *childDestination = [destination stringByAppendingPathComponent:name];
+        BOOL sourceIsDirectory = NO, destinationIsDirectory = NO;
+        [fm fileExistsAtPath:childSource isDirectory:&sourceIsDirectory];
+        BOOL destinationExists = [fm fileExistsAtPath:childDestination isDirectory:&destinationIsDirectory];
+        if (sourceIsDirectory && destinationExists && destinationIsDirectory) {
+            if (![self mergeExtractedFrom:childSource into:childDestination error:error]) return NO;
+        } else if (![fm moveItemAtPath:childSource toPath:childDestination error:error]) {
+            return NO;
+        }
+    }
+    return YES;
+}
+- (void)extractImportedArchive:(NSURL *)url password:(NSString *)password attempts:(NSUInteger)attempts messages:(NSMutableArray<NSString *> *)messages completion:(void (^)(void))completion {
+    NSString *destination = [self currentDirectoryPath];
+    NSString *staging = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"IPAImport-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    BOOL isDeb = [url.lastPathComponent.lowercaseString hasSuffix:@".deb"];
+    __weak typeof(self) weakSelf = self;
+    __strong typeof(self) retainedSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        __strong typeof(weakSelf) strongSelf = retainedSelf;
+        NSError *error = nil;
+        BOOL ok = isDeb ? TMCExtractDebPackage(url, [NSURL fileURLWithPath:staging], nil, nil, &error)
+                        : TMCExtractArchive(url, [NSURL fileURLWithPath:staging], password, nil, nil, &error);
+        NSString *failure = nil;
+        if (ok && ![NSFileManager.defaultManager contentsOfDirectoryAtPath:staging error:nil].count) {
+            ok = NO;
+            failure = @"الملف المضغوط فارغ.";
+        }
+        if (ok) {
+            NSMutableArray<NSString *> *conflicts = [NSMutableArray array];
+            [strongSelf collectExtractedConflictsFrom:staging into:destination relative:@"" conflicts:conflicts];
+            if (conflicts.count) {
+                ok = NO;
+                NSArray<NSString *> *shown = [conflicts subarrayWithRange:NSMakeRange(0, MIN(conflicts.count, (NSUInteger)5))];
+                failure = [NSString stringWithFormat:@"لم يُفك ضغط %@ لأن هذه العناصر موجودة أو غير صالحة: %@", url.lastPathComponent, [shown componentsJoinedByString:@"، "]];
+            } else if (![strongSelf mergeExtractedFrom:staging into:destination error:&error]) {
+                ok = NO;
+            }
+        }
+        [NSFileManager.defaultManager removeItemAtPath:staging error:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!strongSelf) return;
+            if (ok) {
+                // Keep only the extracted contents; the archive copy is deleted.
+                [strongSelf removeImportedArchiveCopy:url];
+                [strongSelf reload];
+                completion();
+                return;
+            }
+            if (error.code == TMCArchivePassword && attempts < 3) {
+                UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"كلمة مرور الملف المضغوط" message:url.lastPathComponent preferredStyle:UIAlertControllerStyleAlert];
+                [alert addTextFieldWithConfigurationHandler:^(UITextField *field) { field.secureTextEntry = YES; field.placeholder = @"كلمة المرور"; }];
+                [alert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) { completion(); }]];
+                [alert addAction:[UIAlertAction actionWithTitle:@"فك الضغط" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                    [strongSelf extractImportedArchive:url password:alert.textFields.firstObject.text attempts:attempts + 1 messages:messages completion:completion];
+                }]];
+                [strongSelf presentViewController:alert animated:YES completion:nil];
+                return;
+            }
+            [messages addObject:failure ?: [NSString stringWithFormat:@"تعذر فك ضغط %@: %@", url.lastPathComponent, error.localizedDescription ?: @"خطأ غير معروف"]];
+            completion();
+        });
+    });
+}
+- (void)processImportedURLs:(NSArray<NSURL *> *)urls index:(NSUInteger)index messages:(NSMutableArray<NSString *> *)messages {
+    if (index >= urls.count) {
+        [self reload];
+        if (messages.count) IPAShowAlert(self, @"الاستيراد", [messages componentsJoinedByString:@"\n"]);
+        return;
+    }
+    NSURL *url = urls[index];
+    __weak typeof(self) weakSelf = self;
+    void (^next)(void) = ^{ [weakSelf processImportedURLs:urls index:index + 1 messages:messages]; };
+    if (![self validEntryName:url.lastPathComponent]) {
+        [messages addObject:[NSString stringWithFormat:@"اسم غير صالح: %@", url.lastPathComponent ?: @""]];
+        next();
+        return;
+    }
+    if (![self isArchiveFileName:url.lastPathComponent]) {
+        [self copyImportedFile:url messages:messages];
+        next();
+        return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"هل تريد فك ضغط الملف؟" message:url.lastPathComponent preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"نعم" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        [weakSelf extractImportedArchive:url password:nil attempts:0 messages:messages completion:next];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"لا" style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
+        [weakSelf copyImportedFile:url messages:messages];
+        next();
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    [self processImportedURLs:urls index:0 messages:[NSMutableArray array]];
+}
 - (void)viewDidLoad {
     [super viewDidLoad]; self.title = @"ملفات المشروع";
     UIMenu *menu=[UIMenu menuWithTitle:@"" children:@[[UIAction actionWithTitle:@"إنشاء ملف" image:[UIImage systemImageNamed:@"doc.badge.plus"] identifier:nil handler:^(__kindof UIAction *action){[self createFile];}],[UIAction actionWithTitle:@"إنشاء مجلد" image:[UIImage systemImageNamed:@"folder.badge.plus"] identifier:nil handler:^(__kindof UIAction *action){[self createFolder];}],[UIAction actionWithTitle:@"استيراد" image:[UIImage systemImageNamed:@"square.and.arrow.down"] identifier:nil handler:^(__kindof UIAction *action){[self importFile];}]]];self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc]initWithBarButtonSystemItem:UIBarButtonSystemItemAdd menu:menu];self.navigationItem.rightBarButtonItem.accessibilityLabel=@"إنشاء ملف أو مجلد أو استيراد";if(self.currentFolder.length)self.title=self.currentFolder.lastPathComponent;

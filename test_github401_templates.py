@@ -32,5 +32,9 @@ class GitHub401TemplatesTest(unittest.TestCase):
  def test_tab_icons(self):
   s=read("App/Studio.m")
   self.assertIn("CGSizeMake(28,28)",s);self.assertIn("ZenithFillPolygon",s);self.assertIn("CGRectMake(2.5,2.5,23,23)",s)
+ def test_ipa_archive_import_prompt(self):
+  s=read("App/IPAStudio.m")
+  for marker in ['#import "ArchiveImport.h"',"isArchiveFileName","هل تريد فك ضغط الملف؟",'@"نعم"','@"لا"',"TMCExtractArchive","TMCExtractDebPackage","removeImportedArchiveCopy","collectExtractedConflictsFrom","mergeExtractedFrom","processImportedURLs","TMCArchivePassword"]: self.assertIn(marker,s,marker)
+  for suffix in ['@".zip"','@".7z"','@".rar"','@".tar"','@".gz"','@".bz2"','@".xz"']: self.assertIn(suffix,s,suffix)
 
 if __name__=="__main__": unittest.main()
