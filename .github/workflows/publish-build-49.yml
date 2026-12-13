@@ -26,7 +26,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}" > run.json
           test "$(jq -r .head_sha run.json)" = "$SOURCE_SHA"
           test "$(jq -r .head_branch run.json)" = "main"
@@ -39,9 +39,9 @@ jobs:
           test "$(sha256sum artifact/Zenith-Studio.ipa | cut -d' ' -f1)" = "$EXPECTED_SHA256"
           unzip -t artifact/Zenith-Studio.ipa >/dev/null
           unzip -Z1 artifact/Zenith-Studio.ipa > ipa-files.txt
-          grep -Fxq 'Payload/Zenith-Studio.app/Zenith-Studio' ipa-files.txt
-          grep -Fxq 'Payload/Zenith-Studio.app/PlugIns/ShareExtension.appex/ShareExtension' ipa-files.txt
-          grep -Fxq 'Payload/Zenith-Studio.app/Info.plist' ipa-files.txt
+          grep -Fxq 'Payload/ZenithStudio.app/Info.plist' ipa-files.txt
+          grep -Fxq 'Payload/ZenithStudio.app/PlugIns/ZenithStudioShare.appex/Info.plist' ipa-files.txt
+          grep -Fxq 'Payload/ZenithStudio.app/PlugIns/ZenithStudioLiveActivity.appex/Info.plist' ipa-files.txt
 
       - name: Publish direct IPA release
         env:
@@ -55,7 +55,7 @@ jobs:
           Direct asset: Zenith-Studio.ipa
           Size: 96162659 bytes
           SHA-256: efcd28f18f790d5631012179afa79e59412a83508faccd237fcf1d0840129548
-          Verified: source run, commit, branch, success, file size, SHA-256, ZIP integrity, app executable, ShareExtension executable, and Info.plist.
+          Verified: source run, commit, branch, success, file size, SHA-256, ZIP integrity, app bundle, Share extension bundle, and Live Activity extension bundle.
           NOTES
           gh release create "$RELEASE_TAG" \
             artifact/Zenith-Studio.ipa \
