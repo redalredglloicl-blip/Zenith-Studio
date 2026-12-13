@@ -1106,57 +1106,11 @@ static uint32_t IPAEncodeMachOVersion(NSString *version) {
     return (major << 16) | ((minor & 0xff) << 8) | (patch & 0xff);
 }
 
-// Zenith enhanced SDK: the downloadable SDK 26 sysroot and even
-// -platform_version ios <min> 26.0 during LLD linking produced apps that
-// crash after signing (build 43), while the embedded SDK 16.4 path opens
-// on device (Yy.ipa). So an SDK 26 / Liquid Glass build is compiled and
-// linked entirely with the stable embedded 16.4 toolchain, Glass class
-// declarations are injected for Objective-C, iOS 26-only symbols resolve
-// by dynamic lookup at runtime, and only after linking is the recorded
-// linked-on SDK raised to 26.0 (LC_BUILD_VERSION.sdk here, DTSDKName in
-// Info.plist) so iOS enables the Liquid Glass appearance. The minimum OS
-// is never touched.
-static BOOL IPAPatchLinkedSDKVersion(NSString *path, NSString *sdkVersion, NSString *minimum, NSString **errorMessage) {
-    NSMutableData *data = [NSMutableData dataWithContentsOfFile:path];
-    if (data.length < sizeof(struct mach_header_64)) {
-        if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج ناقص أو غير صالح.";
-        return NO;
-    }
-    uint8_t *bytes = data.mutableBytes;
-    struct mach_header_64 header;
-    memcpy(&header, bytes, sizeof(header));
-    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 || header.filetype != MH_EXECUTE) {
-        if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج ليس تطبيق arm64 صالحاً.";
-        return NO;
-    }
-    uint32_t expectedMinimum = IPAEncodeMachOVersion(minimum);
-    NSUInteger offset = sizeof(header);
-    for (uint32_t index = 0; index < header.ncmds; index++) {
-        if (offset > data.length || data.length - offset < sizeof(struct load_command)) break;
-        struct load_command command;
-        memcpy(&command, bytes + offset, sizeof(command));
-        if (command.cmdsize < sizeof(command) || command.cmdsize > data.length - offset) break;
-        if (command.cmd == LC_BUILD_VERSION && command.cmdsize >= sizeof(struct build_version_command)) {
-            struct build_version_command build;
-            memcpy(&build, bytes + offset, sizeof(build));
-            if (build.platform != PLATFORM_IOS || build.minos != expectedMinimum) {
-                if (errorMessage) *errorMessage = @"تعذر رفع SDK التطبيق إلى 26.0 مع الحفاظ على أقل iOS.";
-                return NO;
-            }
-            build.sdk = IPAEncodeMachOVersion(sdkVersion);
-            memcpy(bytes + offset, &build, sizeof(build));
-            NSError *error = nil;
-            if (![data writeToFile:path options:NSDataWritingAtomic error:&error]) {
-                if (errorMessage) *errorMessage = [NSString stringWithFormat:@"تعذر رفع SDK التطبيق إلى 26.0: %@", error.localizedDescription ?: @"خطأ غير معروف"];
-                return NO;
-            }
-            return YES;
-        }
-        offset += command.cmdsize;
-    }
-    if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج لا يحتوي LC_BUILD_VERSION لرفع SDK إلى 26.0.";
-    return NO;
-}
+// Zenith enhanced SDK: generated apps keep the explicit SDK 16.4 stamp
+// (LC_BUILD_VERSION.sdk and DTSDKName=iphoneos16.4) exactly like the
+// device-verified Yy.ipa. No SDK 26 stamp is applied after linking;
+// Liquid Glass / iOS 26 symbols are used only through injected
+// declarations, dynamic lookup and runtime availability fallback.
 static BOOL IPAValidateGeneratedExecutable(NSString *path, NSString *expectedSDKVersion, NSString *expectedMinimum, NSString **errorMessage) {
     NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
     if (data.length < sizeof(struct mach_header_64)) {
@@ -1501,12 +1455,12 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     }
     NSMutableDictionary *sdkConfig = [config mutableCopy]; sdkConfig[@"deploymentTarget"] = minimum; sdkConfig[@"sdkVersion"] = @"16.4";
     // Sole base: Zenith enhanced SDK 16.4 with iOS 26 essentials.
-    // Compilation/linking use only embedded 16.4; Glass declarations are
-    // injected, iOS 26 symbols resolve by dynamic lookup, and the recorded
-    // linked-on SDK is stamped 26.0 after linking for Liquid Glass.
+    // Compilation/linking use only embedded 16.4 and the recorded SDK
+    // stamp stays 16.4; Glass declarations are injected and iOS 26 symbols
+    // resolve by dynamic lookup with runtime fallback only.
     NSDictionary *sdkSettings = TMCSDKBuildSettings(sdkConfig, NSUserDefaults.standardUserDefaults, &error);
     if (!sdkSettings) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز إعدادات SDK: %@", error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
-    NSString *sdkVersion = @"26.0"; // recorded/stamped only, never a toolchain
+    NSString *sdkVersion = @"16.4"; // explicit stamp, like working Yy.ipa
     if ([sdkSettings[@"deploymentTarget"] isKindOfClass:NSString.class]) minimum = sdkSettings[@"deploymentTarget"];
     NSString *toolchainSDKVersion = @"16.4";
     NSString *cacheRoot = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
@@ -1653,10 +1607,7 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
         if (!IPAConvertLegacyFixupsToChained(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
         log(@"تم تحويل إصلاحات dyld إلى chained fixups مثل بناء Apple.");
     }
-    {
-        if (!IPAPatchLinkedSDKVersion(executablePath, sdkVersion, minimum, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
-        log(@"تم ختم التطبيق SDK 26.0 بعد الربط لدعم Liquid Glass، مع الحفاظ على أقل iOS.");
-    }
+    log(@"ختم SDK التطبيق 16.4 صريح مثل النسخة الشغالة، وGlass بالبحث الديناميكي وقت التشغيل.");
     if (!IPAReserveCodeSignatureSpace(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     log(@"تم حجز مساحة توقيع كاملة داخل الملف التنفيذي حتى يكتب الموقّع الاستحقاقات والتوقيع الحقيقي.");
     if (!IPAValidateGeneratedExecutable(executablePath, sdkVersion, minimum, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }

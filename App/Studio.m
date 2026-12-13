@@ -1529,7 +1529,7 @@ UIViewController *TMCStudioSDKRegression(void){
  r[@"projectMinimumSave"]=@([project saveSDKValue:@"15.0" key:@"deploymentTarget"]);r[@"projectSDKSave"]=@([project saveSDKValue:@"16.4" key:@"sdkVersion"]);
  StudioBuildPreferences *reopened=[[StudioBuildPreferences alloc] initWithStyle:UITableViewStyleInsetGrouped];reopened.root=project.root;[reopened loadViewIfNeeded];
  r[@"projectReopen"]=@([TMCSDKBuildSettings(Config(reopened.root),u,nil)[@"sdkVersion"] isEqual:@"16.4"]);
- r[@"projectInherit"]=@([project saveSDKValue:nil key:@"sdkVersion"]&&[project saveSDKValue:nil key:@"deploymentTarget"]&&[TMCSDKBuildSettings(Config(project.root),u,nil)[@"sdkVersion"] isEqual:@"26.0"]);
+ r[@"projectInherit"]=@([project saveSDKValue:nil key:@"sdkVersion"]&&[project saveSDKValue:nil key:@"deploymentTarget"]&&[TMCSDKBuildSettings(Config(project.root),u,nil)[@"sdkVersion"] isEqual:@"16.4"]);
  r[@"unrelatedConfigPreserved"]=@([Config(project.root)[@"package"] isEqual:@NO]&&[Config(project.root)[@"name"] isEqual:@"SDK test"]);
  JSONWrite(r,[Docs() stringByAppendingPathComponent:@"sdk118-ui-test.json"],nil);
  if(oldSDK)[u setObject:oldSDK forKey:@"StudioSDKVersion"];else[u removeObjectForKey:@"StudioSDKVersion"];if(oldMin)[u setObject:oldMin forKey:@"StudioDeploymentTarget"];else[u removeObjectForKey:@"StudioDeploymentTarget"];
