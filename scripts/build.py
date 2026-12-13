@@ -83,17 +83,12 @@ for sdk_version, sdk_root, sdk_stem in [
                 if path.is_file() and not any(part == '.DS_Store' or part == '__MACOSX' or part.startswith('._') for part in path.relative_to(sdk_root).parts):
                     archive.write(path, path.relative_to(sdk_root))
         sdk_temp.replace(sdk_cache)
-    # SDK26 is an optional, pinned download. Keep 16.4 usable offline.
     if sdk_version == '16.4':
         shutil.copyfile(sdk_cache, app / (sdk_stem + '.zip'))
     (app / (sdk_stem + 'Resource.plist')).write_bytes(plistlib.dumps({
         'version': sdk_version,
         'sha256': hashlib.sha256(sdk_cache.read_bytes()).hexdigest(),
     }))
-# Optional SDK26 is hosted separately; building the App needs only the active Xcode SDK.
-pinned_resources = json.loads((ROOT / 'Resources/DownloadResources.json').read_text())
-pinned_sdk26 = next(row for row in pinned_resources if row['id'] == 'sdk26')
-(app / 'SDK26Resource.plist').write_bytes(plistlib.dumps({'version': '26.0', 'sha256': pinned_sdk26['sha256']}))
 resource_headers = ROOT / 'Resources/ClangInclude'
 shutil.copytree(resource_headers, app / 'ClangInclude', dirs_exist_ok=True)
 perl_config = (ROOT / 'Resources/Perl/Config.pm').read_text()

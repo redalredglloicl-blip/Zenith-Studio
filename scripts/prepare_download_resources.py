@@ -19,7 +19,6 @@ def prepare(stage=None):
     for identifier, title, path in [
         ('developer-tools', '开发工具', ROOT / 'Resources/iSH/developer-tools.tar'),
         ('reverse-tools', '逆向分析工具', ROOT / 'Resources/iSH/reverse-tools.tar'),
-        ('sdk26', 'iOS 26.0 SDK', ROOT / 'build/embedded-SDK26.zip'),
     ]:
         if not path.is_file():
             pinned = next(row for row in json.loads((ROOT / 'Resources/DownloadResources.json').read_text()) if row['id'] == identifier)

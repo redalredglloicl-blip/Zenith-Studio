@@ -614,16 +614,13 @@ static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSStrin
         NSMutableArray *frameworks=[NSMutableArray arrayWithArray:config[@"frameworks"]?:@[]];
         for(NSString *framework in autoFrameworks.array)if(![frameworks containsObject:framework])[frameworks addObject:framework];
         config[@"frameworks"]=frameworks;
-        NSString *selectedSDK=config[@"sdkVersion"]?:@"26.0";
-        BOOL ios26AutoSelected=NO;
-        if([selectedSDK isEqual:@"16.4"]&&![config[@"sdkVersionExplicit"] boolValue]){config[@"sdkVersion"]=@"26.0";ios26AutoSelected=YES;}
+        config[@"sdkVersion"]=@"16.4";
         NSMutableArray *logosResults = [NSMutableArray array];
         NSArray *originalSources = projectSources.copy;
         NSDictionary *provenance=TFBuildProvenance(projectDirectory,originalSources,config,build);
         [[NSJSONSerialization dataWithJSONObject:provenance options:NSJSONWritingPrettyPrinted error:nil] writeToFile:[build stringByAppendingPathComponent:@"provenance.json"] atomically:YES];
         NSString *logPath = [build stringByAppendingPathComponent:@"build.log"];
         FILE *log = fopen(logPath.fileSystemRepresentation, "w+");
-        if(ios26AutoSelected)TMCLog(log,"اكتُشف استخدام واجهات iOS 26؛ تم اختيار SDK 26.0 تلقائياً.\n");
         TMCLog(log,"BUILD STARTED — %s\n",NSDate.date.description.UTF8String);
         TMCLog(log,"CACHE POLICY — %s\n",self.checkpointCacheDirectory?"إعادة بناء نظيفة":"سياسة بناء نقاط التفتيش");
         FILE *input = fopen("/dev/null", "r");
@@ -693,7 +690,7 @@ static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSStrin
             fclose(input);fclose(log);
             dispatch_async(dispatch_get_main_queue(), ^{self.hasBuilt=NO;TMCBuildRunning=NO;TFScreenAwakeSet(@"build",NO);self.navigationItem.leftBarButtonItem.enabled=YES;self.navigationItem.rightBarButtonItem.enabled=YES;((UIBarButtonItem *)self.toolbarItems.firstObject).enabled=YES;self.console.text=sdkError.localizedDescription;if(self.buildCompletion)self.buildCompletion(NO);});return;
         }
-        TMCLog(log,"SDK=%s; deployment target=%s; embedded Clang/LLD 14\n",sdkVersion.UTF8String,minimum.UTF8String);
+        TMCLog(log,"SDK=Zenith enhanced 16.4 with iOS 26 essentials; deployment target=%s; embedded Clang/LLD 14\n",minimum.UTF8String);{NSError *he=nil;if(!TMCWriteEnhancedSDKHeader([build stringByAppendingPathComponent:@"ZenithEnhancedSDK.h"],&he)){TMCLog(log,"BUILD FAILED — enhanced SDK header: %s\n",he.localizedDescription.UTF8String);return;}}
         NSString *headers = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"ClangInclude"];
         NSString *include = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Include"];
         NSString *vendorFrameworks = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"VendorFrameworks"];
@@ -731,10 +728,7 @@ static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSStrin
             // pointer, ARM64 EH falls back to DWARF FDEs that bundled LLD 14
             // misrelocates. Preserve exceptions and emit normal Darwin unwind.
             [arguments addObjectsFromArray:@[@"-mframe-pointer=non-leaf", @"-funwind-tables=1"]];
-            // SDK 26 target autodetection differs from embedded Clang 14. Declare
-            // our actual iOS device platform explicitly. SubFrameworks holds
-            // UIUtilities headers imported by the SDK's UIKit public headers.
-            if([sdkVersion isEqual:@"26.0"])[arguments addObjectsFromArray:@[@"-DTARGET_OS_IPHONE=1",@"-DTARGET_OS_IOS=1",@"-DTARGET_OS_MAC=1",@"-DTARGET_OS_OSX=0",@"-DTARGET_OS_MACCATALYST=0",@"-F",[sdk stringByAppendingPathComponent:@"System/Library/SubFrameworks"]]];
+            if(objc)[arguments addObjectsFromArray:@[@"-include",[build stringByAppendingPathComponent:@"ZenithEnhancedSDK.h"]]];
             [arguments addObjectsFromArray:@[@"-I", [originalSources[index] stringByDeletingLastPathComponent], @"-I", inputSource.stringByDeletingLastPathComponent, @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include/libxml2"]]];
             for (NSString *relative in config[@"includeDirectories"]) {
                 NSString *path = [relative isEqualToString:@"."] ? projectDirectory : projectPath(projectDirectory, relative);
@@ -769,7 +763,7 @@ static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSStrin
         NSMutableOrderedSet *normalizedFrameworks=[NSMutableOrderedSet orderedSet];
         BOOL invalidFramework=NO;
         for(id frameworkValue in config[@"frameworks"]){if(![frameworkValue isKindOfClass:NSString.class])continue;NSString *text=(NSString*)frameworkValue;text=[text stringByReplacingOccurrencesOfString:@"-framework" withString:@" "];for(NSString *part in [text componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@",; \t\r\n"]]){NSString *framework=[[[part stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] stringByReplacingOccurrencesOfString:@".framework" withString:@""] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];if(framework.length&&[knownFrameworkNames containsObject:framework])[normalizedFrameworks addObject:framework];}}
-        for(id libraryValue in config[@"libraries"]){if(![libraryValue isKindOfClass:NSString.class])continue;NSString *library=[(NSString*)libraryValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];NSString *lower=library.lowercaseString;if([lower containsString:@"26.0"]||[lower containsString:@"ios 26"]||[lower containsString:@"sdk26"])TMCLog(log,"تصحيح مطلوب: القيمة «%s» في المكتبات هي إصدار SDK؛ استخدم إعداد SDK 26.0 ولا تضعها في المكتبات.\n",library.UTF8String);else{library=[[library stringByReplacingOccurrencesOfString:@"-l" withString:@""] stringByReplacingOccurrencesOfString:@".dylib" withString:@""];if([knownFrameworkNames containsObject:library])[normalizedFrameworks addObject:library];else if(library.length&&![normalizedLibraries containsObject:library])[normalizedLibraries addObject:library];}}
+        for(id libraryValue in config[@"libraries"]){if(![libraryValue isKindOfClass:NSString.class])continue;NSString *library=[(NSString*)libraryValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];NSString *lower=library.lowercaseString;if([lower containsString:@"26.0"]||[lower containsString:@"ios 26"]||[lower containsString:@"sdk26"])TMCLog(log,"تصحيح مطلوب: القيمة «%s» في المكتبات هي إصدار SDK؛ احذفها من المكتبات؛ الأساس الوحيد SDK Zenith المطوّر 16.4.\n",library.UTF8String);else{library=[[library stringByReplacingOccurrencesOfString:@"-l" withString:@""] stringByReplacingOccurrencesOfString:@".dylib" withString:@""];if([knownFrameworkNames containsObject:library])[normalizedFrameworks addObject:library];else if(library.length&&![normalizedLibraries containsObject:library])[normalizedLibraries addObject:library];}}
         for(NSString *framework in normalizedFrameworks.array){NSString *frameworkPath=[[sdk stringByAppendingPathComponent:@"System/Library/Frameworks"] stringByAppendingPathComponent:[framework stringByAppendingPathExtension:@"framework"]];BOOL exists=[NSFileManager.defaultManager fileExistsAtPath:frameworkPath];if(!exists)exists=[NSFileManager.defaultManager fileExistsAtPath:[[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"VendorFrameworks"] stringByAppendingPathComponent:[framework stringByAppendingPathExtension:@"framework"]]];if(!exists){TMCLog(log,"BUILD FAILED — الإطار «%s» غير موجود في SDK %s المحدد.\n",framework.UTF8String,sdkVersion.UTF8String);invalidFramework=YES;break;}[link addObjectsFromArray:@[@"-framework",framework]];}
         for(NSString *library in normalizedLibraries)[link addObject:[@"-l" stringByAppendingString:library]];
         [link addObjectsFromArray:objects];
@@ -940,7 +934,7 @@ static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSStrin
 }
 - (BOOL)finishLaunching:(NSDictionary *)options {
     [UIView appearance].semanticContentAttribute=UISemanticContentAttributeForceRightToLeft;
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"StudioTheme":@1, @"StudioFont":@14, @"StudioSDKVersion":@"26.0", @"StudioDeploymentTarget":@"15.0"}];
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"StudioTheme":@1, @"StudioFont":@14, @"StudioSDKVersion":@"16.4", @"StudioDeploymentTarget":@"15.0"}];
     [ZSRemotePatch loadCachedPatch];
     NSAssert(self.window.windowScene, @"مركب من طراز UIWindowScene مطلوب قبل البدء");
     self.window.tintColor=[UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *trait){return trait.userInterfaceStyle==UIUserInterfaceStyleDark?[UIColor colorWithRed:0.789 green:0.789 blue:0.789 alpha:1]:[UIColor colorWithRed:0.322 green:0.322 blue:0.322 alpha:1];}];

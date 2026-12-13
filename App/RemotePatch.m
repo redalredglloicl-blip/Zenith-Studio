@@ -216,7 +216,7 @@ static BOOL ZSRemotePatchValidate(NSDictionary *patch, NSString **reason) {
                 id value = defaults[key]; BOOL valid = NO;
                 if ([key isEqual:@"StudioTheme"]) valid = ZSRemotePatchInteger(value, 0, 3, NULL);
                 else if ([key isEqual:@"StudioFont"]) valid = ZSRemotePatchInteger(value, 10, 24, NULL);
-                else if ([key isEqual:@"StudioSDKVersion"]) valid = [@[@"16.4", @"26.0"] containsObject:value];
+                else if ([key isEqual:@"StudioSDKVersion"]) valid = [value isEqual:@"16.4"];
                 else if ([key isEqual:@"StudioDeploymentTarget"]) valid = ZSRemotePatchVersionString(value) && [value doubleValue] >= 12.0 && [value doubleValue] <= 26.0;
                 else if ([key isEqual:@"StudioOptimization"]) valid = [@[@"debug", @"release-size", @"release-speed", @"-O0", @"-O1", @"-O2", @"-O3", @"-Os", @"-Oz"] containsObject:value];
                 else if ([key isEqual:@"StudioSymbolPolicy"]) valid = [@[@"auto", @"keep"] containsObject:value];
@@ -314,7 +314,7 @@ static void ZSRemotePatchApplyDefaults(void) {
     [NSUserDefaults.standardUserDefaults removeVolatileDomainForName:NSRegistrationDomain];
     [NSUserDefaults.standardUserDefaults registerDefaults:@{
         @"StudioTheme": @1, @"StudioFont": @14,
-        @"StudioSDKVersion": @"26.0", @"StudioDeploymentTarget": @"15.0"}];
+        @"StudioSDKVersion": @"16.4", @"StudioDeploymentTarget": @"15.0"}];
     NSDictionary *defaults = ZSRemotePatchCurrent[@"settings"][@"defaults"];
     if ([defaults isKindOfClass:NSDictionary.class] && defaults.count)
         [NSUserDefaults.standardUserDefaults registerDefaults:defaults];

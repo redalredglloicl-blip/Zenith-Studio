@@ -242,21 +242,6 @@ static BOOL IPAFrameworkKnownSDKValue(NSString *value) {
     return [lower containsString:@"26.0"] || [lower containsString:@"ios 26"] ||
            [lower containsString:@"ios26"] || [lower containsString:@"sdk26"];
 }
-static BOOL IPASourceUsesIOS26(NSArray<NSString *> *sources) {
-    NSFileManager *fm = NSFileManager.defaultManager;
-    for (NSString *source in sources) {
-        NSData *data = [NSData dataWithContentsOfFile:source];
-        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-        if (!text.length) continue;
-        if ([text containsString:@"@available(iOS 26"] ||
-            [text containsString:@"UIGlassEffect"] ||
-            [text containsString:@"UIGlassContainerEffect"] ||
-            [text containsString:@"UIGlassContainerEffect"] ||
-            [text containsString:@"buttonConfigurationUpdatedHandler"] ||
-            [text containsString:@"LiquidGlass"]) return YES;
-    }
-    return NO;
-}
 static NSArray<NSString *> *IPAAutoDetectFrameworks(NSArray<NSString *> *sources) {
     NSMutableOrderedSet *detected = [NSMutableOrderedSet orderedSet];
     NSDictionary *symbolFrameworks = @{
@@ -1103,38 +1088,6 @@ static uint32_t IPAEncodeMachOVersion(NSString *version) {
 // linked-on SDK raised to 26.0 (LC_BUILD_VERSION.sdk here, DTSDKName in
 // Info.plist) so iOS enables the Liquid Glass appearance. The minimum OS
 // is never touched.
-static BOOL IPAWriteZenithGlassHeader(NSString *path, NSString **errorMessage) {
-    NSString *header = @"#pragma once\n"
-        "#if defined(__OBJC__)\n"
-        "#import <UIKit/UIKit.h>\n"
-        "#undef __IPHONE_OS_VERSION_MAX_ALLOWED\n"
-        "#define __IPHONE_OS_VERSION_MAX_ALLOWED 260000\n"
-        "#ifndef __IPHONE_26_0\n"
-        "#define __IPHONE_26_0 260000\n"
-        "#endif\n"
-        "typedef NS_ENUM(NSInteger, UIGlassEffectStyle) {\n"
-        "    UIGlassEffectStyleRegular = 0,\n"
-        "    UIGlassEffectStyleClear = 1,\n"
-        "};\n"
-        "__attribute__((availability(ios, introduced=26.0)))\n"
-        "@interface UIGlassEffect : UIVisualEffect\n"
-        "+ (nonnull instancetype)effectWithStyle:(UIGlassEffectStyle)style;\n"
-        "@property (nonatomic, readonly) UIGlassEffectStyle style;\n"
-        "@property (nonatomic, strong, nullable) UIColor *tintColor;\n"
-        "@property (nonatomic, getter=isInteractive) BOOL interactive;\n"
-        "@end\n"
-        "__attribute__((availability(ios, introduced=26.0)))\n"
-        "@interface UIGlassContainerEffect : UIVisualEffect\n"
-        "@property (nonatomic) CGFloat spacing;\n"
-        "@end\n"
-        "#endif\n";
-    NSError *error = nil;
-    if (![header writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
-        if (errorMessage) *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز دعم Liquid Glass: %@", error.localizedDescription ?: @"خطأ غير معروف"];
-        return NO;
-    }
-    return YES;
-}
 static BOOL IPAPatchLinkedSDKVersion(NSString *path, NSString *sdkVersion, NSString *minimum, NSString **errorMessage) {
     NSMutableData *data = [NSMutableData dataWithContentsOfFile:path];
     if (data.length < sizeof(struct mach_header_64)) {
@@ -1486,7 +1439,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         NSString *framework = IPANormalizeFrameworkName(entry);
         if (!framework.length) continue;
         if (IPAFrameworkKnownSDKValue(framework)) {
-            *errorMessage = [NSString stringWithFormat:@"القيمة «%@» وضعت في إطارات المشروع؛ حرك رقم SDK إلى إعداد SDK وحدد 26.0.", framework];
+            *errorMessage = [NSString stringWithFormat:@"القيمة «%@» وضعت في إطارات المشروع؛ احذف رقم SDK؛ الأساس الوحيد SDK Zenith المطوّر 16.4.", framework];
             return NO;
         }
         if (![IPAFrameworkNames() containsObject:framework]) {
@@ -1498,7 +1451,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     for (NSString *entry in IPAListValue(IPAConfigString(config, @"libraries", @""))) {
         NSString *library = IPANormalizeFrameworkName(entry);
         if (IPAFrameworkKnownSDKValue(library)) {
-            *errorMessage = [NSString stringWithFormat:@"القيمة «%@» وضعت في مكتبات المشروع؛ حرك رقم SDK إلى إعداد SDK وحدد 26.0.", library];
+            *errorMessage = [NSString stringWithFormat:@"القيمة «%@» وضعت في مكتبات المشروع؛ احذف رقم SDK؛ الأساس الوحيد SDK Zenith المطوّر 16.4.", library];
             return NO;
         }
         if ([IPAFrameworkNames() containsObject:library]) {
@@ -1518,32 +1471,21 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     if (detectedFrameworks.count) {
         log([NSString stringWithFormat:@"الإطارات المكتشفة تلقائياً من المصدر: %@.", [detectedFrameworks componentsJoinedByString:@", "]]);
     }
-    NSMutableDictionary *sdkConfig = [config mutableCopy]; sdkConfig[@"deploymentTarget"] = minimum;
-    if (IPASourceUsesIOS26(sources) || minimum.doubleValue > 16.4) {
-        sdkConfig[@"sdkVersion"] = @"26.0";
-        log(@"يتطلب المشروع SDK 26.0؛ تم اختياره.");
-    }
-    // An explicit SDK 26 choice is honoured as Zenith enhanced SDK:
-    // Liquid Glass needs the recorded linked-on SDK to be 26, but the
-    // downloadable SDK 26 sysroot and -platform_version ... 26.0 during
-    // LLD linking both crash after signing (build 43). Compilation and
-    // linking therefore use only the device-proven embedded 16.4 SDK,
-    // with injected Glass declarations and dynamic lookup for iOS 26
-    // symbols; LC_BUILD_VERSION.sdk is raised to 26.0 after linking.
+    NSMutableDictionary *sdkConfig = [config mutableCopy]; sdkConfig[@"deploymentTarget"] = minimum; sdkConfig[@"sdkVersion"] = @"16.4";
+    // Sole base: Zenith enhanced SDK 16.4 with iOS 26 essentials.
+    // Compilation/linking use only embedded 16.4; Glass declarations are
+    // injected, iOS 26 symbols resolve by dynamic lookup, and the recorded
+    // linked-on SDK is stamped 26.0 after linking for Liquid Glass.
     NSDictionary *sdkSettings = TMCSDKBuildSettings(sdkConfig, NSUserDefaults.standardUserDefaults, &error);
     if (!sdkSettings) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز إعدادات SDK: %@", error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
-    NSString *sdkVersion = sdkSettings[@"sdkVersion"] ?: @"16.4"; if ([sdkSettings[@"deploymentTarget"] isKindOfClass:NSString.class]) minimum = sdkSettings[@"deploymentTarget"];
-    BOOL enhancedGlassSDK = [sdkVersion isEqualToString:@"26.0"];
-    NSString *toolchainSDKVersion = enhancedGlassSDK ? @"16.4" : sdkVersion;
+    NSString *sdkVersion = @"26.0"; // recorded/stamped only, never a toolchain
+    if ([sdkSettings[@"deploymentTarget"] isKindOfClass:NSString.class]) minimum = sdkSettings[@"deploymentTarget"];
+    NSString *toolchainSDKVersion = @"16.4";
     NSString *cacheRoot = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
     if (progress) progress(@"تجهيز SDK", 0.12); NSString *sdk = TMCPrepareSelectedSDK(NSBundle.mainBundle, cacheRoot, toolchainSDKVersion, &error);
     if (!sdk.length) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز SDK %@: %@", toolchainSDKVersion, error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
     NSString *linkSDK = sdk;
-    if (enhancedGlassSDK) {
-        log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع Liquid Glass — أقل iOS: %@ — arm64. يُختم التطبيق SDK 26.0 بعد الربط.", minimum]);
-    } else {
-        log([NSString stringWithFormat:@"SDK: %@ — أقل iOS: %@ — arm64", sdkVersion, minimum]);
-    }
+log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسيات iOS 26 — أقل iOS: %@ — arm64.", minimum]);
     NSFileManager *sdkFileManager = NSFileManager.defaultManager;
     NSMutableArray *allFrameworks = [NSMutableArray array];
     for (NSString *framework in [detectedFrameworks arrayByAddingObjectsFromArray:manualFrameworks]) {
@@ -1560,10 +1502,8 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     NSString *include = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Include"];
     NSString *vendorFrameworks = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"VendorFrameworks"];
     NSString *glassHeader = [buildDir stringByAppendingPathComponent:@"ZenithGlass.h"];
-    if (enhancedGlassSDK) {
-        NSString *glassError = nil;
-        if (!IPAWriteZenithGlassHeader(glassHeader, &glassError)) { *errorMessage = glassError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
-    }
+    { NSError *glassError = nil;
+      if (!TMCWriteEnhancedSDKHeader(glassHeader, &glassError)) { *errorMessage = glassError.localizedDescription; [fm removeItemAtPath:finalIPA error:nil]; return NO; } }
     NSMutableArray<NSString *> *objects = [NSMutableArray array];
     for (NSUInteger index = 0; index < sources.count; index++) {
         NSString *source = sources[index];
@@ -1575,7 +1515,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         if (cpp) [arguments addObjectsFromArray:@[@"-stdlib=libc++", @"-std=gnu++17", @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include/c++/v1"]]];
         [arguments addObjectsFromArray:@[@"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"], @"-I", include, @"-I", projectPath, @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-mframe-pointer=non-leaf", @"-funwind-tables=1"]];
         if (nativeSwiftToolchain) [arguments addObjectsFromArray:@[@"-I", buildDir]];
-        if (enhancedGlassSDK && objc) [arguments addObjectsFromArray:@[@"-include", glassHeader]];
+        if (objc) [arguments addObjectsFromArray:@[@"-include", glassHeader]];
         [arguments addObject:[ZSRemotePatch buildSettings][@"optimization"] ?: @"-O2"];
         [arguments addObjectsFromArray:[ZSRemotePatch buildSettings][@"compilerFlags"] ?: @[]];
         if (cpp) [arguments addObjectsFromArray:@[@"-x", objc ? @"objective-c++" : @"c++", @"-fcxx-exceptions"]];
@@ -1664,7 +1604,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     NSString *linkOutput = nil;
     int linkStatus = TMCRunCompilerTool(linkArguments, &linkOutput);
     if (linkOutput.length) log(linkOutput);
-    if ((linkStatus != 0 || ![fm fileExistsAtPath:linkedExecutablePath]) && [sdkVersion isEqualToString:@"26.0"]) {
+    if ((linkStatus != 0 || ![fm fileExistsAtPath:linkedExecutablePath])  ) {
         // Symbols introduced in iOS 26 (e.g. UIGlassEffect) are absent from
         // the enhanced 16.4 stubs; resolve only those at runtime from the
         // already-loaded system frameworks (dynamic lookup).
@@ -1682,7 +1622,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         if (!IPAConvertLegacyFixupsToChained(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
         log(@"تم تحويل إصلاحات dyld إلى chained fixups مثل بناء Apple.");
     }
-    if (enhancedGlassSDK) {
+    {
         if (!IPAPatchLinkedSDKVersion(executablePath, sdkVersion, minimum, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
         log(@"تم ختم التطبيق SDK 26.0 بعد الربط لدعم Liquid Glass، مع الحفاظ على أقل iOS.");
     }
@@ -2099,7 +2039,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 @end
 @implementation IPAProjectViewController {
     UITextField *_nameField; UITextField *_bundleField; UITextField *_versionField; UITextField *_buildField;
-    UITextField *_minimumField; UITextField *_sdkField; UITextField *_frameworksField; UITextField *_librariesField;
+    UITextField *_minimumField; UITextField *_frameworksField; UITextField *_librariesField;
     UITextView *_logView; ZSBuildProgressView *_buildProgress; UIButton *_buildButton; UIButton *_shareButton; NSString *_lastIPA; UITextField *_ownerField; UITextField *_repoField; UITextField *_branchField; UITextField *_tokenField; UILabel *_githubStatus; UIImageView *_iconPreview; TFGitHubRepositories *_githubClient; NSString *_backgroundToken; BOOL _githubAuthRecovery; NSString *_githubResumeAction; NSString *_githubResumeOwner; NSString *_githubResumeRepo; NSString *_githubResumeBranch; NSMutableString *_logBuffer; BOOL _logFlushScheduled; NSString *_githubDeviceCode; NSString *_githubUserCode; BOOL _githubPolling; NSUInteger _githubPollGeneration; BOOL _githubPollInFlight; ASWebAuthenticationSession *_githubAuthSession; id _githubActiveObserver;
 }
 - (UITextField *)fieldWithTitle:(NSString *)title value:(NSString *)value stack:(UIStackView *)stack ltr:(BOOL)ltr {
@@ -2140,8 +2080,6 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
     _bundleField = [self fieldWithTitle:@"معرّف الحزمة (Bundle ID)" value:IPAConfigString(config, @"bundleID", @"com.example.myapp") stack:stack ltr:YES];
     _versionField = [self fieldWithTitle:@"الإصدار" value:IPAConfigString(config, @"version", @"1.0") stack:stack ltr:YES];
     _buildField = [self fieldWithTitle:@"رقم البناء" value:IPAConfigString(config, @"build", @"1") stack:stack ltr:YES];
-    NSString *configuredSDK=IPAConfigString(config,@"sdkVersion",@"16.4");
-    _sdkField = [self fieldWithTitle:@"إصدار SDK" value:configuredSDK stack:stack ltr:YES];
     _minimumField = [self fieldWithTitle:@"أقل إصدار iOS" value:IPAConfigString(config, @"minimumIOS", @"15.0") stack:stack ltr:YES];
     _frameworksField = [self fieldWithTitle:@"إطارات إضافية" value:IPAConfigString(config, @"frameworks", @"") stack:stack ltr:YES];
     _librariesField = [self fieldWithTitle:@"مكتبات إضافية" value:IPAConfigString(config, @"libraries", @"") stack:stack ltr:YES];
@@ -2173,12 +2111,8 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 
 - (void)closeGitHubOnly{[self dismissViewControllerAnimated:YES completion:nil];}
 - (void)setupGitHubOnlyWithConfig:(NSDictionary *)config{self.title=@"GitHub";self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc]initWithTitle:@"إغلاق" style:UIBarButtonItemStylePlain target:self action:@selector(closeGitHubOnly)];_ownerField=[UITextField new];_ownerField.text=IPAConfigString(config,@"githubOwner",@"");_repoField=[UITextField new];_repoField.text=IPAConfigString(config,@"githubRepo",@"");_branchField=[UITextField new];_branchField.text=IPAConfigString(config,@"githubBranch",@"main");_tokenField=[UITextField new];_tokenField.secureTextEntry=YES;_githubStatus=[UILabel new];_githubStatus.numberOfLines=0;_githubStatus.textAlignment=NSTextAlignmentCenter;_githubStatus.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];_githubStatus.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:_githubStatus];UIActivityIndicatorView *spinner=[[UIActivityIndicatorView alloc]initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];spinner.translatesAutoresizingMaskIntoConstraints=NO;[spinner startAnimating];[self.view addSubview:spinner];[NSLayoutConstraint activateConstraints:@[[_githubStatus.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:24],[_githubStatus.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-24],[_githubStatus.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],[spinner.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],[spinner.bottomAnchor constraintEqualToAnchor:_githubStatus.topAnchor constant:-18]]];[self refreshGitHubStatus];}
-- (BOOL)saveSettings { if(self.gitHubOnly){NSMutableDictionary *merged=[IPAReadConfig(self.projectPath) mutableCopy];merged[@"githubOwner"]=IPATrim(_ownerField.text)?:@"";merged[@"githubRepo"]=IPATrim(_repoField.text)?:@"";merged[@"githubBranch"]=IPATrim(_branchField.text).length?IPATrim(_branchField.text):@"main";NSError *writeError=nil;BOOL ok=IPAWriteConfig(self.projectPath,merged,&writeError);if(ok==NO)IPAShowAlert(self,@"GitHub",writeError.localizedDescription?:@"تعذر حفظ ربط GitHub.");return ok;} NSString *minimumRaw = IPATrim(_minimumField.text); double minimumValue = minimumRaw.doubleValue; NSString *minimumFixed = (!IPAValidVersion(minimumRaw) || minimumValue < 12.0) ? @"15.0" : (minimumValue > 26.0 ? @"26.0" : minimumRaw); if (![minimumFixed isEqual:minimumRaw]) { _minimumField.text = minimumFixed; [self appendLog:[NSString stringWithFormat:@"تم إصلاح الحد الأدنى لإصدار iOS تلقائياً إلى %@. النطاق المدعوم 12.0 إلى 26.0 بحسب SDK المختار.", minimumFixed]]; }
-    NSDictionary *config = @{@"displayName": IPATrim(_nameField.text ?: @""), @"bundleID": IPATrim(_bundleField.text ?: @""), @"version": IPATrim(_versionField.text ?: @""), @"build": IPATrim(_buildField.text ?: @""), @"sdkVersion": IPATrim(_sdkField.text ?: @"26.0"), @"sdkVersionExplicit": @YES, @"minimumIOS": IPATrim(_minimumField.text ?: @""), @"frameworks": IPATrim(_frameworksField.text ?: @""), @"libraries": IPATrim(_librariesField.text ?: @""), @"githubOwner": IPATrim(_ownerField.text ?: @""), @"githubRepo": IPATrim(_repoField.text ?: @""), @"githubBranch": IPATrim(_branchField.text ?: @"main")};
-    if (![@[@"16.4", @"26.0"] containsObject:config[@"sdkVersion"]]) {
-        IPAShowAlert(self, @"إصدار SDK غير صحيح", @"اختر SDK 16.4 أو SDK 26.0. لا توجد إصدارات أخرى متاحة.");
-        return NO;
-    }
+- (BOOL)saveSettings { if(self.gitHubOnly){NSMutableDictionary *merged=[IPAReadConfig(self.projectPath) mutableCopy];merged[@"githubOwner"]=IPATrim(_ownerField.text)?:@"";merged[@"githubRepo"]=IPATrim(_repoField.text)?:@"";merged[@"githubBranch"]=IPATrim(_branchField.text).length?IPATrim(_branchField.text):@"main";NSError *writeError=nil;BOOL ok=IPAWriteConfig(self.projectPath,merged,&writeError);if(ok==NO)IPAShowAlert(self,@"GitHub",writeError.localizedDescription?:@"تعذر حفظ ربط GitHub.");return ok;} NSString *minimumRaw = IPATrim(_minimumField.text); double minimumValue = minimumRaw.doubleValue; NSString *minimumFixed = (!IPAValidVersion(minimumRaw) || minimumValue < 12.0) ? @"15.0" : (minimumValue > 26.0 ? @"26.0" : minimumRaw); if (![minimumFixed isEqual:minimumRaw]) { _minimumField.text = minimumFixed; [self appendLog:[NSString stringWithFormat:@"تم إصلاح الحد الأدنى لإصدار iOS تلقائياً إلى %@. النطاق المدعوم 12.0 إلى 26.0.", minimumFixed]]; }
+    NSDictionary *config = @{@"displayName": IPATrim(_nameField.text ?: @""), @"bundleID": IPATrim(_bundleField.text ?: @""), @"version": IPATrim(_versionField.text ?: @""), @"build": IPATrim(_buildField.text ?: @""), @"sdkVersion": @"16.4", @"minimumIOS": IPATrim(_minimumField.text ?: @""), @"frameworks": IPATrim(_frameworksField.text ?: @""), @"libraries": IPATrim(_librariesField.text ?: @""), @"githubOwner": IPATrim(_ownerField.text ?: @""), @"githubRepo": IPATrim(_repoField.text ?: @""), @"githubBranch": IPATrim(_branchField.text ?: @"main")};
     if (![config[@"displayName"] length]) { IPAShowAlert(self, @"اسم التطبيق فارغ", @"أدخل اسماً للتطبيق."); return NO; }
     if (!IPAValidBundleID(config[@"bundleID"])) { IPAShowAlert(self, @"معرّف حزمة غير صحيح", @"استخدم صيغة مثل com.example.myapp"); return NO; }
     if (!IPAValidVersion(config[@"version"]) || !IPAValidVersion(config[@"build"]) || !IPAValidVersion(config[@"minimumIOS"])) { IPAShowAlert(self, @"قيم غير صحيحة", @"الإصدار ورقم البناء وأقل iOS يجب أن تكون أرقاماً ونقاطاً فقط."); return NO; }
@@ -2223,13 +2157,6 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 - (void)settingsButtonPressed:(UIButton *)button { [UIView animateWithDuration:0.12 animations:^{ button.alpha=0.72; button.transform=CGAffineTransformMakeScale(0.985,0.985); }]; }
 - (void)settingsButtonReleased:(UIButton *)button { [UIView animateWithDuration:0.16 animations:^{ button.alpha=button.enabled?1.0:0.45; button.transform=CGAffineTransformIdentity; }]; }
 - (void)dismissKeyboard { [self.view endEditing:YES]; } - (void)copyLog:(UILongPressGestureRecognizer *)gesture { if (gesture.state != UIGestureRecognizerStateBegan) return; UIPasteboard.generalPasteboard.string = [NSString stringWithContentsOfFile:IPABuildLogPath(self.projectPath) encoding:NSUTF8StringEncoding error:nil] ?: _logView.text ?: @""; [_logView selectAll:nil]; UIMenuController *menu = UIMenuController.sharedMenuController; [menu showMenuFromView:_logView rect:_logView.bounds]; IPAShowAlert(self, @"تم النسخ", @"تم نسخ سجل البناء كاملاً."); }
-- (void)chooseSDK {
-    UIAlertController *sheet=[UIAlertController alertControllerWithTitle:@"إصدار SDK" message:@"SDK 26.0 يدعم Liquid Glass؛ SDK 16.4 هو الافتراضي." preferredStyle:UIAlertControllerStyleActionSheet];
-    for (NSString *version in @[@"16.4", @"26.0"]) [sheet addAction:[UIAlertAction actionWithTitle:[@"SDK " stringByAppendingString:version] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { _sdkField.text=version; }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView=self.view;
-    [self presentViewController:sheet animated:YES completion:nil];
-}
 - (void)chooseMinimum { UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"أقل إصدار iOS" message:@"يظل أقل إصدار iOS مستقلاً عن إصدار SDK ولا يتغير تلقائياً." preferredStyle:UIAlertControllerStyleActionSheet]; for (NSString *version in @[@"12.0", @"13.0", @"14.0", @"15.0", @"15.5", @"16.0", @"16.4", @"17.0", @"18.0", @"26.0"]) [sheet addAction:[UIAlertAction actionWithTitle:version style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { _minimumField.text = version; }]]; [sheet addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]]; sheet.popoverPresentationController.sourceView = self.view; [self presentViewController:sheet animated:YES completion:nil]; } - (NSString *)githubTokenToUse { NSString *entered = IPATrim(_tokenField.text); if (entered.length) { if (![TFGitHubRepositories saveIPAToken:entered]) { _githubStatus.text = @"تعذر حفظ التوكن في Keychain."; return nil; } _tokenField.text = @""; _tokenField.placeholder = @"توكن محفوظ في Keychain"; return entered; } return [TFGitHubRepositories savedIPAToken]; } - (void)saveGitHubConnection { if (![self saveSettings]) return; NSString *token = [self githubTokenToUse]; _githubStatus.text = token.length ? @"تم حفظ اتصال GitHub. التوكن في Keychain فقط." : @"أدخل رمز الوصول الشخصي أولاً."; } - (void)refreshGitHubStatus {
  if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(),^{ [self refreshGitHubStatus]; }); return; }
  NSString *token=[TFGitHubRepositories savedIPAToken];

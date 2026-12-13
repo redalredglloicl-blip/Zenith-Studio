@@ -2,7 +2,6 @@
 #import "ZSTerminalISHPackageCatalog.h"
 #import "ZSTerminalISHRuntime.h"
 #import "ZSTerminalISHEnvironment.h"
-#import "../../SDKResources.h"
 @interface DXLinuxToolBatch ()
 @property NSMutableDictionary<NSString *,NSMutableDictionary *> *jobs;
 @end
@@ -12,12 +11,12 @@
 - (NSDictionary *)status:(NSString *)session{return [self.jobs[ZSTerminalISHEnvironment.sharedKey] copy]?:@{@"running":@NO};}
 - (NSArray<NSString *> *)pending:(NSDictionary *)inventory sdkInstalled:(BOOL)sdk{
  NSMutableArray *ids=[NSMutableArray new];for(NSDictionary *p in DXLinuxPackages())if(![inventory[p[@"id"]][@"installed"] boolValue])[ids addObject:p[@"id"]];
- for(NSString *key in @[@"developer-tools",@"reverse-tools"])if(![inventory[key][@"installed"] boolValue])[ids addObject:key];if(!sdk)[ids addObject:@"sdk26"];return ids;
+ for(NSString *key in @[@"developer-tools",@"reverse-tools"])if(![inventory[key][@"installed"] boolValue])[ids addObject:key];return ids;
 }
 - (BOOL)start:(NSArray<NSString *> *)identifiers session:(NSString *)session{
  session=ZSTerminalISHEnvironment.sharedKey;
  NSAssert(NSThread.isMainThread,@"batch state belongs to main thread");if(!session.length||[self.jobs[session][@"running"] boolValue]||!identifiers.count)return NO;
- for(NSString *key in identifiers)if(!DXLinuxPackage(key)&&![@[@"developer-tools",@"reverse-tools",@"sdk26"] containsObject:key])return NO;
+ for(NSString *key in identifiers)if(!DXLinuxPackage(key)&&![@[@"developer-tools",@"reverse-tools"] containsObject:key])return NO;
  self.jobs[session]=[@{@"running":@YES,@"items":[NSOrderedSet orderedSetWithArray:identifiers].array,@"index":@0,@"failed":@0,@"cancelled":@NO} mutableCopy];[self step:session];return YES;
 }
 - (void)cancelPending:(NSString *)session{self.jobs[ZSTerminalISHEnvironment.sharedKey][@"cancelled"]=@YES;}
@@ -32,7 +31,6 @@
  NSArray *items=job[@"items"];NSUInteger index=[job[@"index"] unsignedIntegerValue];
  if(index>=items.count||([job[@"cancelled"] boolValue]&&!job[@"started"])){job[@"running"]=@NO;return;}
  NSString *key=items[index];job[@"current"]=key;
- if([key isEqual:@"sdk26"]){if([job[@"started"] boolValue])return;job[@"started"]=@YES;
  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{NSError *error=nil;NSString *path=TMCPrepareSelectedSDK(NSBundle.mainBundle,NSSearchPathForDirectoriesInDomains(NSCachesDirectory,NSUserDomainMask,YES).firstObject,@"26.0",&error);if(!path&&!error)error=[NSError errorWithDomain:@"DXLinuxBatch" code:1 userInfo:@{NSLocalizedDescriptionKey:@"لم يكتمل تجهيز SDK"}];dispatch_async(dispatch_get_main_queue(),^{[self advance:session error:error];});});return;}
  [self.runtime toolInventory:session completion:^(NSDictionary *inventory){dispatch_async(dispatch_get_main_queue(),^{
   NSMutableDictionary *live=self.jobs[session];if(live!=job||![live[@"running"] boolValue])return;
