@@ -5,7 +5,11 @@ import UserNotifications
 import ActivityKit
 #endif
 
-@objc final class ZSBuildActivityManager: NSObject {
+// Explicit Objective-C name: the default Swift runtime name is module-qualified
+// (ZenithStudioLiveActivity.ZSBuildActivityManager), which does not match the
+// hand-written @interface ZSBuildActivityManager in App/StudioLanguage.m and
+// leaves _OBJC_CLASS_$_ZSBuildActivityManager undefined at link time.
+@objc(ZSBuildActivityManager) final class ZSBuildActivityManager: NSObject {
     @objc static let shared = ZSBuildActivityManager()
     private var activity: AnyObject?
     private var title = "Zenith Studio"
