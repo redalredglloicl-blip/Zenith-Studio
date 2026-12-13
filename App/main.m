@@ -680,7 +680,8 @@ static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSStrin
         }
         TMCLog(log,"Prepare local SDK (needs فك الضغط after first build or cache cleanup) \n");
         NSError *sdkError=nil;
-        NSDictionary *sdkSettings=TMCSDKBuildSettings(config,NSUserDefaults.standardUserDefaults,&sdkError);
+        dispatch_async(dispatch_get_main_queue(), ^{ if(self.buildProgress)self.buildProgress(@"تجهيز SDK",0); });
+            NSDictionary *sdkSettings=TMCSDKBuildSettings(config,NSUserDefaults.standardUserDefaults,&sdkError);
         NSString *sdkVersion=sdkSettings[@"sdkVersion"],*minimum=sdkSettings[@"deploymentTarget"];
         NSString *sdk=sdkSettings?TMCPrepareSelectedSDK(NSBundle.mainBundle,NSSearchPathForDirectoriesInDomains(NSCachesDirectory,NSUserDomainMask,YES).firstObject,sdkVersion,&sdkError):nil;
         NSString *cppSDK=sdk;
@@ -782,7 +783,7 @@ static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSStrin
             if(self.cancelRequested){compileFailed=YES;TMCLog(log,"BUILD CANCELLED at command boundary\n");break;}
             if ([arguments.firstObject isEqualToString:@"ld64.lld"] && compileFailed) break;
             NSUInteger progress = results.count;
-            NSString *label = progress < compileSources.count ? [NSString stringWithFormat:@"Compile %lu/ %lu: %@", (unsigned long)progress + 1, (unsigned long)compileSources.count, compileSources[progress]] : @"ربط كل الأشياء...";
+            NSString *label = progress < compileSources.count ? [NSString stringWithFormat:@"تجميع %lu/%lu: %@", (unsigned long)progress + 1, (unsigned long)compileSources.count, compileSources[progress]] : @"ربط الملف التنفيذي";
             dispatch_async(dispatch_get_main_queue(), ^{ self.console.text = label;if(self.buildProgress)self.buildProgress(label,(double)progress/MAX(1,commands.count)); });
             NSString *command = [arguments componentsJoinedByString:@" "];
             TMCLog(log, "\n$ %s\n", command.UTF8String); fflush(log);
@@ -818,7 +819,8 @@ static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSStrin
                 report[name] = @{@"bytes": @(data.length), @"magic": @(header.magic), @"cputype": @(header.cputype), @"cpusubtype":@(header.cpusubtype), @"filetype": @(header.filetype)};
             }
         }
-        BOOL shouldPackage=[config[@"package"] boolValue];
+        dispatch_async(dispatch_get_main_queue(), ^{ if(self.buildProgress)self.buildProgress(@"تغليف الحزمة",0.97); });
+            BOOL shouldPackage=[config[@"package"] boolValue];
         NSMutableArray *namedArtifacts=[NSMutableArray new],*packages=[NSMutableArray new],*variantReports=[NSMutableArray new];
         if(toolSuccess&&!shouldPackage){report[@"success"]=@YES;report[@"packageSkipped"]=@"بناء مكتبة الديناميكية مطلوب";[namedArtifacts addObject:dylibName];}
         if(toolSuccess&&shouldPackage){BOOL allPassed=YES;

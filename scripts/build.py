@@ -150,7 +150,8 @@ info = {
     },
     'MinimumOSVersion': '15.0', 'UIDeviceFamily': [1, 2],
     'NSAppTransportSecurity': {'NSAllowsArbitraryLoads': True},
-    'UILaunchScreen': {}, 'UIFileSharingEnabled': True, 'LSSupportsOpeningDocumentsInPlace': True,
+    'UILaunchScreen': {}, 'NSSupportsLiveActivities': True,
+    'NSSupportsLiveActivitiesFrequentUpdates': True, 'UIFileSharingEnabled': True, 'LSSupportsOpeningDocumentsInPlace': True,
     'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait', 'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight'],
     'CFBundleSupportedPlatforms': ['iPhoneSimulator' if args.simulator else 'iPhoneOS'],
 }
@@ -183,12 +184,28 @@ if not gitlib.exists():
     subprocess.run(['python3', str(ROOT / 'scripts/build_git.py'), '--platform', platform], check=True)
 classdumplib = ROOT / 'build' / ('classdump-' + platform) / 'libtweakforge_classdump.a'
 subprocess.run(['python3', str(ROOT / 'scripts/build_classdump.py'), '--platform', platform], check=True)
+# Live Activity manager (Swift) linked into the app; ActivityKit is weak-linked
+# because the app still supports iOS 15 while Live Activities need iOS 16.1+.
+swift_target = ('x86_64-apple-ios15.0-simulator' if args.simulator else 'arm64-apple-ios15.0')
+activity_object = ROOT / 'build' / platform / 'ZSBuildActivityManager.o'
+subprocess.run(['xcrun', '--sdk', sdk, 'swiftc', '-parse-as-library', '-emit-object', '-whole-module-optimization',
+                '-target', swift_target, '-sdk', sysroot, '-module-name', 'ZenithStudioLiveActivity',
+                str(ROOT / 'LiveActivity/ZSBuildActivityAttributes.swift'),
+                str(ROOT / 'LiveActivity/ZSBuildActivityManager.swift'),
+                '-o', str(activity_object)], check=True)
+swift_info = json.loads(subprocess.check_output(
+    ['xcrun', '--sdk', sdk, 'swiftc', '-print-target-info'], text=True))
+swift_lib_paths = swift_info.get('paths', {}).get('runtimeLibraryPaths', [])
 cmd = ['xcrun', '--sdk', sdk, 'clang', '-arch', arch, '-isysroot', sysroot,
        '-mios-simulator-version-min=15.0' if args.simulator else '-miphoneos-version-min=15.0',
-       '-fobjc-arc', '-fmodules', '-framework', 'Network', '-framework', 'CoreImage', '-I' + str(ROOT / 'Vendor/libgit2/include'), '-weak_framework', 'BackgroundTasks', '-framework', 'AVFoundation', '-framework', 'UserNotifications', '-framework', 'AuthenticationServices', '-framework', 'Security', '-framework', 'CoreFoundation', '-liconv', '-framework', 'UIKit', '-framework', 'CoreGraphics', '-framework', 'QuartzCore', '-framework', 'Foundation', '-framework', 'UniformTypeIdentifiers', '-framework', 'WebKit', '-framework', 'JavaScriptCore', '-larchive',
+       '-fobjc-arc', '-fmodules', '-framework', 'Network', '-framework', 'CoreImage', '-I' + str(ROOT / 'Vendor/libgit2/include'), '-weak_framework', 'BackgroundTasks', '-weak_framework', 'ActivityKit', '-weak_framework', 'WidgetKit', '-framework', 'AVFoundation', '-framework', 'UserNotifications', '-framework', 'AuthenticationServices', '-framework', 'Security', '-framework', 'CoreFoundation', '-liconv', '-framework', 'UIKit', '-framework', 'CoreGraphics', '-framework', 'QuartzCore', '-framework', 'Foundation', '-framework', 'UniformTypeIdentifiers', '-framework', 'WebKit', '-framework', 'JavaScriptCore', '-larchive',
        '-F' + str(frameworks), '-framework', 'ios_system',
        '-Wl,-needed_framework,libLLVM',
        '-Wl,-rpath,@executable_path/Frameworks', str(ROOT / 'App/main.m'), str(ROOT / 'App/Build/TMCBuildCheckpoint.m'), str(ROOT / 'App/Build/TFScreenAwake.m'), str(ROOT / 'App/Build/ZSBuildBackground.m'), str(ROOT / 'App/RuntimeDiagnostics.m'), str(ROOT / 'App/ArchiveImport.m'), str(ROOT / 'App/TheosMakefile.m'), str(ROOT / 'App/DebPackage.m'), str(ROOT / 'App/OutputNaming.m'), str(ROOT / 'App/CompatibilityRepair.m'), str(ROOT / 'App/Studio.m'), str(ROOT / 'App/StudioLanguage.m'), str(ROOT / 'App/IPAStudio.m'), str(ROOT / 'App/IPAProEditor.m'), str(ROOT / 'App/ProjectSafety.m'), str(ROOT / 'App/ProjectTrash.m'), str(ROOT / 'App/GlassSupport.m'), str(ROOT / 'App/GitService.m'), str(ROOT / 'App/GitUI.m'), str(ROOT / 'App/GitHubRepositories.m'), str(ROOT / 'App/GitPATGuide.m'), str(ROOT / 'App/LinkSupport.m'), str(ROOT / 'App/GitAutomation.m'), str(ROOT / 'App/GitDiffView.m'), str(gitlib), str(ROOT / 'Vendor/MBProgressHUD/MBProgressHUD.m'), '-o', str(app / 'ZenithStudio')]
+cmd.append(str(activity_object))
+for swift_lib_path in swift_lib_paths:
+    cmd.extend(['-L' + swift_lib_path, '-Wl,-rpath,' + swift_lib_path])
+cmd.extend(['-lswiftCore', '-lswiftFoundation', '-lswiftDispatch', '-lswiftObjectiveC', '-lswiftUIKit'])
 # iSH host objects are ARM64 only; never link macOS or device archives into a simulator.
 ish_enabled = arch == 'arm64'
 if ish_enabled:
@@ -292,6 +309,27 @@ share_entitlements=ROOT / 'build' / platform / 'share-entitlements.plist'
 share_entitlements.write_bytes(plistlib.dumps(profile_rights[1] if profile_rights else {'com.apple.security.application-groups':['group.com.zenith.studio.share']}))
 sign_flags=[] if args.simulator else ['--entitlements',str(share_entitlements)]
 subprocess.run(['codesign','--force','--sign',args.identity,*sign_flags,str(share)],check=True)
+# Live Activity / Dynamic Island widget extension (iOS 16.1+).
+activity_ext = app / 'PlugIns/ZenithStudioLiveActivity.appex'
+activity_ext.mkdir(parents=True, exist_ok=True)
+activity_info = {
+ 'CFBundleExecutable':'ZenithStudioLiveActivity','CFBundleIdentifier':args.bundle_id + '.activity',
+ 'CFBundleName':'Zenith Studio','CFBundleDisplayName':'Zenith Studio','CFBundlePackageType':'XPC!',
+ 'CFBundleShortVersionString':'1.1.4','CFBundleVersion':info['CFBundleVersion'],
+ 'MinimumOSVersion':'16.1','UIDeviceFamily':[1,2],
+ 'CFBundleSupportedPlatforms':info['CFBundleSupportedPlatforms'],
+ 'DTSDKName':info['DTSDKName'],'DTPlatformVersion':info['DTPlatformVersion'],
+ 'NSExtension':{'NSExtensionPointIdentifier':'com.apple.widgetkit-extension'},
+}
+(activity_ext / 'Info.plist').write_bytes(plistlib.dumps(activity_info))
+activity_target = ('x86_64-apple-ios16.1-simulator' if args.simulator else 'arm64-apple-ios16.1')
+subprocess.run(['xcrun', '--sdk', sdk, 'swiftc', '-parse-as-library', '-application-extension',
+                '-target', activity_target, '-sdk', sysroot, '-module-name', 'ZenithStudioLiveActivity',
+                str(ROOT / 'LiveActivity/ZSBuildActivityAttributes.swift'),
+                str(ROOT / 'LiveActivity/ZSBuildLiveActivityWidget.swift'),
+                '-framework', 'WidgetKit', '-framework', 'SwiftUI', '-framework', 'ActivityKit',
+                '-o', str(activity_ext / 'ZenithStudioLiveActivity')], check=True)
+subprocess.run(['codesign','--force','--sign',args.identity,str(activity_ext)],check=True)
 main_sign_flags=sign_flags
 if profile_rights:
     main_rights=ROOT / 'build' / platform / 'main-entitlements.plist'

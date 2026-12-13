@@ -10,6 +10,16 @@ static NSArray *ZSSplitFormat(NSString *s){
   [parts addObject:[s substringWithRange:NSMakeRange(last,m.range.location-last)]];last=NSMaxRange(m.range);}
  [parts addObject:[s substringFromIndex:last]];return parts;}
 static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o;dispatch_once(&o,^{m=@{
+@"بناء IPA":@"Build IPA",
+@"بناء dylib":@"Build dylib",
+@"تجميع %lu/%lu: %@":@"Compiling %lu/%lu: %@",
+@"تجهيز ملفات المشروع":@"Preparing project files",
+@"تجهيز SDK":@"Preparing SDK",
+@"تجميع Swift":@"Compiling Swift",
+@"ربط الملف التنفيذي":@"Linking executable",
+@"تغليف IPA":@"Packaging IPA",
+@"نسخ المشروع":@"Copying project",
+@"تغليف الحزمة":@"Packaging",
 @" (غير مثبت)":@" (not installed)",
 @" تم تخطي %lu رابطاً رمزياً غير آمن أو خارج المشروع.":@" Skipped %lu unsafe or out-of-project symbolic links.",
 @" تم تخطي %lu عنصراً غير آمن أو وحدة فرعية أو رابطاً خارج المشروع.":@" Skipped %lu unsafe items, submodules, or links outside the project.",
@@ -671,7 +681,6 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"تجاوز عدد المستودعات الحد الأقصى للصفحات المتاحة. قلّص النتائج وحاول مجدداً.":@"The repository count exceeds the maximum available pages. Narrow the results and try again.",
 @"تجاوز عدد مديري المشاريع الحد الأقصى":@"The number of projects exceeds the maximum",
 @"تجاوز عدد ملفات المشاريع الحد الأقصى":@"Project file count exceeds the maximum",
-@"تجميع %lu/%lu: %@":@"Compiling %lu/%lu: %@",
 @"تجميع Swift الأصلي arm64 عبر الأداة المضمّنة...":@"Compiling native Swift arm64 with the embedded tool...",
 @"تجنب تعارض الأسماء":@"Avoid Name Conflicts",
 @"تحتوي (ديبليان) على ملفات صيانة غير مدعومة":@"The Debian package contains unsupported maintainer files",
@@ -1609,3 +1618,94 @@ static void ZSRefreshView(UIView *v){
 }
 @end
 UIViewController *ZSStudioLanguageController(void){return [[ZSStudioLanguagePicker alloc]initWithStyle:UITableViewStyleInsetGrouped];}
+
+@interface ZSBuildActivityManager : NSObject
++ (instancetype)shared;
+- (void)requestNotificationPermission;
+- (void)startWithTitle:(NSString *)title stage:(NSString *)stage;
+- (void)updateWithStage:(NSString *)stage fraction:(double)fraction elapsed:(NSInteger)elapsed remaining:(NSInteger)remaining;
+- (void)finishWithSuccess:(BOOL)success stage:(NSString *)stage elapsed:(NSInteger)elapsed;
+@end
+@interface ZSBuildProgressView ()
+@property(nonatomic,strong) UIProgressView *bar;
+@property(nonatomic,strong) UILabel *label;
+@property(nonatomic,strong) NSTimer *timer;
+@property(nonatomic) NSTimeInterval startedAt;
+@property(nonatomic) double fraction;
+@property(nonatomic,copy) NSString *stage;
+@property(nonatomic) BOOL running;
+@property(nonatomic,copy) NSString *title;
+@end
+@implementation ZSBuildProgressView
+- (instancetype)initWithFrame:(CGRect)frame {
+ self=[super initWithFrame:frame]; if(!self) return nil;
+ self.bar=[[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+ self.bar.progressTintColor=UIColor.labelColor; self.bar.trackTintColor=UIColor.separatorColor;
+ self.label=[UILabel new]; self.label.font=[UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular];
+ self.label.textColor=UIColor.secondaryLabelColor; self.label.numberOfLines=1;
+ self.label.adjustsFontSizeToFitWidth=YES; self.label.minimumScaleFactor=0.75;
+ UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[self.bar,self.label]];
+ stack.axis=UILayoutConstraintAxisVertical; stack.spacing=6; stack.translatesAutoresizingMaskIntoConstraints=NO;
+ [self addSubview:stack];
+ [NSLayoutConstraint activateConstraints:@[
+  [stack.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+  [stack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+  [stack.topAnchor constraintEqualToAnchor:self.topAnchor],
+  [stack.bottomAnchor constraintEqualToAnchor:self.bottomAnchor]]];
+ self.isAccessibilityElement=YES; self.accessibilityLabel=ZSStudioLanguageIsEnglish()?@"Build progress":@"تقدم البناء";
+ return self;
+}
+- (NSString *)clock:(NSTimeInterval)seconds {
+ long total=MAX(0,(long)llround(seconds));
+ return [NSString stringWithFormat:@"%ld:%02ld",total/60,total%60];
+}
+- (void)render {
+ double f=MIN(1,MAX(0,self.fraction));
+ [self.bar setProgress:(float)f animated:YES];
+ NSTimeInterval elapsed=self.startedAt>0?MAX(0,NSProcessInfo.processInfo.systemUptime-self.startedAt):0;
+ BOOL en=ZSStudioLanguageIsEnglish();
+ NSString *stage=self.stage.length?ZSStudioLocalized(self.stage):@"";
+ NSString *time;
+ if(self.running && f>0.03 && f<1 && elapsed>=2) {
+  NSTimeInterval remaining=elapsed*(1-f)/f;
+  time=en?[NSString stringWithFormat:@"Elapsed %@ · about %@ left",[self clock:elapsed],[self clock:remaining]]
+          :[NSString stringWithFormat:@"المنقضي %@ · المتبقي تقريباً %@",[self clock:elapsed],[self clock:remaining]];
+ } else if(self.running) {
+  time=en?[NSString stringWithFormat:@"Elapsed %@ · estimating…",[self clock:elapsed]]
+          :[NSString stringWithFormat:@"المنقضي %@ · جارٍ التقدير…",[self clock:elapsed]];
+ } else {
+  time=en?[NSString stringWithFormat:@"Took %@",[self clock:elapsed]]
+          :[NSString stringWithFormat:@"استغرق %@",[self clock:elapsed]];
+ }
+ self.label.text=[NSString stringWithFormat:@"%@ · %.0f%% · %@",stage,f*100,time];
+ self.accessibilityValue=self.label.text;
+ if(self.running){
+  NSInteger remaining=(f>0.03&&f<1&&elapsed>=2)?(NSInteger)llround(elapsed*(1-f)/f):-1;
+  [ZSBuildActivityManager.shared updateWithStage:stage fraction:f elapsed:(NSInteger)llround(elapsed) remaining:remaining];
+ }
+}
+- (void)startWithStage:(NSString *)stage { [self startWithTitle:@"Zenith Studio" stage:stage]; }
+- (void)startWithTitle:(NSString *)title stage:(NSString *)stage {
+ [self.timer invalidate];
+ self.title=title; self.startedAt=NSProcessInfo.processInfo.systemUptime; self.fraction=0; self.stage=stage; self.running=YES; self.hidden=NO;
+ [ZSBuildActivityManager.shared startWithTitle:ZSStudioLocalized(title) stage:ZSStudioLocalized(stage)];
+ __weak typeof(self) weakSelf=self;
+ self.timer=[NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *timer){[weakSelf render];}];
+ [self render];
+}
+- (void)updateFraction:(double)fraction stage:(NSString *)stage {
+ if(!self.running) [self startWithStage:stage];
+ self.fraction=MAX(self.fraction,MIN(1,MAX(0,fraction)));
+ if(stage.length) self.stage=stage;
+ [self render];
+}
+- (void)finishWithSuccess:(BOOL)success {
+ if(success) self.fraction=1;
+ self.running=NO; [self.timer invalidate]; self.timer=nil;
+ self.stage=success?(ZSStudioLanguageIsEnglish()?@"Build complete":@"اكتمل البناء"):(ZSStudioLanguageIsEnglish()?@"Build failed":@"فشل البناء");
+ [self render];
+ NSTimeInterval elapsed=self.startedAt>0?MAX(0,NSProcessInfo.processInfo.systemUptime-self.startedAt):0;
+ [ZSBuildActivityManager.shared finishWithSuccess:success stage:self.stage elapsed:(NSInteger)llround(elapsed)];
+}
+- (void)dealloc { [_timer invalidate]; }
+@end
