@@ -69,6 +69,13 @@ class GitHub401TemplatesTest(unittest.TestCase):
   # resigning, and modern chained fixups on supported deployment targets.
   for marker in ["IPAWriteCodeResources","_CodeSignature","CodeResources","PkgInfo","APPL????",'@"CFBundleSignature": @"????"',"linkedExecutablePath","[buildDir stringByAppendingPathComponent:bundleID]",'@"-headerpad", @"0x1000"','@"-fixup_chains"',"minimumMajor > 13"]:
    self.assertIn(marker,ipa,marker)
+  # Regression: build 37's generated IPA still crashed instantly. Its
+  # ad-hoc signature was a bare 704-byte SuperBlob (one CodeDirectory slot,
+  # no entitlements/DER/CMS, zero padding), leaving the signer no room to
+  # write the real signature. Studio must reserve signature space and the
+  # validator must refuse a bare placeholder again.
+  for marker in ["IPAReserveCodeSignatureSpace","desiredSignatureSize = 65536","signature.datasize >= 32768","CC_SHA256(bytes + start","updatedLinkedit.filesize += padding","if (!IPAReserveCodeSignatureSpace(executablePath"]:
+   self.assertIn(marker,ipa,marker)
 
 
 if __name__=="__main__": unittest.main()

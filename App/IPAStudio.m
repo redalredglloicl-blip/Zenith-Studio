@@ -584,6 +584,138 @@ static NSString *IPADetectSceneDelegateClass(NSString *projectPath, NSArray<NSSt
     if (sceneAware) *sceneAware = aware;
     return nil;
 }
+static uint32_t IPAReadBE32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+// The embedded LLD 14 ad-hoc signature is a bare 704-byte SuperBlob with a
+// single CodeDirectory slot and zero padding: no requirements, no XML/DER
+// entitlements, no CMS placeholder and no room for a signer to grow it.
+// Xcode reserves tens of kilobytes after the SuperBlob so codesign/eSign can
+// write the real signature (entitlements + CMS) in place. A signer that
+// cannot expand the Mach-O itself either fails or produces a signature iOS
+// rejects at launch (instant crash, no app crash report), which is exactly
+// what happened to generated apps. Reserve the same room here: extend
+// LC_CODE_SIGNATURE and __LINKEDIT with zero padding after the SuperBlob
+// (its length and the CodeDirectory codeLimit stay unchanged), then refresh
+// the ad-hoc page hashes because the load commands in page 0 changed.
+static BOOL IPAReserveCodeSignatureSpace(NSString *path, NSString **errorMessage) {
+    NSMutableData *data = [NSMutableData dataWithContentsOfFile:path];
+    if (data.length < sizeof(struct mach_header_64)) {
+        if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج ناقص أو غير صالح.";
+        return NO;
+    }
+    uint8_t *bytes = data.mutableBytes;
+    struct mach_header_64 header;
+    memcpy(&header, bytes, sizeof(header));
+    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 || header.filetype != MH_EXECUTE) {
+        if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج ليس تطبيق arm64 صالحاً.";
+        return NO;
+    }
+    NSUInteger signatureCommandOffset = NSNotFound;
+    NSUInteger linkeditCommandOffset = NSNotFound;
+    struct linkedit_data_command signature = {0};
+    struct segment_command_64 linkedit = {0};
+    NSUInteger offset = sizeof(header);
+    for (uint32_t index = 0; index < header.ncmds; index++) {
+        if (offset > data.length || data.length - offset < sizeof(struct load_command)) {
+            if (errorMessage) *errorMessage = @"أوامر تحميل الملف التنفيذي الناتج تالفة.";
+            return NO;
+        }
+        struct load_command command;
+        memcpy(&command, bytes + offset, sizeof(command));
+        if (command.cmdsize < sizeof(command) || command.cmdsize > data.length - offset) {
+            if (errorMessage) *errorMessage = @"أوامر تحميل الملف التنفيذي الناتج تالفة.";
+            return NO;
+        }
+        if (command.cmd == LC_CODE_SIGNATURE && command.cmdsize >= sizeof(struct linkedit_data_command)) {
+            signatureCommandOffset = offset;
+            memcpy(&signature, bytes + offset, sizeof(signature));
+        } else if (command.cmd == LC_SEGMENT_64 && command.cmdsize >= sizeof(struct segment_command_64)) {
+            struct segment_command_64 segment;
+            memcpy(&segment, bytes + offset, sizeof(segment));
+            if (strncmp(segment.segname, "__LINKEDIT", sizeof(segment.segname)) == 0) {
+                linkeditCommandOffset = offset;
+                linkedit = segment;
+            }
+        }
+        offset += command.cmdsize;
+    }
+    if (signatureCommandOffset == NSNotFound || linkeditCommandOffset == NSNotFound) {
+        if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج بلا موضع توقيع LC_CODE_SIGNATURE أو مقطع __LINKEDIT.";
+        return NO;
+    }
+    const uint32_t desiredSignatureSize = 65536;
+    if (signature.datasize >= desiredSignatureSize) return YES;
+    // Only grow when the signature is the last thing in the file and
+    // __LINKEDIT ends at EOF, so no other data has to move.
+    if (signature.dataoff == 0 || signature.dataoff > data.length ||
+        signature.datasize > data.length - signature.dataoff ||
+        (uint64_t)signature.dataoff + signature.datasize != data.length ||
+        linkedit.fileoff > data.length ||
+        linkedit.filesize > data.length - linkedit.fileoff ||
+        linkedit.fileoff + linkedit.filesize != data.length) {
+        if (errorMessage) *errorMessage = @"موضع التوقيع في الملف التنفيذي الناتج ليس في نهاية الملف، فلا يمكن حجز مساحة توقيع بأمان.";
+        return NO;
+    }
+    uint32_t padding = desiredSignatureSize - signature.datasize;
+    [data increaseLengthBy:padding];
+    bytes = data.mutableBytes;
+    struct linkedit_data_command updatedSignature = signature;
+    updatedSignature.datasize = desiredSignatureSize;
+    memcpy(bytes + signatureCommandOffset, &updatedSignature, sizeof(updatedSignature));
+    struct segment_command_64 updatedLinkedit = linkedit;
+    updatedLinkedit.filesize += padding;
+    uint64_t alignedVMSize = (updatedLinkedit.filesize + 0x3fffULL) & ~0x3fffULL;
+    if (alignedVMSize > updatedLinkedit.vmsize) updatedLinkedit.vmsize = alignedVMSize;
+    memcpy(bytes + linkeditCommandOffset, &updatedLinkedit, sizeof(updatedLinkedit));
+    // Refresh the ad-hoc CodeDirectory page hashes (SHA-256) so the
+    // placeholder signature stays valid after editing page 0. The signer
+    // rewrites the whole signature anyway, but a valid placeholder keeps
+    // every intermediate check honest.
+    uint8_t *superBlob = bytes + signature.dataoff;
+    if (signature.datasize >= 12 && IPAReadBE32(superBlob) == 0xfade0cc0U) {
+        uint32_t slotCount = IPAReadBE32(superBlob + 8);
+        if (slotCount <= 64 && 12 + (uint64_t)slotCount * 8 <= signature.datasize) {
+            for (uint32_t slot = 0; slot < slotCount; slot++) {
+                uint8_t *entry = superBlob + 12 + slot * 8;
+                if (IPAReadBE32(entry) != 0) continue; // CSSLOT_CODEDIRECTORY
+                uint32_t codeDirectoryOffset = IPAReadBE32(entry + 4);
+                if (codeDirectoryOffset > signature.datasize ||
+                    signature.datasize - codeDirectoryOffset < 44) break;
+                uint8_t *codeDirectory = superBlob + codeDirectoryOffset;
+                if (IPAReadBE32(codeDirectory) != 0xfade0c02U) break;
+                uint32_t codeDirectoryLength = IPAReadBE32(codeDirectory + 4);
+                uint32_t hashOffset = IPAReadBE32(codeDirectory + 16);
+                uint32_t codeSlots = IPAReadBE32(codeDirectory + 28);
+                uint32_t codeLimit = IPAReadBE32(codeDirectory + 32);
+                uint8_t hashSize = codeDirectory[36];
+                uint8_t hashType = codeDirectory[37];
+                uint8_t pageSizeLog = codeDirectory[39];
+                if (hashType != 2 || hashSize != CC_SHA256_DIGEST_LENGTH ||
+                    pageSizeLog < 12 || pageSizeLog > 16 ||
+                    codeLimit != signature.dataoff ||
+                    codeDirectoryLength > signature.datasize - codeDirectoryOffset ||
+                    hashOffset > codeDirectoryLength ||
+                    (uint64_t)codeSlots * hashSize > codeDirectoryLength - hashOffset) break;
+                uint32_t pageSize = 1U << pageSizeLog;
+                for (uint32_t page = 0; page < codeSlots; page++) {
+                    uint64_t start = (uint64_t)page * pageSize;
+                    if (start >= codeLimit) break;
+                    uint32_t length = (uint32_t)MIN((uint64_t)pageSize, codeLimit - start);
+                    CC_SHA256(bytes + start, length,
+                              codeDirectory + hashOffset + (uint64_t)page * hashSize);
+                }
+                break;
+            }
+        }
+    }
+    NSError *error = nil;
+    if (![data writeToFile:path options:NSDataWritingAtomic error:&error]) {
+        if (errorMessage) *errorMessage = [NSString stringWithFormat:@"تعذر حجز مساحة توقيع في الملف التنفيذي: %@", error.localizedDescription ?: @"خطأ غير معروف"];
+        return NO;
+    }
+    return YES;
+}
 static BOOL IPAValidateGeneratedExecutable(NSString *path, NSString **errorMessage) {
     NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
     if (data.length < sizeof(struct mach_header_64)) {
@@ -617,9 +749,12 @@ static BOOL IPAValidateGeneratedExecutable(NSString *path, NSString **errorMessa
         } else if (command.cmd == LC_CODE_SIGNATURE && command.cmdsize >= sizeof(struct linkedit_data_command)) {
             struct linkedit_data_command signature;
             memcpy(&signature, bytes + offset, sizeof(signature));
-            hasCodeSignature = signature.datasize > 0 &&
+            // Require reserved room for the real signature (entitlements +
+            // DER + CMS), not just LLD's bare 704-byte ad-hoc SuperBlob.
+            hasCodeSignature = signature.datasize >= 32768 &&
                 signature.dataoff <= data.length &&
-                signature.datasize <= data.length - signature.dataoff;
+                signature.datasize <= data.length - signature.dataoff &&
+                (uint64_t)signature.dataoff + signature.datasize == data.length;
         } else if (command.cmd == LC_BUILD_VERSION && command.cmdsize >= sizeof(struct build_version_command)) {
             struct build_version_command build;
             memcpy(&build, bytes + offset, sizeof(build));
@@ -986,9 +1121,12 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     NSString *linkedExecutablePath = [buildDir stringByAppendingPathComponent:bundleID];
     [fm removeItemAtPath:linkedExecutablePath error:nil];
     NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-execute", @"-pie", @"-adhoc_codesign", @"-headerpad", @"0x1000", @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", sdk, @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
-    // Apple ld emits chained fixups for modern iOS; LLD 14 leaves legacy
-    // LC_DYLD_INFO_ONLY unless asked. Use the modern format whenever the
-    // deployment target supports it (iOS 13.4+).
+    // Apple ld emits chained fixups for modern iOS. The embedded LLD 14
+    // accepts -fixup_chains but does not implement it (verified in the
+    // generated IPA: still LC_DYLD_INFO_ONLY), so this only helps if the
+    // bundled linker is upgraded. dyld still parses the legacy opcode
+    // format; the launch blocker was the missing signature room reserved
+    // by IPAReserveCodeSignatureSpace below.
     NSArray<NSString *> *minimumParts = [minimum componentsSeparatedByString:@"."];
     NSInteger minimumMajor = minimumParts.count ? minimumParts[0].integerValue : 0;
     NSInteger minimumMinor = minimumParts.count > 1 ? minimumParts[1].integerValue : 0;
@@ -1019,6 +1157,8 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     [fm removeItemAtPath:executablePath error:nil];
     if (![fm moveItemAtPath:linkedExecutablePath toPath:executablePath error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر وضع الملف التنفيذي داخل الحزمة: %@", error.localizedDescription ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     NSString *executableError = nil;
+    if (!IPAReserveCodeSignatureSpace(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    log(@"تم حجز مساحة توقيع كاملة داخل الملف التنفيذي حتى يكتب الموقّع الاستحقاقات والتوقيع الحقيقي.");
     if (!IPAValidateGeneratedExecutable(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     [fm setAttributes:@{NSFilePosixPermissions: @0755} ofItemAtPath:executablePath error:nil];
     NSString *resourcesDir = [projectPath stringByAppendingPathComponent:@"Resources"];
