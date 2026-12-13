@@ -1,0 +1,30 @@
+name: Run roundtrip patch 5
+on:
+  push:
+    branches: [fix/github-roundtrip]
+    paths: ['.github/workflows/run-roundtrip-patch5.yml']
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/github-roundtrip
+          fetch-depth: 0
+      - name: Apply code patch only
+        run: |
+          python3 - <<'PY'
+          import pathlib, textwrap
+          t=pathlib.Path('.github/workflows/run-roundtrip-patch2.yml').read_text(encoding='utf-8')
+          old=r'''(r"NSString *relative=files[index];\nNSData",r"NSString *relative=files[index];index++;\n    NSData")'''
+          new=r'''(r"            NSString *relative=files[index];\n            NSData",r"    NSString *relative=files[index];index++;\n    NSData")'''
+          assert old in t, 'upload blob tuple missing in run2'
+          t=t.replace(old,new,1)
+          start=t.index('        run: |\n')+len('        run: |\n')
+          script=textwrap.dedent(t[start:])
+          pathlib.Path('/tmp/run2.sh').write_text(script,encoding='utf-8')
+          print('prepared run2 script')
+          PY
+          bash -e /tmp/run2.sh
