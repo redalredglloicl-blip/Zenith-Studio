@@ -115,7 +115,7 @@ static BOOL IPAValidBranch(NSString *s){return s.length&&s.length<200&&![s conta
   NSString *refPath=[NSString stringWithFormat:@"%@/git/ref/heads/%@",base,branch];
   void(^beginUpload)(NSString *)=^(NSString *parentSHA){
    NSMutableArray *tree=[NSMutableArray array];__block NSUInteger index=0;
-   __block void(^next)(void);next=[^{ 
+   __block void(^next)(void);next=[^{ __attribute__((objc_precise_lifetime)) void(^keepAlive)(void)=next;
     if(index>=files.count){
      next=nil;
      [self ipaProgress:progress message:@"جارٍ إنشاء شجرة الملفات والالتزام…"];
@@ -192,7 +192,7 @@ static BOOL IPAValidBranch(NSString *s){return s.length&&s.length<200&&![s conta
     NSString *stage=[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"ZenithIPA-%@",NSUUID.UUID.UUIDString]];
     [fm createDirectoryAtPath:stage withIntermediateDirectories:YES attributes:nil error:nil];
     __block NSUInteger index=0;__block void(^next)(void);
-    next=[^{ 
+    next=[^{ __attribute__((objc_precise_lifetime)) void(^keepAlive)(void)=next;
      if(index>=entries.count){
       next=nil;
       NSData *oldConfigData=[NSData dataWithContentsOfFile:[path stringByAppendingPathComponent:@"IPAProject.json"]];
