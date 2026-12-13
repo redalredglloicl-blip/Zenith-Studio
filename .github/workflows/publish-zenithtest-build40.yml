@@ -1,0 +1,60 @@
+name: Publish ZenithTest build 40 release
+
+on:
+  push:
+    branches:
+      - publish/zenithtest-build40-44f791c
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: publish-zenithtest-build40-44f791c
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build 40 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Zenith-Studio-ipa
+          path: artifact
+          run-id: 49105386921
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+      - name: Verify and rename IPA
+        run: |
+          set -euo pipefail
+          test -f artifact/Zenith-Studio.ipa
+          test "$(stat -c %s artifact/Zenith-Studio.ipa)" = "74721"
+          echo "00e08ec81fc6b5dde2ac42478a437d2520d6a1ca6d612bc7ebfc4fbff0d404ae  artifact/Zenith-Studio.ipa" | sha256sum -c -
+          unzip -t artifact/Zenith-Studio.ipa
+          unzip -l artifact/Zenith-Studio.ipa | grep -E 'Payload/[^/]+\.app/Info\.plist'
+          cp artifact/Zenith-Studio.ipa artifact/ZenithTest.ipa
+          sha256sum artifact/ZenithTest.ipa
+          ls -l artifact/ZenithTest.ipa
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="zenithtest-build40-44f791c"
+          TARGET="44f791cd5d1745592fa7b2c08fb7573afd82a9a8"
+          cat > release-notes.md <<'EOF'
+          ZenithTest unsigned IPA built from branch test/apple-zenithtest at commit 44f791cd5d1745592fa7b2c08fb7573afd82a9a8.
+
+          Build workflow run: https://github.com/redalredglloicl-blip/Zenith-Studio/actions/runs/49105386921
+          File: ZenithTest.ipa
+          Size: 74721 bytes
+          SHA-256: 00e08ec81fc6b5dde2ac42478a437d2520d6a1ca6d612bc7ebfc4fbff0d404ae
+          EOF
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifact/ZenithTest.ipa --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" artifact/ZenithTest.ipa --repo "$GITHUB_REPOSITORY" --target "$TARGET" --title "ZenithTest build 40 (44f791c)" --notes-file release-notes.md
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,name,url,isDraft,isPrerelease,assets
