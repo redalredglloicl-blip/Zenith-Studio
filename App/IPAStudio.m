@@ -422,22 +422,83 @@ static BOOL IPAWriteZip(NSString *payloadPath, NSString *zipPath, NSString **err
 static BOOL IPAWriteTemplateFiles(NSString *root, NSDictionary<NSString *,NSString *> *files, NSString **errorMessage){for(NSString *relative in files){NSString *path=[root stringByAppendingPathComponent:relative];NSError *error=nil;if(![NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error]||![files[relative] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&error]){if(errorMessage)*errorMessage=error.localizedDescription;return NO;}}return YES;}
 
 static NSString *IPADetectSceneDelegateClass(NSString *projectPath, NSArray<NSString *> *sources, BOOL *sceneAware) {
-    NSMutableArray<NSString *> *files = [sources mutableCopy];
-    NSDirectoryEnumerator *enumerator = [NSFileManager.defaultManager enumeratorAtPath:projectPath];
-    for (NSString *relative in enumerator) {
-        NSString *ext = relative.pathExtension.lowercaseString;
-        if ([@[@"h", @"m", @"mm", @"swift"] containsObject:ext]) [files addObject:[projectPath stringByAppendingPathComponent:relative]];
+    // Only classes implemented by files that will actually be compiled may be
+    // named in UIApplicationSceneManifest. Scanning every project file is
+    // unsafe after template exclusion: an imported project can leave the
+    // template Sources/SceneDelegate.h on disk while its .m is excluded, so
+    // the old scan wrote UISceneDelegateClassName=SceneDelegate even though
+    // no SceneDelegate class existed in the generated executable. UIKit then
+    // terminated the app during scene connection.
+    NSMutableSet<NSString *> *implementedClasses = [NSMutableSet set];
+    NSMutableArray<NSString *> *files = [NSMutableArray array];
+    NSMutableSet<NSString *> *seenFiles = [NSMutableSet set];
+    NSRegularExpression *implementationRegex = [NSRegularExpression regularExpressionWithPattern:@"@implementation\\s+([A-Za-z_]\\w*)" options:0 error:nil];
+    NSRegularExpression *importRegex = [NSRegularExpression regularExpressionWithPattern:@"#(?:import|include)\\s+\"([^\"]+)\"" options:0 error:nil];
+
+    for (NSString *source in sources) {
+        NSString *standardizedSource = source.stringByStandardizingPath;
+        if (![seenFiles containsObject:standardizedSource]) {
+            [seenFiles addObject:standardizedSource];
+            [files addObject:standardizedSource];
+        }
+        NSString *text = [NSString stringWithContentsOfFile:source encoding:NSUTF8StringEncoding error:nil] ?: @"";
+        for (NSTextCheckingResult *match in [implementationRegex matchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
+            if (match.numberOfRanges > 1) [implementedClasses addObject:[text substringWithRange:[match rangeAtIndex:1]]];
+        }
+        // Headers belonging to a compiled implementation, plus quoted imports
+        // resolved from that implementation. Excluded template headers are
+        // deliberately not discovered by walking the whole project.
+        NSMutableArray<NSString *> *headerCandidates = [NSMutableArray array];
+        for (NSString *extension in @[@"h", @"hh", @"hpp"]) {
+            [headerCandidates addObject:[[source stringByDeletingPathExtension] stringByAppendingPathExtension:extension]];
+        }
+        for (NSTextCheckingResult *match in [importRegex matchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
+            if (match.numberOfRanges < 2) continue;
+            NSString *importPath = [text substringWithRange:[match rangeAtIndex:1]];
+            [headerCandidates addObject:[[source.stringByDeletingLastPathComponent stringByAppendingPathComponent:importPath] stringByStandardizingPath]];
+            [headerCandidates addObject:[[projectPath stringByAppendingPathComponent:importPath] stringByStandardizingPath]];
+        }
+        for (NSString *candidate in headerCandidates) {
+            NSString *standardizedCandidate = candidate.stringByStandardizingPath;
+            if ([seenFiles containsObject:standardizedCandidate]) continue;
+            if (![NSFileManager.defaultManager fileExistsAtPath:standardizedCandidate]) continue;
+            [seenFiles addObject:standardizedCandidate];
+            [files addObject:standardizedCandidate];
+        }
     }
-    NSRegularExpression *objcRegex = [NSRegularExpression regularExpressionWithPattern:@"@interface\\s+([A-Za-z_]\\w*)\\s*:[^\\n]*UIWindowSceneDelegate" options:0 error:nil];
-    NSRegularExpression *swiftRegex = [NSRegularExpression regularExpressionWithPattern:@"class\\s+([A-Za-z_]\\w*)\\s*:[^\\n]*UIWindowSceneDelegate" options:0 error:nil];
+
+    NSRegularExpression *objcRegex = [NSRegularExpression regularExpressionWithPattern:@"@interface\\s+([A-Za-z_]\\w*)\\s*:[^;{]*?UIWindowSceneDelegate" options:NSRegularExpressionDotMatchesLineSeparators error:nil];
+    NSRegularExpression *swiftRegex = [NSRegularExpression regularExpressionWithPattern:@"class\\s+([A-Za-z_]\\w*)\\s*:[^{]*?UIWindowSceneDelegate" options:NSRegularExpressionDotMatchesLineSeparators error:nil];
     BOOL aware = NO;
     for (NSString *file in files) {
         NSString *text = [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil];
         if (!text.length) continue;
         if ([text containsString:@"configurationForConnectingSceneSession"] || [text containsString:@"UIWindowSceneDelegate"]) aware = YES;
         for (NSRegularExpression *regex in @[objcRegex, swiftRegex]) {
-            NSTextCheckingResult *match = [regex firstMatchInString:text options:0 range:NSMakeRange(0, text.length)];
-            if (match && match.numberOfRanges > 1) {
+            for (NSTextCheckingResult *match in [regex matchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
+                if (match.numberOfRanges < 2) continue;
+                NSString *candidate = [text substringWithRange:[match rangeAtIndex:1]];
+                if ([implementedClasses containsObject:candidate]) {
+                    if (sceneAware) *sceneAware = YES;
+                    return candidate;
+                }
+            }
+        }
+    }
+
+    // A delegate interface may live in a header that is not imported by name
+    // from its implementation. Accept an implemented class only when its own
+    // implementation segment handles scene connection.
+    for (NSString *source in sources) {
+        NSString *text = [NSString stringWithContentsOfFile:source encoding:NSUTF8StringEncoding error:nil] ?: @"";
+        NSArray<NSTextCheckingResult *> *matches = [implementationRegex matchesInString:text options:0 range:NSMakeRange(0, text.length)];
+        for (NSUInteger index = 0; index < matches.count; index++) {
+            NSTextCheckingResult *match = matches[index];
+            if (match.numberOfRanges < 2) continue;
+            NSUInteger segmentStart = match.range.location;
+            NSUInteger segmentEnd = index + 1 < matches.count ? matches[index + 1].range.location : text.length;
+            NSString *segment = [text substringWithRange:NSMakeRange(segmentStart, segmentEnd - segmentStart)];
+            if ([segment containsString:@"willConnectToSession"] && [segment containsString:@"UIWindowScene"]) {
                 if (sceneAware) *sceneAware = YES;
                 return [text substringWithRange:[match rangeAtIndex:1]];
             }
@@ -445,6 +506,61 @@ static NSString *IPADetectSceneDelegateClass(NSString *projectPath, NSArray<NSSt
     }
     if (sceneAware) *sceneAware = aware;
     return nil;
+}
+static BOOL IPAValidateGeneratedExecutable(NSString *path, NSString **errorMessage) {
+    NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+    if (data.length < sizeof(struct mach_header_64)) {
+        if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج ناقص أو غير صالح.";
+        return NO;
+    }
+    const uint8_t *bytes = data.bytes;
+    struct mach_header_64 header;
+    memcpy(&header, bytes, sizeof(header));
+    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 || header.filetype != MH_EXECUTE || !(header.flags & MH_PIE)) {
+        if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج ليس تطبيق arm64 صالحاً.";
+        return NO;
+    }
+    BOOL hasMain = NO;
+    BOOL hasCodeSignature = NO;
+    BOOL targetsIOS = NO;
+    NSUInteger offset = sizeof(header);
+    for (uint32_t index = 0; index < header.ncmds; index++) {
+        if (offset > data.length || data.length - offset < sizeof(struct load_command)) {
+            if (errorMessage) *errorMessage = @"أوامر تحميل الملف التنفيذي الناتج تالفة.";
+            return NO;
+        }
+        struct load_command command;
+        memcpy(&command, bytes + offset, sizeof(command));
+        if (command.cmdsize < sizeof(command) || command.cmdsize > data.length - offset) {
+            if (errorMessage) *errorMessage = @"أوامر تحميل الملف التنفيذي الناتج تالفة.";
+            return NO;
+        }
+        if (command.cmd == LC_MAIN) {
+            hasMain = YES;
+        } else if (command.cmd == LC_CODE_SIGNATURE && command.cmdsize >= sizeof(struct linkedit_data_command)) {
+            struct linkedit_data_command signature;
+            memcpy(&signature, bytes + offset, sizeof(signature));
+            hasCodeSignature = signature.datasize > 0 &&
+                signature.dataoff <= data.length &&
+                signature.datasize <= data.length - signature.dataoff;
+        } else if (command.cmd == LC_BUILD_VERSION && command.cmdsize >= sizeof(struct build_version_command)) {
+            struct build_version_command build;
+            memcpy(&build, bytes + offset, sizeof(build));
+            targetsIOS = build.platform == PLATFORM_IOS;
+        } else if (command.cmd == LC_VERSION_MIN_IPHONEOS) {
+            targetsIOS = YES;
+        }
+        offset += command.cmdsize;
+    }
+    if (!hasMain || !targetsIOS) {
+        if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج لا يحتوي نقطة دخول iOS صالحة.";
+        return NO;
+    }
+    if (!hasCodeSignature) {
+        if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج بلا موضع توقيع LC_CODE_SIGNATURE، فلن يقبله الموقّع بصورة موثوقة.";
+        return NO;
+    }
+    return YES;
 }
 static NSString *IPAFallbackSceneDelegateSource(NSString *className) {
     return [NSString stringWithFormat:@"#import <UIKit/UIKit.h>\n@interface %@ : UIResponder <UIWindowSceneDelegate>\n@property(nonatomic,strong) UIWindow *window;\n@end\n@implementation %@\n- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {\n    if (![scene isKindOfClass:UIWindowScene.class]) return;\n    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];\n    id appDelegate = UIApplication.sharedApplication.delegate;\n    UIWindow *legacyWindow = [appDelegate respondsToSelector:@selector(window)] ? [appDelegate window] : nil;\n    UIViewController *root = legacyWindow.rootViewController;\n    if (!root) { root = [UIViewController new]; root.view.backgroundColor = UIColor.systemBackgroundColor; }\n    self.window.rootViewController = root;\n    if ([appDelegate respondsToSelector:@selector(setWindow:)]) [appDelegate setWindow:self.window];\n    [self.window makeKeyAndVisible];\n}\n- (void)sceneDidBecomeActive:(UIScene *)scene { [self.window makeKeyAndVisible]; }\n@end\n", className, className];
@@ -649,7 +765,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     }
     BOOL sceneAware = NO;
     NSString *sceneDelegateClass = IPADetectSceneDelegateClass(projectPath, sources, &sceneAware);
-    if (!sceneAware) {
+    if (!sceneDelegateClass.length) {
         sceneDelegateClass = @"ZenithSceneDelegate";
         for (NSString *source in sources) {
             NSString *text = [NSString stringWithContentsOfFile:source encoding:NSUTF8StringEncoding error:nil];
@@ -659,9 +775,10 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         NSError *sceneError = nil;
         if (![IPAFallbackSceneDelegateSource(sceneDelegateClass) writeToFile:sceneSupportPath atomically:YES encoding:NSUTF8StringEncoding error:&sceneError]) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز دعم المشهد: %@", sceneError.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
         [sources addObject:sceneSupportPath];
-        log(@"أُضيف دعم Scene lifecycle تلقائياً لأن المشروع لا يحتوي SceneDelegate.");
+        log(sceneAware ? @"أُضيف SceneDelegate احتياطي لأن المشروع يستخدم المشاهد دون كلاس منفّذ قابل للكشف." : @"أُضيف دعم Scene lifecycle تلقائياً لأن المشروع لا يحتوي SceneDelegate.");
     }
     log([NSString stringWithFormat:@"بدء بناء IPA: %@ (%@)", displayName, bundleID]);
+    log([NSString stringWithFormat:@"SceneDelegate داخل التطبيق: %@", sceneDelegateClass]);
     log([NSString stringWithFormat:@"عدد ملفات المصدر: %lu", (unsigned long)sources.count]); if (progress) progress(@"تجهيز SDK", 0.08);
     NSMutableArray *manualFrameworks = [NSMutableArray array];
     NSMutableArray *manualLibraries = [NSMutableArray array];
@@ -785,7 +902,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         if (!copied) { *errorMessage=@"لم توجد مكتبات Swift الديناميكية القابلة للتضمين."; return NO; }
     }
     NSString *executablePath = [appDir stringByAppendingPathComponent:executableName];
-    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-pie", @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", sdk, @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
+    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-execute", @"-pie", @"-adhoc_codesign", @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", sdk, @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
     if (usesJavaScriptCoreHost) [linkArguments addObjectsFromArray:@[@"-framework", @"JavaScriptCore"]];
     if (nativeSwiftToolchain) {
         NSString *runtime=IPASwiftRuntimePath();
@@ -809,6 +926,8 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     int linkStatus = TMCRunCompilerTool(linkArguments, &linkOutput);
     if (linkOutput.length) log(linkOutput);
     if (linkStatus != 0 || ![fm fileExistsAtPath:executablePath]) { *errorMessage = @"فشل ربط الملف التنفيذي. تأكد من وجود main ومن الإطارات والمكتبات. راجع سجل البناء."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    NSString *executableError = nil;
+    if (!IPAValidateGeneratedExecutable(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     [fm setAttributes:@{NSFilePosixPermissions: @0755} ofItemAtPath:executablePath error:nil];
     NSString *resourcesDir = [projectPath stringByAppendingPathComponent:@"Resources"];
     if (!IPACopyTree(resourcesDir, appDir, NO, executableName, errorMessage) || !IPACopyTree(projectPath, appDir, YES, executableName, errorMessage)) { [fm removeItemAtPath:finalIPA error:nil]; return NO; }
@@ -824,8 +943,8 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         if ([fm fileExistsAtPath:icon]) { [fm copyItemAtPath:icon toPath:[appDir stringByAppendingPathComponent:@"AppIcon.png"] error:nil]; hasIcon = [fm fileExistsAtPath:[appDir stringByAppendingPathComponent:@"AppIcon.png"]]; }
     }
     NSMutableDictionary *plist = [@{@"CFBundleExecutable": executableName, @"CFBundleIdentifier": bundleID, @"CFBundleName": displayName, @"CFBundleDisplayName": displayName, @"CFBundleShortVersionString": version, @"CFBundleVersion": buildNumber, @"CFBundlePackageType": @"APPL", @"LSRequiresIPhoneOS": @YES, @"CFBundleInfoDictionaryVersion": @"6.0", @"MinimumOSVersion": minimum, @"UIDeviceFamily": @[@1, @2], @"UIRequiredDeviceCapabilities": @[@"arm64"], @"UISupportedInterfaceOrientations": @[@"UIInterfaceOrientationPortrait", @"UIInterfaceOrientationLandscapeLeft", @"UIInterfaceOrientationLandscapeRight"], @"CFBundleDevelopmentRegion": @"ar", @"CFBundleLocalizations": @[@"ar", @"en"], @"CFBundleSupportedPlatforms": @[@"iPhoneOS"], @"DTPlatformName": @"iphoneos", @"DTPlatformVersion": sdkVersion, @"DTSDKName": [@"iphoneos" stringByAppendingString:sdkVersion], @"UIApplicationSupportsIndirectInputEvents": @YES} mutableCopy];
-    NSMutableDictionary *sceneConfiguration = [@{@"UISceneConfigurationName": @"Default Configuration", @"UISceneClassName": @"UIWindowScene"} mutableCopy];
-    if (sceneDelegateClass.length) sceneConfiguration[@"UISceneDelegateClassName"] = sceneDelegateClass;
+    if (!sceneDelegateClass.length) { *errorMessage = @"تعذر تحديد SceneDelegate منفّذ داخل التطبيق."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    NSMutableDictionary *sceneConfiguration = [@{@"UISceneConfigurationName": @"Default Configuration", @"UISceneClassName": @"UIWindowScene", @"UISceneDelegateClassName": sceneDelegateClass} mutableCopy];
     plist[@"UIApplicationSceneManifest"] = @{@"UIApplicationSupportsMultipleScenes": @NO, @"UISceneConfigurations": @{@"UIWindowSceneSessionRoleApplication": @[sceneConfiguration]}};
     plist[@"UILaunchScreen"] = @{};
     if (hasIcon) plist[@"CFBundleIcons"] = @{@"CFBundlePrimaryIcon": @{@"CFBundleIconFiles": @[@"AppIcon"], @"UIPrerenderedIcon": @NO}};

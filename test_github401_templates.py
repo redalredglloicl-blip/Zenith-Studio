@@ -44,4 +44,25 @@ class GitHub401TemplatesTest(unittest.TestCase):
   for path,marker in [("Resources/IPATemplates/ZenithIPAHost.m","ZenithSceneDelegate"),("Resources/IPATemplates/ZenithSwiftBridge.m","ZenithNativeSceneDelegate")]:
    s=read(path);self.assertIn(marker,s);self.assertIn("UIWindowSceneDelegate",s);self.assertIn("initWithWindowScene",s);self.assertNotIn("initWithFrame:UIScreen.mainScreen.bounds",s)
 
+ def test_generated_ipa_launch_path(self):
+  ipa=read("App/IPAStudio.m")
+  start=ipa.index("static NSString *IPADetectSceneDelegateClass")
+  end=ipa.index("static NSString *IPAFallbackSceneDelegateSource",start)
+  detect=ipa[start:end]
+  # Regression: template exclusion removes Sources/SceneDelegate.m from the
+  # compiled sources but leaves its header in the project. Detection must not
+  # walk the whole project and name that unimplemented class in the manifest.
+  self.assertNotIn("enumeratorAtPath:projectPath",detect)
+  for marker in ["implementedClasses","stringByDeletingPathExtension","importRegex","willConnectToSession"]:
+   self.assertIn(marker,detect,marker)
+  self.assertIn("if (!sceneDelegateClass.length)",ipa)
+  self.assertIn('@"UISceneDelegateClassName": sceneDelegateClass',ipa)
+  self.assertIn('@"-execute", @"-pie", @"-adhoc_codesign"',ipa)
+  for marker in ["IPAValidateGeneratedExecutable","LC_MAIN","LC_CODE_SIGNATURE","PLATFORM_IOS","MH_EXECUTE","MH_PIE"]:
+   self.assertIn(marker,ipa,marker)
+  self.assertIn('@"CFBundleExecutable": executableName',ipa)
+  self.assertIn('[executableName stringByAppendingPathExtension:@"app"]',ipa)
+  self.assertIn('@"Payload" stringByAppendingPathComponent:rel',ipa)
+
+
 if __name__=="__main__": unittest.main()
