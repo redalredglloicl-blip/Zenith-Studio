@@ -534,6 +534,42 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     }
     [sources sortUsingSelector:@selector(compare:)];
     [languageSources sortUsingSelector:@selector(compare:)];
+    if (!usesJavaScriptCoreHost && !nativeSwiftToolchain) {
+        // Importing a complete project into a newly-created template project
+        // leaves the template entry point and delegates beside the imported
+        // ones. Duplicate main/AppDelegate/SceneDelegate symbols can make the
+        // resulting app fail before its own UI ever appears, so prefer the
+        // imported project and exclude only the untouched template sources.
+        NSRegularExpression *mainPattern = [NSRegularExpression regularExpressionWithPattern:@"(?m)^\\s*(?:int|void)\\s+main\\s*\\(" options:0 error:nil];
+        NSMutableArray<NSString *> *templateMains = [NSMutableArray array];
+        NSMutableArray<NSString *> *importedMains = [NSMutableArray array];
+        NSString *projectPrefix = [projectPath stringByAppendingString:@"/"];
+        for (NSString *source in sources) {
+            NSString *text = [NSString stringWithContentsOfFile:source encoding:NSUTF8StringEncoding error:nil] ?: @"";
+            if (![mainPattern firstMatchInString:text options:0 range:NSMakeRange(0, text.length)]) continue;
+            NSString *relative = [source hasPrefix:projectPrefix] ? [source substringFromIndex:projectPrefix.length] : source.lastPathComponent;
+            if ([relative hasPrefix:@"Sources/main."]) [templateMains addObject:source];
+            else [importedMains addObject:source];
+        }
+        if (importedMains.count > 1) {
+            *errorMessage = @"يوجد أكثر من ملف يحتوي نقطة دخول main في المشروع المستورد. احذف النسخ الزائدة ثم ابنِ من جديد.";
+            return NO;
+        }
+        if (templateMains.count && importedMains.count) {
+            NSSet<NSString *> *templateNames = [NSSet setWithArray:@[@"main", @"AppDelegate", @"SceneDelegate", @"ViewController", @"Greeting"]];
+            NSMutableArray<NSString *> *keptSources = [NSMutableArray array];
+            for (NSString *source in sources) {
+                NSString *relative = [source hasPrefix:projectPrefix] ? [source substringFromIndex:projectPrefix.length] : source.lastPathComponent;
+                NSArray<NSString *> *components = relative.pathComponents;
+                BOOL isTemplateSource = [templateNames containsObject:source.lastPathComponent.stringByDeletingPathExtension] &&
+                    ((components.count == 2 && [components.firstObject isEqual:@"Sources"]) ||
+                     (components.count == 3 && [components[0] isEqual:@"Sources"] && [components[1] isEqual:@"Models"]));
+                if (!isTemplateSource) [keptSources addObject:source];
+            }
+            sources = keptSources;
+            log(@"تم استبعاد ملفات قالب البداية لأن المشروع المستورد يحتوي نقطة دخول main خاصة به.");
+        }
+    }
     if (!usesJavaScriptCoreHost && !nativeSwiftToolchain && !sources.count) { *errorMessage = @"لا توجد ملفات مصدر (.m أو .mm أو .c أو .cpp) في المشروع."; return NO; }
     if (usesJavaScriptCoreHost && ![projectType isEqual:@"javascript"] && languageSources.count == 0) {
         *errorMessage = [NSString stringWithFormat:@"لا توجد ملفات .%@ في مشروع %@.", projectType, projectType];
@@ -787,8 +823,8 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         NSString *icon = [projectPath stringByAppendingPathComponent:@"AppIcon.png"];
         if ([fm fileExistsAtPath:icon]) { [fm copyItemAtPath:icon toPath:[appDir stringByAppendingPathComponent:@"AppIcon.png"] error:nil]; hasIcon = [fm fileExistsAtPath:[appDir stringByAppendingPathComponent:@"AppIcon.png"]]; }
     }
-    NSMutableDictionary *plist = [@{@"CFBundleExecutable": executableName, @"CFBundleIdentifier": bundleID, @"CFBundleName": displayName, @"CFBundleDisplayName": displayName, @"CFBundleShortVersionString": version, @"CFBundleVersion": buildNumber, @"CFBundlePackageType": @"APPL", @"LSRequiresIPhoneOS": @YES, @"CFBundleInfoDictionaryVersion": @"6.0", @"MinimumOSVersion": minimum, @"UIDeviceFamily": @[@1, @2], @"UIRequiredDeviceCapabilities": @[@"arm64"], @"UISupportedInterfaceOrientations": @[@"UIInterfaceOrientationPortrait", @"UIInterfaceOrientationLandscapeLeft", @"UIInterfaceOrientationLandscapeRight"], @"CFBundleDevelopmentRegion": @"ar"} mutableCopy];
-    NSMutableDictionary *sceneConfiguration = [@{@"UISceneConfigurationName": @"Default Configuration"} mutableCopy];
+    NSMutableDictionary *plist = [@{@"CFBundleExecutable": executableName, @"CFBundleIdentifier": bundleID, @"CFBundleName": displayName, @"CFBundleDisplayName": displayName, @"CFBundleShortVersionString": version, @"CFBundleVersion": buildNumber, @"CFBundlePackageType": @"APPL", @"LSRequiresIPhoneOS": @YES, @"CFBundleInfoDictionaryVersion": @"6.0", @"MinimumOSVersion": minimum, @"UIDeviceFamily": @[@1, @2], @"UIRequiredDeviceCapabilities": @[@"arm64"], @"UISupportedInterfaceOrientations": @[@"UIInterfaceOrientationPortrait", @"UIInterfaceOrientationLandscapeLeft", @"UIInterfaceOrientationLandscapeRight"], @"CFBundleDevelopmentRegion": @"ar", @"CFBundleLocalizations": @[@"ar", @"en"], @"CFBundleSupportedPlatforms": @[@"iPhoneOS"], @"DTPlatformName": @"iphoneos", @"DTPlatformVersion": sdkVersion, @"DTSDKName": [@"iphoneos" stringByAppendingString:sdkVersion], @"UIApplicationSupportsIndirectInputEvents": @YES} mutableCopy];
+    NSMutableDictionary *sceneConfiguration = [@{@"UISceneConfigurationName": @"Default Configuration", @"UISceneClassName": @"UIWindowScene"} mutableCopy];
     if (sceneDelegateClass.length) sceneConfiguration[@"UISceneDelegateClassName"] = sceneDelegateClass;
     plist[@"UIApplicationSceneManifest"] = @{@"UIApplicationSupportsMultipleScenes": @NO, @"UISceneConfigurations": @{@"UIWindowSceneSessionRoleApplication": @[sceneConfiguration]}};
     plist[@"UILaunchScreen"] = @{};
