@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# Filebin is unreachable for the user; fail those calls so the script falls through to the next hosts.
+curl() {
+  case "$*" in *filebin*) return 1;; esac
+  command curl "$@"
+}
+
 # Upload Zenith-Studio.ipa to a direct-download host and verify the result.
 #
 # Order: name-preserving hosts first (Filebin, bashupload.app, temp.sh,
