@@ -2,6 +2,13 @@
 #import "StudioLanguage.h"
 #import <objc/runtime.h>
 BOOL ZSStudioLanguageIsEnglish(void){return [[NSUserDefaults.standardUserDefaults stringForKey:@"StudioLanguage"] isEqual:@"en"];}
+
+static NSArray *ZSSplitFormat(NSString *s){
+ NSRegularExpression *re=[NSRegularExpression regularExpressionWithPattern:@"%(?:\\d+\\$)?[-+ #0]*\\d*(?:\\.\\d+)?(?:hh|h|ll|l|q|L|z|t|j)?[@dDiouxXfFeEgGaAcCsSp%]" options:0 error:nil];
+ NSMutableArray *parts=[NSMutableArray array];NSUInteger last=0;
+ for(NSTextCheckingResult *m in [re matchesInString:s options:0 range:NSMakeRange(0,s.length)]){
+  [parts addObject:[s substringWithRange:NSMakeRange(last,m.range.location-last)]];last=NSMaxRange(m.range);}
+ [parts addObject:[s substringFromIndex:last]];return parts;}
 static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o;dispatch_once(&o,^{m=@{
 @" (غير مثبت)":@" (not installed)",
 @" تم تخطي %lu رابطاً رمزياً غير آمن أو خارج المشروع.":@" Skipped %lu unsafe or out-of-project symbolic links.",
@@ -206,7 +213,7 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"إغلاق ملف تاب":@"Close File Tab",
 @"إفتح هذه النسخة الآلة من السجل":@"Open This Auto Version from History",
 @"إفتح هذه النسخة الآلة من السجل؟":@"Open this local version from history?",
-@"إلعقْ إلى Enter":@"Press Enter",
+@"إلعقْ إلى Enter":@"Tap to open",
 @"إلغاء":@"Cancel",
 @"إلغاء إزاحة":@"Outdent",
 @"إلغاء الاعتراف بالمشروع":@"Unlink Project",
@@ -522,7 +529,7 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"الكل":@"All",
 @"الكميات":@"Counts",
 @"اللغة":@"Language",
-@"اللغم الكامل":@"Full Dump",
+@"اللغم الكامل":@"Full Log",
 @"المؤتمر العالمي":@"Global Configuration",
 @"المؤلف":@"Author",
 @"الماكيفيل يحتوي على مبنيين متعددين، مستوردين ومنظمين من طراز MobileCompiler.js.":@"The Makefile contains multiple build targets and cannot be imported by MobileCompiler.js.",
@@ -1441,7 +1448,31 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"يوجد ملف بهذا الاسم.":@"A file with this name already exists.",
 @"يُنزّل SDK 26.0 ويُجهّز تلقائياً عند عدم توفره؛ يبقى SDK 16.4 خياراً احتياطياً.":@"SDK 26.0 is downloaded and prepared automatically when unavailable; SDK 16.4 remains a fallback option.",
 @"… تم اختصار بداية السجل للعرض فقط؛ السجل الكامل محفوظ ويمكن تصديره.\\n":@"… Start of log truncated for display only; the full log is saved and can be exported.\\n"
-};});return m;}
+@"أدخل ملف المشروع ونقر \"افتح\" في الزاوية اليمنى":@"Open a project file and tap \"Open\" in the top corner",
+@"Zenith Studio Technical authentication version \n \n Import multiple الشفرة المصدرية project folders or read on the run-on build-in Objective-C sample. \n \n: Arm64 iOS 15+ Z Rootless. deb \n جميع خطوات البناء المنفذة في إطار عملية تطبيق.":@"Zenith Studio\n\nImport a source project folder, or open the built-in Objective-C sample.\n\nTargets: arm64, iOS 15+, rootless .deb and .dylib.\nAll build steps run inside the app.",
+@"\n \n Reored import of الشفرة المصدرية: %@":@"\n\nRestored imported source: %@",
+@" الشفرة المصدرية \n logs and products save to export the full file.":@" source files\nLogs and products are saved; export the full file.",
+@"\n لا يبني التشخيصات بعد.":@"\nNo diagnostics yet.",
+@"\nيحتوي الملف على نطاق مشفّر؛ لا يمكن استعادة محتواه ساكناً.":@"\nThe file contains an encrypted range; its contents cannot be recovered statically.",
+@"مصدر القواعد: \n":@"Rule sources:\n",
+@"معاينة: \n":@"Preview:\n",
+@"من فضلك املأ اسم ملف واحد ولا تتضمن كلمة \"سيمبول\".":@"Please enter a single file name and do not include the word \"symbol\".",
+@":: خطوط":@":: Lines ",
+@"التوثيق: ":@"Documentation: ",
+@"المصدر: ":@"Source: ",
+@"المشروع &quot;%@\"سوف يُبقي في (فايربين) لمدة 7 أيام، يُحذف بشكل دائم بعد انتهاء الصلاحية\".":@"The project \"%@\" will be kept in the trash for 7 days and permanently deleted after that.",
+
+};NSMutableDictionary *full=[m mutableCopy];
+  for(NSString *k in m){
+   NSString *nk=[[[k stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"] stringByReplacingOccurrencesOfString:@"\\t" withString:@"\t"] stringByReplacingOccurrencesOfString:@"\\\"" withString:@"\""];
+   NSString *nv=[[[m[k] stringByReplacingOccurrencesOfString:@"\\n" withString:@"\n"] stringByReplacingOccurrencesOfString:@"\\t" withString:@"\t"] stringByReplacingOccurrencesOfString:@"\\\"" withString:@"\""];
+   if(![nk isEqual:k]&&!full[nk])full[nk]=nv;
+   if([nk containsString:@"%"]){
+    NSArray *ka=ZSSplitFormat(nk),*va=ZSSplitFormat(nv);
+    if(ka.count==va.count)for(NSUInteger i=0;i<ka.count;i++){NSString *kf=ka[i],*vf=va[i];if(kf.length>=2&&!full[kf]&&[kf rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(0x600,0x100)]].location!=NSNotFound)full[kf]=vf;}
+   }
+  }
+  m=full;});return m;}
 static NSDictionary *ZSReverse(void){static NSDictionary *m;static dispatch_once_t o;dispatch_once(&o,^{NSMutableDictionary *r=[NSMutableDictionary dictionary];for(NSString *k in ZSMap())r[ZSMap()[k]]=k;m=r;});return m;}
 NSString *ZSStudioLocalized(NSString *text){
  if(!text.length)return text;
@@ -1449,7 +1480,7 @@ NSString *ZSStudioLocalized(NSString *text){
   NSString *v=ZSMap()[text]; if(v)return v;
   // Dynamic strings: translate known Arabic fragments, longest first.
   NSMutableString *s=[text mutableCopy]; BOOL changed=NO;
-  NSArray *keys=[ZSMap().allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a,NSString *b){return a.length>b.length?NSOrderedAscending:NSOrderedDescending;}];
+  static NSArray *keys;static dispatch_once_t once;dispatch_once(&once,^{keys=[ZSMap().allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a,NSString *b){return a.length>b.length?NSOrderedAscending:NSOrderedDescending;}];});
   for(NSString *k in keys){if(k.length<3||[k containsString:@"%"])continue; if([s containsString:k]){[s replaceOccurrencesOfString:k withString:ZSMap()[k] options:0 range:NSMakeRange(0,s.length)];changed=YES;}}
   return changed?s:text;
  } else {
@@ -1457,51 +1488,97 @@ NSString *ZSStudioLocalized(NSString *text){
  }
 }
 static void ZSSwizzle(Class c,SEL orig,SEL repl){Method a=class_getInstanceMethod(c,orig),b=class_getInstanceMethod(c,repl);if(a&&b)method_exchangeImplementations(a,b);}
+static void ZSSwizzleClass(Class c,SEL orig,SEL repl){Method a=class_getClassMethod(c,orig),b=class_getClassMethod(c,repl);if(a&&b)method_exchangeImplementations(a,b);}
+// Each replacement uses a selector unique to its class. Sharing one selector
+// (e.g. zs_setTitle:) between UIViewController and its subclass
+// UIAlertController made [self zs_setTitle:] dispatch back into the alert's
+// original setTitle:, which calls super setTitle:, recursing until stack overflow.
 @interface UILabel (ZS) @end
 @implementation UILabel (ZS)
-- (void)zs_setText:(NSString *)t{[self zs_setText:ZSStudioLocalized(t)];}
+- (void)zs_labelSetText:(NSString *)t{[self zs_labelSetText:ZSStudioLocalized(t)];}
 @end
 @interface UIButton (ZS) @end
 @implementation UIButton (ZS)
-- (void)zs_setTitle:(NSString *)t forState:(UIControlState)s{[self zs_setTitle:ZSStudioLocalized(t) forState:s];}
+- (void)zs_buttonSetTitle:(NSString *)t forState:(UIControlState)s{[self zs_buttonSetTitle:ZSStudioLocalized(t) forState:s];}
 @end
 @interface UITextField (ZS) @end
 @implementation UITextField (ZS)
-- (void)zs_setPlaceholder:(NSString *)t{[self zs_setPlaceholder:ZSStudioLocalized(t)];}
+- (void)zs_textFieldSetPlaceholder:(NSString *)t{[self zs_textFieldSetPlaceholder:ZSStudioLocalized(t)];}
 @end
 @interface UISearchBar (ZS) @end
 @implementation UISearchBar (ZS)
-- (void)zs_setPlaceholder:(NSString *)t{[self zs_setPlaceholder:ZSStudioLocalized(t)];}
+- (void)zs_searchBarSetPlaceholder:(NSString *)t{[self zs_searchBarSetPlaceholder:ZSStudioLocalized(t)];}
+- (void)zs_searchBarSetText:(NSString *)t{[self zs_searchBarSetText:ZSStudioLocalized(t)];}
+@end
+@interface UITextView (ZS) @end
+@implementation UITextView (ZS)
+- (void)zs_textViewSetText:(NSString *)t{[self zs_textViewSetText:self.editable?t:ZSStudioLocalized(t)];}
+- (void)zs_textViewSetAttributedText:(NSAttributedString *)t{
+ if(self.editable||!t.length){[self zs_textViewSetAttributedText:t];return;}
+ NSMutableAttributedString *out=[NSMutableAttributedString new];
+ [t enumerateAttributesInRange:NSMakeRange(0,t.length) options:0 usingBlock:^(NSDictionary *attrs,NSRange range,BOOL *stop){
+  [out appendAttributedString:[[NSAttributedString alloc]initWithString:ZSStudioLocalized([t.string substringWithRange:range]) attributes:attrs]];}];
+ [self zs_textViewSetAttributedText:out];}
 @end
 @interface UIViewController (ZS) @end
 @implementation UIViewController (ZS)
-- (void)zs_setTitle:(NSString *)t{[self zs_setTitle:ZSStudioLocalized(t)];}
-@end
-@interface UITabBarItem (ZS) @end
-@implementation UITabBarItem (ZS)
-- (void)zs_setTitle:(NSString *)t{[self zs_setTitle:ZSStudioLocalized(t)];}
-@end
-@interface UIBarButtonItem (ZS) @end
-@implementation UIBarButtonItem (ZS)
-- (void)zs_setTitle:(NSString *)t{[self zs_setTitle:ZSStudioLocalized(t)];}
+- (void)zs_vcSetTitle:(NSString *)t{[self zs_vcSetTitle:ZSStudioLocalized(t)];}
 @end
 @interface UIAlertController (ZS) @end
 @implementation UIAlertController (ZS)
-- (void)zs_setTitle:(NSString *)t{[self zs_setTitle:ZSStudioLocalized(t)];}
-- (void)zs_setMessage:(NSString *)t{[self zs_setMessage:ZSStudioLocalized(t)];}
+- (void)zs_alertSetTitle:(NSString *)t{[self zs_alertSetTitle:ZSStudioLocalized(t)];}
+- (void)zs_alertSetMessage:(NSString *)t{[self zs_alertSetMessage:ZSStudioLocalized(t)];}
+@end
+@interface UIAlertAction (ZS) @end
+@implementation UIAlertAction (ZS)
++ (instancetype)zs_alertActionWithTitle:(NSString *)t style:(UIAlertActionStyle)s handler:(void (^)(UIAlertAction *))h{
+ return [self zs_alertActionWithTitle:ZSStudioLocalized(t) style:s handler:h];}
+@end
+@interface UISegmentedControl (ZS) @end
+@implementation UISegmentedControl (ZS)
+- (instancetype)initWithZSItems:(NSArray *)items{
+ NSMutableArray *localized=[NSMutableArray array];
+ for(id item in items)[localized addObject:[item isKindOfClass:NSString.class]?ZSStudioLocalized(item):item];
+ return [self initWithZSItems:localized];}
+- (void)zs_segmentSetTitle:(NSString *)t forSegmentAtIndex:(NSUInteger)i{[self zs_segmentSetTitle:ZSStudioLocalized(t) forSegmentAtIndex:i];}
+@end
+@interface UITabBarItem (ZS) @end
+@implementation UITabBarItem (ZS)
+- (void)zs_tabItemSetTitle:(NSString *)t{[self zs_tabItemSetTitle:ZSStudioLocalized(t)];}
+@end
+@interface UIBarButtonItem (ZS) @end
+@implementation UIBarButtonItem (ZS)
+- (void)zs_barButtonSetTitle:(NSString *)t{[self zs_barButtonSetTitle:ZSStudioLocalized(t)];}
+@end
+@interface UINavigationItem (ZS) @end
+@implementation UINavigationItem (ZS)
+- (void)zs_navItemSetTitle:(NSString *)t{[self zs_navItemSetTitle:ZSStudioLocalized(t)];}
+- (void)zs_navItemSetPrompt:(NSString *)t{[self zs_navItemSetPrompt:ZSStudioLocalized(t)];}
+@end
+@interface UIView (ZS) @end
+@implementation UIView (ZS)
+- (void)zs_viewSetAccessibilityLabel:(NSString *)t{[self zs_viewSetAccessibilityLabel:ZSStudioLocalized(t)];}
 @end
 @interface ZSStudioLanguageInstaller : NSObject @end
 @implementation ZSStudioLanguageInstaller
 + (void)load{
- ZSSwizzle(UILabel.class,@selector(setText:),@selector(zs_setText:));
- ZSSwizzle(UIButton.class,@selector(setTitle:forState:),@selector(zs_setTitle:forState:));
- ZSSwizzle(UITextField.class,@selector(setPlaceholder:),@selector(zs_setPlaceholder:));
- ZSSwizzle(UISearchBar.class,@selector(setPlaceholder:),@selector(zs_setPlaceholder:));
- ZSSwizzle(UIViewController.class,@selector(setTitle:),@selector(zs_setTitle:));
- ZSSwizzle(UITabBarItem.class,@selector(setTitle:),@selector(zs_setTitle:));
- ZSSwizzle(UIBarButtonItem.class,@selector(setTitle:),@selector(zs_setTitle:));
- ZSSwizzle(UIAlertController.class,@selector(setTitle:),@selector(zs_setTitle:));
- ZSSwizzle(UIAlertController.class,@selector(setMessage:),@selector(zs_setMessage:));
+ ZSSwizzle(UILabel.class,@selector(setText:),@selector(zs_labelSetText:));
+ ZSSwizzle(UIButton.class,@selector(setTitle:forState:),@selector(zs_buttonSetTitle:forState:));
+ ZSSwizzle(UITextField.class,@selector(setPlaceholder:),@selector(zs_textFieldSetPlaceholder:));
+ ZSSwizzle(UISearchBar.class,@selector(setPlaceholder:),@selector(zs_searchBarSetPlaceholder:));
+ ZSSwizzle(UITextView.class,@selector(setText:),@selector(zs_textViewSetText:));
+ ZSSwizzle(UITextView.class,@selector(setAttributedText:),@selector(zs_textViewSetAttributedText:));
+ ZSSwizzle(UIViewController.class,@selector(setTitle:),@selector(zs_vcSetTitle:));
+ ZSSwizzle(UIAlertController.class,@selector(setTitle:),@selector(zs_alertSetTitle:));
+ ZSSwizzle(UIAlertController.class,@selector(setMessage:),@selector(zs_alertSetMessage:));
+ ZSSwizzleClass(UIAlertAction.class,@selector(actionWithTitle:style:handler:),@selector(zs_alertActionWithTitle:style:handler:));
+ ZSSwizzle(UISegmentedControl.class,@selector(initWithItems:),@selector(initWithZSItems:));
+ ZSSwizzle(UISegmentedControl.class,@selector(setTitle:forSegmentAtIndex:),@selector(zs_segmentSetTitle:forSegmentAtIndex:));
+ ZSSwizzle(UITabBarItem.class,@selector(setTitle:),@selector(zs_tabItemSetTitle:));
+ ZSSwizzle(UIBarButtonItem.class,@selector(setTitle:),@selector(zs_barButtonSetTitle:));
+ ZSSwizzle(UINavigationItem.class,@selector(setTitle:),@selector(zs_navItemSetTitle:));
+ ZSSwizzle(UINavigationItem.class,@selector(setPrompt:),@selector(zs_navItemSetPrompt:));
+ ZSSwizzle(UIView.class,@selector(setAccessibilityLabel:),@selector(zs_viewSetAccessibilityLabel:));
  [UIView appearance].semanticContentAttribute=ZSStudioLanguageIsEnglish()?UISemanticContentAttributeForceLeftToRight:UISemanticContentAttributeForceRightToLeft;
 }
 @end
@@ -1509,6 +1586,9 @@ static void ZSRefreshView(UIView *v){
  if([v isKindOfClass:UILabel.class]){UILabel *l=(id)v;l.text=l.text;}
  if([v isKindOfClass:UIButton.class]){UIButton *b=(id)v;[b setTitle:[b titleForState:UIControlStateNormal] forState:UIControlStateNormal];}
  if([v isKindOfClass:UITextField.class]){UITextField *f=(id)v;f.placeholder=f.placeholder;}
+ if([v isKindOfClass:UISearchBar.class]){UISearchBar *b=(id)v;b.placeholder=b.placeholder;}
+ if([v isKindOfClass:UITextView.class]&&!((UITextView *)v).editable){UITextView *t=(id)v;t.text=t.text;}
+ if([v isKindOfClass:UISegmentedControl.class]){UISegmentedControl *c=(id)v;for(NSUInteger i=0;i<c.numberOfSegments;i++)[c setTitle:[c titleForSegmentAtIndex:i] forSegmentAtIndex:i];}
  for(UIView *s in v.subviews)ZSRefreshView(s);
 }
 @interface ZSStudioLanguagePicker : UITableViewController @end
