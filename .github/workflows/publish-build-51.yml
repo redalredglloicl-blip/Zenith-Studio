@@ -53,8 +53,8 @@ jobs:
               assert executable and (app_prefix + executable) in names, executable
               appex_plists = [n for n in names if n.startswith(app_prefix + 'PlugIns/') and n.endswith('.appex/Info.plist')]
               appex_ids = {plistlib.loads(z.read(n)).get('CFBundleIdentifier') for n in appex_plists}
-              assert 'com.zenith.studio.ShareExtension' in appex_ids, appex_ids
-              assert 'com.zenith.studio.LiveActivity' in appex_ids, appex_ids
+              assert 'com.zenith.studio.share' in appex_ids, appex_ids
+              assert 'com.zenith.studio.activity' in appex_ids, appex_ids
               print(f'IPA OK: {len(names)} entries, app={app_prefix}, extensions={sorted(appex_ids)}')
           PY
       - name: Create GitHub Release with direct IPA
