@@ -73,17 +73,39 @@ static BOOL IPAValidBranch(NSString *s){return s.length&&s.length<200&&![s conta
 -(void)uploadIPAProjectAtPath:(NSString *)path owner:(NSString *)owner repository:(NSString *)repo branch:(NSString *)branch token:(NSString *)token progress:(void(^)(NSString *))progress completion:(void(^)(BOOL,NSString *))done{
  owner=IPATrim(owner);repo=IPATrim(repo);branch=IPATrim(branch).length?IPATrim(branch):@"main";token=IPATrim(token);
  NSString *bad=[self ipaValidateOwner:owner repo:repo branch:branch token:token];if(bad){[self ipaFinish:done ok:NO message:bad];return;}
- NSFileManager *fm=NSFileManager.defaultManager;NSMutableArray<NSString *> *files=[NSMutableArray array];
+ NSFileManager *fm=NSFileManager.defaultManager;NSMutableArray<NSString *> *files=[NSMutableArray array];NSMutableDictionary<NSString *,NSString *> *fileSources=[NSMutableDictionary dictionary];__block NSUInteger skippedUpload=0;
+ NSString *projectRoot=path.stringByStandardizingPath;
+ void(^addUploadFile)(NSString *,NSString *)=^(NSString *relative,NSString *full){
+  if(fileSources[relative])return;
+  NSString *ext=relative.pathExtension.lowercaseString;
+  if([@[@"ipa",@"deb",@"o",@"dylib"] containsObject:ext])return;
+  [files addObject:relative];fileSources[relative]=full;};
  NSDirectoryEnumerator *en=[fm enumeratorAtPath:path];NSString *rel;
  while((rel=[en nextObject])){NSArray *parts=rel.pathComponents;BOOL skip=NO;
-  for(NSString *p in parts){if([p isEqual:@"Output"]||[p isEqual:@".ipa-build"]||[p isEqual:@".git"]||([p hasPrefix:@"."]&&![p isEqual:@".gitignore"]))skip=YES;}
+  for(NSString *p in parts){if([p isEqual:@"Output"]||[p isEqual:@".ipa-build"]||[p isEqual:@".git"]||[p isEqual:@".DS_Store"])skip=YES;}
   if(skip){[en skipDescendants];continue;}
   NSString *full=[path stringByAppendingPathComponent:rel];NSDictionary *attrs=[fm attributesOfItemAtPath:full error:nil];
-  if([attrs[NSFileType] isEqual:NSFileTypeSymbolicLink])continue;
+  if([attrs[NSFileType] isEqual:NSFileTypeSymbolicLink]){
+   [en skipDescendants];
+   NSString *target=[fm destinationOfSymbolicLinkAtPath:full error:nil];
+   NSString *resolved=target.length?([target isAbsolutePath]?target:[[full.stringByDeletingLastPathComponent stringByAppendingPathComponent:target] stringByStandardizingPath]):nil;
+   if(!resolved.length||![resolved isEqual:projectRoot]&&![resolved hasPrefix:[projectRoot stringByAppendingString:@"/"]]){skippedUpload++;continue;}
+   NSDictionary *targetAttrs=[fm attributesOfItemAtPath:resolved error:nil];
+   if([targetAttrs[NSFileType] isEqual:NSFileTypeRegular]){addUploadFile(rel,resolved);continue;}
+   if([targetAttrs[NSFileType] isEqual:NSFileTypeDirectory]){
+    NSDirectoryEnumerator *sub=[fm enumeratorAtPath:resolved];NSString *subRel;BOOL any=NO;
+    while((subRel=[sub nextObject])){
+     if([subRel.pathComponents containsObject:@".git"]||[subRel.pathComponents containsObject:@".DS_Store"]){[sub skipDescendants];continue;}
+     NSString *subFull=[resolved stringByAppendingPathComponent:subRel];
+     NSDictionary *subAttrs=[fm attributesOfItemAtPath:subFull error:nil];
+     if([subAttrs[NSFileType] isEqual:NSFileTypeSymbolicLink]){[sub skipDescendants];skippedUpload++;continue;}
+     if(![subAttrs[NSFileType] isEqual:NSFileTypeRegular])continue;
+     addUploadFile([rel stringByAppendingPathComponent:subRel],subFull);any=YES;}
+    if(!any)skippedUpload++;
+    continue;}
+   skippedUpload++;continue;}
   if(![attrs[NSFileType] isEqual:NSFileTypeRegular])continue;
-  NSString *ext=rel.pathExtension.lowercaseString;
-  if([@[@"ipa",@"deb",@"o",@"dylib"] containsObject:ext])continue;
-  [files addObject:rel];}
+  addUploadFile(rel,full);}
  [files sortUsingSelector:@selector(compare:)];
  if(!files.count){[self ipaFinish:done ok:NO message:@"لا توجد ملفات مشروع لرفعها."];return;}
  NSString *base=[NSString stringWithFormat:@"/repos/%@/%@",owner,repo];
@@ -108,21 +130,21 @@ static BOOL IPAValidBranch(NSString *s){return s.length&&s.length<200&&![s conta
        if(parentSHA.length){
         [self request:[NSString stringWithFormat:@"%@/git/refs/heads/%@",base,branch] method:@"PATCH" body:@{@"sha":commitSHA,@"force":@NO} token:token completion:^(id info,NSError *e4){
          if(e4){[self ipaFinish:done ok:NO message:@"فشل تحديث الفرع. ربما تغيّر الفرع على GitHub؛ نزّل التحديث أولاً ثم أعد الرفع."];return;}
-         [self ipaFinish:done ok:YES message:[NSString stringWithFormat:@"تم رفع المشروع إلى GitHub بنجاح (%lu ملفاً) في الفرع %@.",(unsigned long)files.count,branch]];}];
+         [self ipaFinish:done ok:YES message:[NSString stringWithFormat:@"تم رفع المشروع إلى GitHub بنجاح (%lu ملفاً) في الفرع %@.%@",(unsigned long)files.count,branch,skippedUpload?[NSString stringWithFormat:@" تم تخطي %lu رابطاً رمزياً غير آمن أو خارج المشروع.",(unsigned long)skippedUpload]:@""]];}];
        }else{
         [self request:[base stringByAppendingString:@"/git/refs"] method:@"POST" body:@{@"ref":[NSString stringWithFormat:@"refs/heads/%@",branch],@"sha":commitSHA} token:token completion:^(id info,NSError *e4){
          if(e4){[self ipaFinish:done ok:NO message:@"فشل إنشاء الفرع على GitHub."];return;}
-         [self ipaFinish:done ok:YES message:[NSString stringWithFormat:@"تم رفع المشروع إلى GitHub بنجاح (%lu ملفاً) في الفرع %@.",(unsigned long)files.count,branch]];}];
+         [self ipaFinish:done ok:YES message:[NSString stringWithFormat:@"تم رفع المشروع إلى GitHub بنجاح (%lu ملفاً) في الفرع %@.%@",(unsigned long)files.count,branch,skippedUpload?[NSString stringWithFormat:@" تم تخطي %lu رابطاً رمزياً غير آمن أو خارج المشروع.",(unsigned long)skippedUpload]:@""]];}];
        }}];}];
      return;}
     NSString *relative=files[index];index++;
     [self ipaProgress:progress message:[NSString stringWithFormat:@"جارٍ رفع %@ (%lu/%lu)…",relative,(unsigned long)index,(unsigned long)files.count]];
-    NSData *data=[NSData dataWithContentsOfFile:[path stringByAppendingPathComponent:relative]];
+    NSData *data=[NSData dataWithContentsOfFile:fileSources[relative]?:[path stringByAppendingPathComponent:relative]];
     if(!data){[self ipaFinish:done ok:NO message:[NSString stringWithFormat:@"تعذر قراءة الملف %@.",relative]];next=nil;return;}
     [self request:[base stringByAppendingString:@"/git/blobs"] method:@"POST" body:@{@"content":[data base64EncodedStringWithOptions:0],@"encoding":@"base64"} token:token completion:^(id blob,NSError *e2){
      NSString *sha=[blob isKindOfClass:NSDictionary.class]?blob[@"sha"]:nil;
      if(e2||![sha isKindOfClass:NSString.class]){[self ipaFinish:done ok:NO message:[NSString stringWithFormat:@"فشل رفع الملف %@. تحقق من التوكن والاتصال.",relative]];next=nil;return;}
-     NSDictionary *attrs=[fm attributesOfItemAtPath:[path stringByAppendingPathComponent:relative] error:nil];
+     NSDictionary *attrs=[fm attributesOfItemAtPath:fileSources[relative]?:[path stringByAppendingPathComponent:relative] error:nil];
      BOOL executable=([attrs[NSFilePosixPermissions] unsignedLongValue]&0100)!=0;
      [tree addObject:@{@"path":relative,@"mode":executable?@"100755":@"100644",@"type":@"blob",@"sha":sha}];
      next();}];
@@ -156,14 +178,16 @@ static BOOL IPAValidBranch(NSString *s){return s.length&&s.length<200&&![s conta
    if(e2||![treeSHA isKindOfClass:NSString.class]){[self ipaFinish:done ok:NO message:@"تعذر قراءة آخر التزام في الفرع."];return;}
    [self request:[NSString stringWithFormat:@"%@/git/trees/%@?recursive=1",base,treeSHA] method:@"GET" body:nil token:token completion:^(id treeInfo,NSError *e3){
     if(e3||![treeInfo isKindOfClass:NSDictionary.class]||[treeInfo[@"truncated"] boolValue]){[self ipaFinish:done ok:NO message:@"تعذر قراءة قائمة ملفات المشروع كاملة من GitHub."];return;}
-    NSMutableArray *entries=[NSMutableArray array];
+    NSMutableArray *entries=[NSMutableArray array];NSMutableArray *linkEntries=[NSMutableArray array];__block NSUInteger skippedDownload=0;__block NSUInteger failedLinks=0;
     for(id item in treeInfo[@"tree"]){if(![item isKindOfClass:NSDictionary.class])continue;
      NSString *type=item[@"type"],*mode=item[@"mode"],*relative=item[@"path"];
      if([type isEqual:@"tree"])continue;
-     if(![type isEqual:@"blob"]||[mode isEqual:@"120000"]||![relative isKindOfClass:NSString.class]||!relative.length||[relative hasPrefix:@"/"]||[relative containsString:@"\\"]||[relative.pathComponents containsObject:@".."]||[relative.pathComponents containsObject:@".git"]){[self ipaFinish:done ok:NO message:@"رفض التنزيل: يحتوي المستودع مساراً أو رابطاً رمزياً غير آمن."];return;}
-     [entries addObject:item];}
+     if([type isEqual:@"commit"]||[mode isEqual:@"160000"]){skippedDownload++;continue;}
+     if(![type isEqual:@"blob"]||![relative isKindOfClass:NSString.class]||!relative.length||[relative hasPrefix:@"/"]||[relative.pathComponents containsObject:@".."]||[relative.pathComponents containsObject:@"."]||[relative.pathComponents containsObject:@".git"]){skippedDownload++;continue;}
+     if([mode isEqual:@"120000"])[linkEntries addObject:item];else [entries addObject:item];}
     BOOL valid=NO;for(NSDictionary *item in entries){NSString *relative=item[@"path"];if([relative isEqual:@"IPAProject.json"]||[@[@"m",@"mm",@"c",@"cpp",@"cc",@"cxx",@"h",@"hh",@"hpp",@"swift",@"dart",@"js",@"mjs",@"json",@"html",@"css",@"txt",@"png",@"jpg",@"jpeg",@"gif",@"webp",@"svg"] containsObject:relative.pathExtension.lowercaseString])valid=YES;}
     if(!entries.count||!valid){[self ipaFinish:done ok:NO message:@"لا يحتوي الفرع مشروع IPA صالحاً (IPAProject.json أو ملفات مصدر). لم يتغير المشروع المحلي."];return;}
+    [entries addObjectsFromArray:linkEntries];
     NSFileManager *fm=NSFileManager.defaultManager;
     NSString *stage=[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"ZenithIPA-%@",NSUUID.UUID.UUIDString]];
     [fm createDirectoryAtPath:stage withIntermediateDirectories:YES attributes:nil error:nil];
@@ -206,18 +230,32 @@ static BOOL IPAValidBranch(NSString *s){return s.length&&s.length<200&&![s conta
        [self ipaFinish:done ok:NO message:@"فشل استبدال المشروع؛ تمت استعادة النسخة السابقة."];return;}
       NSString *oldOutput=[backup stringByAppendingPathComponent:@"Output"];
       if(hadOld&&[fm fileExistsAtPath:oldOutput]) [fm moveItemAtPath:oldOutput toPath:[path stringByAppendingPathComponent:@"Output"] error:nil];
-      [self ipaFinish:done ok:YES message:[NSString stringWithFormat:@"تم تنزيل التحديث بنجاح (%lu ملفاً). النسخة الاحتياطية في Documents/IPABackups.",(unsigned long)entries.count]];
+      [self ipaFinish:done ok:YES message:[NSString stringWithFormat:@"تم تنزيل التحديث بنجاح (%lu ملفاً).%@ النسخة الاحتياطية في Documents/IPABackups.",(unsigned long)(entries.count-failedLinks),(skippedDownload+failedLinks)?[NSString stringWithFormat:@" تم تخطي %lu عنصراً غير آمن أو وحدة فرعية أو رابطاً خارج المشروع.",(unsigned long)(skippedDownload+failedLinks)]:@""]];
       return;}
      NSDictionary *item=entries[index];index++;NSString *relative=item[@"path"];
      [self ipaProgress:progress message:[NSString stringWithFormat:@"جارٍ تنزيل %@ (%lu/%lu)…",relative,(unsigned long)index,(unsigned long)entries.count]];
      [self request:[NSString stringWithFormat:@"%@/git/blobs/%@",base,item[@"sha"]] method:@"GET" body:nil token:token completion:^(id blob,NSError *e4){
       NSString *content=[blob isKindOfClass:NSDictionary.class]?blob[@"content"]:nil;
       NSString *clean=[content isKindOfClass:NSString.class]?[[content componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsJoinedByString:@""]:nil;
-      NSData *data=clean.length?[[NSData alloc] initWithBase64EncodedString:clean options:0]:([relative isEqual:@".zenith-init"]?[NSData data]:nil);
+      NSData *data=nil;
+      if([content isKindOfClass:NSString.class])data=clean.length?[[NSData alloc] initWithBase64EncodedString:clean options:0]:[NSData data];
       if(e4||!data){[fm removeItemAtPath:stage error:nil];[self ipaFinish:done ok:NO message:[NSString stringWithFormat:@"فشل تنزيل الملف %@؛ لم يتغير المشروع المحلي.",relative]];next=nil;return;}
       NSString *destination=[stage stringByAppendingPathComponent:relative];
       [fm createDirectoryAtPath:destination.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+      if([item[@"mode"] isEqual:@"120000"]){
+       NSString *target=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+       target=[target stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+       NSString *stageRoot=stage.stringByStandardizingPath;
+       NSString *resolved=target.length?([target isAbsolutePath]?target:[[destination.stringByDeletingLastPathComponent stringByAppendingPathComponent:target] stringByStandardizingPath]):nil;
+       BOOL inside=resolved.length&&([resolved isEqual:stageRoot]||[resolved hasPrefix:[stageRoot stringByAppendingString:@"/"]]);
+       NSDictionary *targetAttrs=inside?[fm attributesOfItemAtPath:resolved error:nil]:nil;
+       BOOL copied=NO;
+       if([targetAttrs[NSFileType] isEqual:NSFileTypeRegular])copied=[fm copyItemAtPath:resolved toPath:destination error:nil];
+       else if([targetAttrs[NSFileType] isEqual:NSFileTypeDirectory])copied=[fm copyItemAtPath:resolved toPath:destination error:nil];
+       if(!copied)failedLinks++;
+       next();return;}
       if(![data writeToFile:destination atomically:YES]){[fm removeItemAtPath:stage error:nil];[self ipaFinish:done ok:NO message:@"تعذر كتابة ملف منزّل؛ لم يتغير المشروع المحلي."];next=nil;return;}
+      if([item[@"mode"] isEqual:@"100755"])[fm setAttributes:@{NSFilePosixPermissions:@0755} ofItemAtPath:destination error:nil];
       next();}];
     } copy];
     next();
