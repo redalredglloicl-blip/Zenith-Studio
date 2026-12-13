@@ -4,6 +4,8 @@ name: Build unsigned IPA
   push:
     branches:
     - main
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: macos-latest
@@ -14,135 +16,50 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v4
     - name: Select newest Xcode (iOS 26 SDK)
-      run: ls -d /Applications/Xcode*.app; XCODE=$(ls -d /Applications/Xcode_2*.app
-        /Applications/Xcode.app 2>/dev/null | sort -V | tail -1); echo Selected $XCODE;
-        echo DEVELOPER_DIR=$XCODE/Contents/Developer >> $GITHUB_ENV; export DEVELOPER_DIR=$XCODE/Contents/Developer;
-        xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version
+      run: ls -d /Applications/Xcode*.app; XCODE=$(ls -d /Applications/Xcode_2*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -1); echo Selected $XCODE; echo DEVELOPER_DIR=$XCODE/Contents/Developer >> $GITHUB_ENV; export DEVELOPER_DIR=$XCODE/Contents/Developer; xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version
     - name: Install build tools
-      run: 'set -euo pipefail
-
+      run: |
+        set -euo pipefail
         brew install cmake meson ninja llvm lld
-
-        if ! command -v rustup >/dev/null 2>&1; then curl https://sh.rustup.rs -sSf
-        | sh -s -- -y --default-toolchain stable; fi
-
+        if ! command -v rustup >/dev/null 2>&1; then curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain stable; fi
         export PATH="/opt/homebrew/opt/llvm/bin:$HOME/.cargo/bin:$PATH"
-
         rustup default stable
-
         rustup target add aarch64-apple-ios x86_64-apple-ios
-
-        python3 --version; cmake --version; cargo --version; xcodebuild -version;
-        ld.lld --version
-
-        '
+        python3 --version; cmake --version; cargo --version; xcodebuild -version; ld.lld --version
     - name: Fetch vendored toolchain
-      run: 'set -euo pipefail
-
+      run: |
+        set -euo pipefail
         export PATH="$HOME/.cargo/bin:$PATH"
-
         python3 scripts/fetch_toolchain.py
-
-        '
     - name: Build unsigned Zenith-Studio.ipa
-      run: 'set -euo pipefail
-
+      run: |
+        set -euo pipefail
         export PATH="/opt/homebrew/opt/llvm/bin:$HOME/.cargo/bin:$PATH"
-
         python3 scripts/build.py --bundle-id com.zenith.studio
-
         IPA=$(find build -name "Zenith-Studio-*.ipa" -type f | head -n 1)
-
         test -n "$IPA"
-
         cp "$IPA" Zenith-Studio.ipa
-
         ls -l Zenith-Studio.ipa
-
-        '
     - name: Verify bundle IDs and no symlinks
-      run: 'set -euo pipefail
-
-        python3 -c "import zipfile,plistlib,sys; z=zipfile.ZipFile(''Zenith-Studio.ipa'');
-        sym=[i.filename for i in z.infolist() if (i.external_attr>>16)&0o170000==0o120000];
-        print(''symlinks:'',sym); assert not sym; apps=sorted(set(n.split(''/'')[1]
-        for n in z.namelist() if n.startswith(''Payload/'') and n.count(''/'')>=2
-        and n.split(''/'')[1].endswith(''.app''))); print(''apps:'',apps); [print(a,
-        plistlib.loads(z.read(f''Payload/{a}/Info.plist'')).get(''CFBundleIdentifier''))
-        for a in apps]; exts=sorted(set(n.split(''/'')[3] for n in z.namelist() if
-        n.startswith(''Payload/'') and ''/PlugIns/'' in n and n.count(''/'')>=4));
-        print(''extensions:'',exts); [print(e, plistlib.loads(z.read([n for n in z.namelist()
-        if n.endswith(e+''/Info.plist'')][0])).get(''CFBundleIdentifier'')) for e
-        in exts]"
-
+      run: |
+        set -euo pipefail
+        python3 -c "import zipfile,plistlib,sys; z=zipfile.ZipFile('Zenith-Studio.ipa'); sym=[i.filename for i in z.infolist() if (i.external_attr>>16)&0o170000==0o120000]; print('symlinks:',sym); assert not sym; apps=sorted(set(n.split('/')[1] for n in z.namelist() if n.startswith('Payload/') and n.count('/')>=2 and n.split('/')[1].endswith('.app'))); print('apps:',apps); [print(a, plistlib.loads(z.read(f'Payload/{a}/Info.plist')).get('CFBundleIdentifier')) for a in apps]; exts=sorted(set(n.split('/')[3] for n in z.namelist() if n.startswith('Payload/') and '/PlugIns/' in n and n.count('/')>=4)); print('extensions:',exts); [print(e, plistlib.loads(z.read([n for n in z.namelist() if n.endswith(e+'/Info.plist')][0])).get('CFBundleIdentifier')) for e in exts]"
         shasum -a 256 Zenith-Studio.ipa; stat -f "%z bytes" Zenith-Studio.ipa
-
-        '
-    - name: Upload IPA and print verified download link
-      run: 'set -u
-
-        IPA=Zenith-Studio.ipa; SIZE=$(stat -f%z "$IPA"); echo "IPA size: $SIZE bytes"
-
-        verify() { U="$1"; case "$U" in */Zenith-Studio.ipa|*.ipa) ;; *) echo "bad
-        name: $U"; return 1;; esac; LEN=$(curl -sIL --max-time 120 "$U" | tr -d ''\r''
-        | awk ''tolower($1)=="content-length:"{v=$2} END{print v}''); echo "verify
-        $U content-length=$LEN expected=$SIZE"; if [ "$LEN" = "$SIZE" ]; then echo
-        "DOWNLOAD: $U"; echo "SIZE: $SIZE bytes"; return 0; fi; TOT=$(curl -sL --max-time
-        120 -r 0-0 -D - -o /dev/null "$U" | tr -d ''\r'' | awk -F/ ''tolower($1) ~
-        /^content-range:/{v=$2} END{print v}''); echo "verify $U content-range-total=$TOT
-        expected=$SIZE"; if [ "$TOT" = "$SIZE" ]; then echo "DOWNLOAD: $U"; echo "SIZE:
-        $SIZE bytes"; return 0; fi; return 1; }
-
-        for TRY in 1 2; do BIN="zenith-studio-$(date +%s)-$RANDOM-$TRY"; URL="https://filebin.net/$BIN/Zenith-Studio.ipa";
-        echo "Trying Filebin: $URL"; RESP=$(curl -sS --max-time 900 -X POST -H "Content-Type:
-        application/octet-stream" --data-binary @"$IPA" "$URL" || true); echo "filebin
-        response: $RESP"; verify "$URL" && exit 0; done
-
-        echo "Trying temp.sh"; RESP=$(curl -sS --max-time 900 -F "file=@$IPA" https://temp.sh/upload
-        || true); echo "temp.sh response: $RESP"; URL=$(printf ''%s'' "$RESP" | grep
-        -Eo ''https://temp\.sh/[^[:space:]\"]+'' | head -n 1); [ -n "$URL" ] && verify
-        "$URL" && exit 0
-
-        echo "Trying uguu.se"; RESP=$(curl -sS --max-time 900 -F "files[]=@$IPA" https://uguu.se/upload.php
-        || true); echo "uguu response: $RESP"; URL=$(printf ''%s'' "$RESP" | grep
-        -Eo ''https://[^\"]+\.ipa'' | head -n 1); [ -n "$URL" ] && verify "$URL" &&
-        exit 0
-
-        echo "Trying 0x0.st"; RESP=$(curl -sS --max-time 900 -A "Mozilla/5.0" -F "file=@$IPA"
-        https://0x0.st || true); echo "0x0 response: $RESP"; URL=$(printf ''%s'' "$RESP"
-        | grep -Eo ''https://0x0\.st/[^[:space:]]+'' | head -n 1); [ -n "$URL" ] &&
-        verify "$URL" && exit 0
-
-        if [ "$SIZE" -le 1073741824 ]; then echo "Trying qurl.sh"; QURL_RESP=$(curl
-        -sS --max-time 900 -T "$IPA" -H "X-Filename: Zenith-Studio.ipa" https://qurl.sh/upload
-        || true); echo "qurl response: $QURL_RESP"; QURL=$(printf ''%s'' "$QURL_RESP"
-        | grep -Eo ''https://qurl\.sh/[^[:space:]\"]+'' | head -n 1); if [ -n "$QURL"
-        ]; then verify "$QURL" && exit 0; QURL2=$(printf ''%s'' "$QURL" | sed ''s#/upload$#/Zenith-Studio.ipa#'');
-        verify "$QURL2" && exit 0; fi; fi
-
-        if [ "$SIZE" -le 100000000 ]; then echo "Trying tmpfiles.org"; TMP_RESP=$(curl
-        -sS --max-time 900 -F "file=@$IPA" https://tmpfiles.org/api/v1/upload || true);
-        echo "tmpfiles response: $TMP_RESP"; TMP_URL=$(printf ''%s'' "$TMP_RESP" |
-        python3 -c "import sys,json; print(json.load(sys.stdin).get(''data'',{}).get(''url'',''''))"
-        2>/dev/null || true); TMP_DL=$(printf ''%s'' "$TMP_URL" | sed ''s#tmpfiles.org/#tmpfiles.org/dl/#'');
-        [ -n "$TMP_DL" ] && verify "$TMP_DL" && exit 0; else echo "tmpfiles skipped:
-        IPA exceeds 100 MB"; fi
-
-        if [ "$SIZE" -le 1073741824 ]; then echo "Trying Litterbox (72h)"; LIT_URL=$(curl
-        -sS --max-time 900 -F "reqtype=fileupload" -F "time=72h" -F "fileToUpload=@$IPA"
-        https://litterbox.catbox.moe/resources/internals/api.php || true); echo "litterbox
-        response: $LIT_URL"; verify "$LIT_URL" && exit 0; fi
-
-        if [ "$SIZE" -le 209715200 ]; then for TRY in 1 2; do echo "Trying Catbox
-        (last resort) attempt $TRY"; CAT_URL=$(curl -sS --max-time 900 -F "reqtype=fileupload"
-        -F "fileToUpload=@$IPA" https://catbox.moe/user/api.php || true); echo "catbox
-        response: $CAT_URL"; verify "$CAT_URL" && exit 0; done; fi
-
-        echo "All upload hosts failed"; exit 1
-
-        '
     - name: Upload IPA artifact
       uses: actions/upload-artifact@v4
       with:
         name: Zenith-Studio-ipa
         path: Zenith-Studio.ipa
+        if-no-files-found: error
+        retention-days: 14
+        compression-level: 0
+        overwrite: true
+    - name: Upload IPA to direct-download host
+      id: external_upload
+      continue-on-error: true
+      run: bash scripts/upload_ipa.sh Zenith-Studio.ipa
+    - name: Report missing external download link
+      if: steps.external_upload.outcome == 'failure'
+      run: |
+        echo "::warning::External upload failed; Zenith-Studio.ipa is retained as the Zenith-Studio-ipa artifact of this run"
+        echo "External upload failed. Download **Zenith-Studio-ipa** from this run's artifacts." >> "$GITHUB_STEP_SUMMARY"
