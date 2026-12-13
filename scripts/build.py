@@ -218,7 +218,9 @@ cmd = ['xcrun', '--sdk', sdk, 'clang', '-arch', arch, '-isysroot', sysroot,
        '-fobjc-arc', '-fmodules', '-framework', 'Network', '-framework', 'CoreImage', '-I' + str(ROOT / 'Vendor/libgit2/include'), '-weak_framework', 'BackgroundTasks', '-weak_framework', 'ActivityKit', '-weak_framework', 'WidgetKit', '-framework', 'AVFoundation', '-framework', 'UserNotifications', '-framework', 'AuthenticationServices', '-framework', 'Security', '-framework', 'CoreFoundation', '-liconv', '-framework', 'UIKit', '-framework', 'CoreGraphics', '-framework', 'QuartzCore', '-framework', 'Foundation', '-framework', 'UniformTypeIdentifiers', '-framework', 'WebKit', '-framework', 'JavaScriptCore', '-larchive',
        '-F' + str(frameworks), '-framework', 'ios_system',
        '-Wl,-needed_framework,libLLVM',
-       '-Wl,-rpath,@executable_path/Frameworks', str(ROOT / 'App/main.m'), str(ROOT / 'App/Build/TMCBuildCheckpoint.m'), str(ROOT / 'App/Build/TFScreenAwake.m'), str(ROOT / 'App/Build/ZSBuildBackground.m'), str(ROOT / 'App/RuntimeDiagnostics.m'), str(ROOT / 'App/ArchiveImport.m'), str(ROOT / 'App/TheosMakefile.m'), str(ROOT / 'App/DebPackage.m'), str(ROOT / 'App/OutputNaming.m'), str(ROOT / 'App/CompatibilityRepair.m'), str(ROOT / 'App/Studio.m'), str(ROOT / 'App/StudioLanguage.m'), str(ROOT / 'App/IPAStudio.m'), str(ROOT / 'App/IPAProEditor.m'), str(ROOT / 'App/ProjectSafety.m'), str(ROOT / 'App/ProjectTrash.m'), str(ROOT / 'App/GlassSupport.m'), str(ROOT / 'App/GitService.m'), str(ROOT / 'App/GitUI.m'), str(ROOT / 'App/GitHubRepositories.m'), str(ROOT / 'App/GitPATGuide.m'), str(ROOT / 'App/LinkSupport.m'), str(ROOT / 'App/GitAutomation.m'), str(ROOT / 'App/GitDiffView.m'), str(gitlib), str(ROOT / 'Vendor/MBProgressHUD/MBProgressHUD.m'), str(activity_object), '-o', str(app / 'ZenithStudio')]
+       # /usr/lib/swift: the Swift manager object links @rpath/libswift*.dylib;
+       # without this rpath dyld kills the app before main() on launch.
+       '-Wl,-rpath,@executable_path/Frameworks', '-Wl,-rpath,/usr/lib/swift', str(ROOT / 'App/main.m'), str(ROOT / 'App/Build/TMCBuildCheckpoint.m'), str(ROOT / 'App/Build/TFScreenAwake.m'), str(ROOT / 'App/Build/ZSBuildBackground.m'), str(ROOT / 'App/RuntimeDiagnostics.m'), str(ROOT / 'App/ArchiveImport.m'), str(ROOT / 'App/TheosMakefile.m'), str(ROOT / 'App/DebPackage.m'), str(ROOT / 'App/OutputNaming.m'), str(ROOT / 'App/CompatibilityRepair.m'), str(ROOT / 'App/Studio.m'), str(ROOT / 'App/StudioLanguage.m'), str(ROOT / 'App/IPAStudio.m'), str(ROOT / 'App/IPAProEditor.m'), str(ROOT / 'App/ProjectSafety.m'), str(ROOT / 'App/ProjectTrash.m'), str(ROOT / 'App/GlassSupport.m'), str(ROOT / 'App/GitService.m'), str(ROOT / 'App/GitUI.m'), str(ROOT / 'App/GitHubRepositories.m'), str(ROOT / 'App/GitPATGuide.m'), str(ROOT / 'App/LinkSupport.m'), str(ROOT / 'App/GitAutomation.m'), str(ROOT / 'App/GitDiffView.m'), str(gitlib), str(ROOT / 'Vendor/MBProgressHUD/MBProgressHUD.m'), str(activity_object), '-o', str(app / 'ZenithStudio')]
 for swift_lib_path in swift_lib_paths:
     # Search path only: these are build-machine toolchain/SDK directories.
     # The Swift runtime itself ships in /usr/lib/swift on device, so no
@@ -342,7 +344,13 @@ activity_info = {
 }
 (activity_ext / 'Info.plist').write_bytes(plistlib.dumps(activity_info))
 activity_target = ('x86_64-apple-ios16.1-simulator' if args.simulator else 'arm64-apple-ios16.1')
+# Extensions must enter through Foundation's _NSExtensionMain (as the Share
+# Extension above does); starting at the Swift @main directly traps in
+# ExtensionFoundation _EXRunningExtension.shared before any widget code runs.
+# -u _main keeps the @main WidgetBundle from being dead-stripped.
 subprocess.run(['xcrun', '--sdk', sdk, 'swiftc', '-parse-as-library', '-application-extension',
+                '-Xlinker', '-e', '-Xlinker', '_NSExtensionMain',
+                '-Xlinker', '-u', '-Xlinker', '_main',
                 '-target', activity_target, '-sdk', sysroot, '-module-name', 'ZenithStudioLiveActivity',
                 str(ROOT / 'LiveActivity/ZSBuildActivityAttributes.swift'),
                 str(ROOT / 'LiveActivity/ZSBuildLiveActivityWidget.swift'),
