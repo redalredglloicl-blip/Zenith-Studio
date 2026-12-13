@@ -76,6 +76,13 @@ class GitHub401TemplatesTest(unittest.TestCase):
   # validator must refuse a bare placeholder again.
   for marker in ["IPAReserveCodeSignatureSpace","desiredSignatureSize = 65536","signature.datasize >= 32768","CC_SHA256(bytes + start","updatedLinkedit.filesize += padding","if (!IPAReserveCodeSignatureSpace(executablePath"]:
    self.assertIn(marker,ipa,marker)
+  # Regression: build 39 still crashed, while the identical ZenithTest
+  # built with Apple ld opened. The only structural difference left was
+  # legacy LC_DYLD_INFO_ONLY (LLD 14 ignores -fixup_chains) versus Apple
+  # LC_DYLD_CHAINED_FIXUPS. Studio must convert legacy opcode streams to
+  # chained fixups itself and refuse legacy output for iOS 14+.
+  for marker in ["IPAConvertLegacyFixupsToChained","LC_DYLD_CHAINED_FIXUPS","LC_DYLD_EXPORTS_TRIE","DYLD_CHAINED_PTR_64_OFFSET","minimumMajor >= 14","hasChainedFixups","hasLegacyFixups","if (!IPAConvertLegacyFixupsToChained(executablePath"]:
+   self.assertIn(marker,ipa,marker)
 
  def test_remote_patch_data_only(self):
   patch=read("App/RemotePatch.m");header=read("App/RemotePatch.h")

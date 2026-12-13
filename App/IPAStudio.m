@@ -588,6 +588,373 @@ static NSString *IPADetectSceneDelegateClass(NSString *projectPath, NSArray<NSSt
 static uint32_t IPAReadBE32(const uint8_t *p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
+// The embedded LLD 14 accepts -fixup_chains but silently emits legacy
+// LC_DYLD_INFO_ONLY opcode streams. An identical ZenithTest built with
+// Apple ld (LC_DYLD_CHAINED_FIXUPS, DYLD_CHAINED_PTR_64_OFFSET) opens on
+// the device, while every Studio/LLD-built app is killed at launch after
+// signing, so convert the legacy rebase/bind/weak/lazy opcode streams to
+// chained fixups in place before reserving signature space. The chained
+// blob reuses the legacy dyld-info region of __LINKEDIT (the export trie
+// after it is kept and re-pointed with LC_DYLD_EXPORTS_TRIE), pointer
+// slots are rewritten as dyld_chained_ptr_64_bind/rebase values, and the
+// 48-byte LC_DYLD_INFO_ONLY becomes LC_DYLD_CHAINED_FIXUPS +
+// LC_DYLD_EXPORTS_TRIE (16 bytes each), shifting later load commands up.
+static BOOL IPAReadULEB(const uint8_t *bytes, NSUInteger length, NSUInteger *cursor, uint64_t *value) {
+    uint64_t result = 0;
+    unsigned shift = 0;
+    while (*cursor < length) {
+        uint8_t byte = bytes[(*cursor)++];
+        if (shift < 64) result |= (uint64_t)(byte & 0x7f) << shift;
+        if (!(byte & 0x80)) { *value = result; return YES; }
+        shift += 7;
+        if (shift > 70) return NO;
+    }
+    return NO;
+}
+static BOOL IPAReadSLEB(const uint8_t *bytes, NSUInteger length, NSUInteger *cursor, int64_t *value) {
+    uint64_t result = 0;
+    unsigned shift = 0;
+    while (*cursor < length) {
+        uint8_t byte = bytes[(*cursor)++];
+        if (shift < 64) result |= (uint64_t)(byte & 0x7f) << shift;
+        shift += 7;
+        if (!(byte & 0x80)) {
+            if (shift < 64 && (byte & 0x40)) result |= (~0ULL << shift);
+            *value = (int64_t)result;
+            return YES;
+        }
+        if (shift > 70) return NO;
+    }
+    return NO;
+}
+static void IPAWriteLE16(uint8_t *p, uint16_t v) { p[0] = v & 0xff; p[1] = (v >> 8) & 0xff; }
+static void IPAWriteLE32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (v >> (8 * i)) & 0xff; }
+static void IPAWriteLE64(uint8_t *p, uint64_t v) { for (int i = 0; i < 8; i++) p[i] = (v >> (8 * i)) & 0xff; }
+static uint64_t IPAReadLE64(const uint8_t *p) { uint64_t v = 0; for (int i = 7; i >= 0; i--) v = (v << 8) | p[i]; return v; }
+
+static BOOL IPAConvertLegacyFixupsToChained(NSString *path, NSString **errorMessage) {
+    NSMutableData *data = [NSMutableData dataWithContentsOfFile:path];
+    if (data.length < sizeof(struct mach_header_64)) {
+        if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج ناقص أو غير صالح.";
+        return NO;
+    }
+    uint8_t *bytes = data.mutableBytes;
+    struct mach_header_64 header;
+    memcpy(&header, bytes, sizeof(header));
+    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 || header.filetype != MH_EXECUTE) {
+        if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج ليس تطبيق arm64 صالحاً.";
+        return NO;
+    }
+    NSMutableArray<NSDictionary *> *segments = [NSMutableArray array];
+    NSUInteger dyldCommandOffset = NSNotFound;
+    struct dyld_info_command dyldInfo = {0};
+    BOOL hasChained = NO;
+    NSUInteger offset = sizeof(header);
+    for (uint32_t index = 0; index < header.ncmds; index++) {
+        if (offset > data.length || data.length - offset < sizeof(struct load_command)) {
+            if (errorMessage) *errorMessage = @"أوامر تحميل الملف التنفيذي الناتج تالفة.";
+            return NO;
+        }
+        struct load_command command;
+        memcpy(&command, bytes + offset, sizeof(command));
+        if (command.cmdsize < sizeof(command) || command.cmdsize > data.length - offset) {
+            if (errorMessage) *errorMessage = @"أوامر تحميل الملف التنفيذي الناتج تالفة.";
+            return NO;
+        }
+        if (command.cmd == LC_SEGMENT_64 && command.cmdsize >= sizeof(struct segment_command_64)) {
+            struct segment_command_64 segment;
+            memcpy(&segment, bytes + offset, sizeof(segment));
+            char name[17] = {0};
+            memcpy(name, segment.segname, 16);
+            [segments addObject:@{@"name": @(name), @"vmaddr": @(segment.vmaddr),
+                                  @"vmsize": @(segment.vmsize), @"fileoff": @(segment.fileoff),
+                                  @"filesize": @(segment.filesize)}];
+        } else if (command.cmd == LC_DYLD_INFO_ONLY && command.cmdsize >= sizeof(struct dyld_info_command)) {
+            dyldCommandOffset = offset;
+            memcpy(&dyldInfo, bytes + offset, sizeof(dyldInfo));
+        } else if (command.cmd == LC_DYLD_CHAINED_FIXUPS) {
+            hasChained = YES;
+        }
+        offset += command.cmdsize;
+    }
+    if (hasChained) return YES;
+    if (dyldCommandOffset == NSNotFound || !segments.count) {
+        if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج بلا معلومات إصلاح dyld، فلن يفتح بعد التوقيع.";
+        return NO;
+    }
+    // Collect fixups: seg, segOffset, kind (0 rebase, 1 bind), lib, symbol,
+    // addend, weak. A bind wins over a rebase at the same slot (lazy-bind
+    // GOT slots also carry a rebase to their stub helper).
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *fixupBySlot = [NSMutableDictionary dictionary];
+    void (^addFixup)(uint64_t, uint64_t, BOOL, int64_t, NSString *, int64_t, BOOL) =
+        ^(uint64_t seg, uint64_t segOffset, BOOL bind, int64_t lib, NSString *symbol, int64_t addend, BOOL weak) {
+        NSString *key = [NSString stringWithFormat:@"%llu:%llu", seg, segOffset];
+        NSMutableDictionary *existing = fixupBySlot[key];
+        if (existing && [existing[@"bind"] boolValue] && !bind) return;
+        fixupBySlot[key] = [@{@"seg": @(seg), @"offset": @(segOffset), @"bind": @(bind),
+                               @"lib": @(lib), @"symbol": symbol ?: @"",
+                               @"addend": @(addend), @"weak": @(weak)} mutableCopy];
+    };
+    // Rebase opcodes.
+    {
+        NSUInteger cursor = dyldInfo.rebase_off;
+        NSUInteger end = cursor + dyldInfo.rebase_size;
+        uint64_t seg = 0, segOffset = 0;
+        if (end > data.length) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; }
+        while (cursor < end) {
+            uint8_t byte = bytes[cursor++];
+            uint8_t opcode = byte & 0xf0, imm = byte & 0x0f;
+            uint64_t value = 0, count = 0, skip = 0;
+            if (opcode == 0x00) break;
+            else if (opcode == 0x10) { if (imm != 1) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; } }
+            else if (opcode == 0x20) { seg = imm; if (!IPAReadULEB(bytes, end, &cursor, &segOffset)) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; } }
+            else if (opcode == 0x30) { if (!IPAReadULEB(bytes, end, &cursor, &value)) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; } segOffset += value; }
+            else if (opcode == 0x40) segOffset += (uint64_t)imm * 8;
+            else if (opcode == 0x50) { for (uint8_t i = 0; i < imm; i++) { addFixup(seg, segOffset, NO, 0, nil, 0, NO); segOffset += 8; } }
+            else if (opcode == 0x60) {
+                if (!IPAReadULEB(bytes, end, &cursor, &count)) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; }
+                for (uint64_t i = 0; i < count; i++) { addFixup(seg, segOffset, NO, 0, nil, 0, NO); segOffset += 8; }
+            } else if (opcode == 0x70) {
+                if (!IPAReadULEB(bytes, end, &cursor, &value)) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; }
+                addFixup(seg, segOffset, NO, 0, nil, 0, NO); segOffset += value + 8;
+            } else if (opcode == 0x80) {
+                if (!IPAReadULEB(bytes, end, &cursor, &count) || !IPAReadULEB(bytes, end, &cursor, &skip)) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; }
+                for (uint64_t i = 0; i < count; i++) { addFixup(seg, segOffset, NO, 0, nil, 0, NO); segOffset += skip + 8; }
+            } else { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; }
+        }
+    }
+    // Bind / weak-bind / lazy-bind opcodes (lazy becomes a normal bind).
+    struct { uint32_t off, size; BOOL weak, lazy; } bindStreams[3] = {
+        {dyldInfo.bind_off, dyldInfo.bind_size, NO, NO},
+        {dyldInfo.weak_bind_off, dyldInfo.weak_bind_size, YES, NO},
+        {dyldInfo.lazy_bind_off, dyldInfo.lazy_bind_size, NO, YES},
+    };
+    for (int stream = 0; stream < 3; stream++) {
+        if (!bindStreams[stream].size) continue;
+        NSUInteger cursor = bindStreams[stream].off;
+        NSUInteger end = cursor + bindStreams[stream].size;
+        if (end > data.length) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; }
+        uint64_t seg = 0, segOffset = 0;
+        int64_t lib = 0, addend = 0;
+        NSString *symbol = nil;
+        while (cursor < end) {
+            uint8_t byte = bytes[cursor++];
+            uint8_t opcode = byte & 0xf0, imm = byte & 0x0f;
+            uint64_t value = 0, count = 0, skip = 0;
+            if (opcode == 0x00) { if (bindStreams[stream].lazy) continue; break; }
+            else if (opcode == 0x10) lib = imm;
+            else if (opcode == 0x20) { if (!IPAReadULEB(bytes, end, &cursor, &value)) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; } lib = (int64_t)value; }
+            else if (opcode == 0x30) lib = imm > 7 ? (int64_t)imm - 16 : imm;
+            else if (opcode == 0x40) {
+                NSUInteger start = cursor;
+                while (cursor < end && bytes[cursor]) cursor++;
+                if (cursor >= end) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; }
+                symbol = [[NSString alloc] initWithBytes:bytes + start length:cursor - start encoding:NSUTF8StringEncoding];
+                cursor++;
+                if (!symbol) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; }
+            }
+            else if (opcode == 0x50) { if (imm != 1) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; } }
+            else if (opcode == 0x60) { if (!IPAReadSLEB(bytes, end, &cursor, &addend)) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; } }
+            else if (opcode == 0x70) { seg = imm; if (!IPAReadULEB(bytes, end, &cursor, &segOffset)) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; } }
+            else if (opcode == 0x80) { if (!IPAReadULEB(bytes, end, &cursor, &value)) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; } segOffset = segOffset + value; }
+            else if (opcode == 0x90) { addFixup(seg, segOffset, YES, lib, symbol, addend, bindStreams[stream].weak); segOffset += 8; }
+            else if (opcode == 0xa0) {
+                if (!IPAReadULEB(bytes, end, &cursor, &value)) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; }
+                addFixup(seg, segOffset, YES, lib, symbol, addend, bindStreams[stream].weak);
+                segOffset = segOffset + value + 8;
+            }
+            else if (opcode == 0xb0) { addFixup(seg, segOffset, YES, lib, symbol, addend, bindStreams[stream].weak); segOffset += (uint64_t)imm * 8 + 8; }
+            else if (opcode == 0xc0) {
+                if (!IPAReadULEB(bytes, end, &cursor, &count) || !IPAReadULEB(bytes, end, &cursor, &skip)) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; }
+                for (uint64_t i = 0; i < count; i++) { addFixup(seg, segOffset, YES, lib, symbol, addend, bindStreams[stream].weak); segOffset += skip + 8; }
+            }
+            else { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; } // threaded binds are not emitted by LLD
+        }
+    }
+    {
+        NSArray<NSMutableDictionary *> *fixups = [fixupBySlot.allValues sortedArrayUsingComparator:
+            ^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+                NSComparisonResult bySeg = [a[@"seg"] compare:b[@"seg"]];
+                return bySeg != NSOrderedSame ? bySeg : [a[@"offset"] compare:b[@"offset"]];
+            }];
+        uint64_t baseVMAddr = 0;
+        for (NSDictionary *segment in segments)
+            if ([segment[@"name"] isEqualToString:@"__TEXT"]) baseVMAddr = [segment[@"vmaddr"] unsignedLongLongValue];
+        // Dedupe imports; addends outside 0..255 go in the import record
+        // (DYLD_CHAINED_IMPORT_ADDEND), the rest inline in the pointer.
+        NSMutableArray<NSDictionary *> *imports = [NSMutableArray array];
+        NSMutableDictionary<NSString *, NSNumber *> *importIndex = [NSMutableDictionary dictionary];
+        BOOL needsOutlineAddend = NO;
+        for (NSMutableDictionary *fixup in fixups) {
+            uint64_t seg = [fixup[@"seg"] unsignedLongLongValue];
+            uint64_t segOffset = [fixup[@"offset"] unsignedLongLongValue];
+            if (seg >= segments.count) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; }
+            NSDictionary *segment = segments[seg];
+            if ([segment[@"name"] isEqualToString:@"__PAGEZERO"] ||
+                [segment[@"name"] isEqualToString:@"__TEXT"] ||
+                [segment[@"name"] isEqualToString:@"__LINKEDIT"] ||
+                segOffset % 4 != 0 ||
+                segOffset > [segment[@"filesize"] unsignedLongLongValue] ||
+                [segment[@"filesize"] unsignedLongLongValue] - segOffset < 8) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; }
+            if (![fixup[@"bind"] boolValue]) continue;
+            int64_t addend = [fixup[@"addend"] longLongValue];
+            int64_t outline = (addend < 0 || addend > 255) ? addend : 0;
+            if (outline < INT32_MIN || outline > INT32_MAX) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; }
+            if (outline) needsOutlineAddend = YES;
+            NSString *key = [NSString stringWithFormat:@"%lld|%@|%d|%lld",
+                             [fixup[@"lib"] longLongValue], fixup[@"symbol"],
+                             [fixup[@"weak"] boolValue], outline];
+            NSNumber *index = importIndex[key];
+            if (!index) {
+                index = @(imports.count);
+                importIndex[key] = index;
+                [imports addObject:@{@"lib": fixup[@"lib"], @"symbol": fixup[@"symbol"],
+                                     @"weak": fixup[@"weak"], @"outline": @(outline)}];
+            }
+            fixup[@"ordinal"] = index;
+            fixup[@"inlineAddend"] = @((addend >= 0 && addend <= 255) ? addend : 0);
+        }
+        if (imports.count > 0xffffff) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; }
+        // Lay out the chained-fixups blob.
+        const uint32_t pageSize = 0x4000;
+        NSMutableDictionary<NSNumber *, NSMutableArray *> *fixupsBySegment = [NSMutableDictionary dictionary];
+        for (NSMutableDictionary *fixup in fixups) {
+            NSMutableArray *list = fixupsBySegment[fixup[@"seg"]];
+            if (!list) fixupsBySegment[fixup[@"seg"]] = list = [NSMutableArray array];
+            [list addObject:fixup];
+        }
+        uint32_t startsOffset = 32;
+        uint32_t cursor = startsOffset + 4 + 4 * (uint32_t)segments.count;
+        NSMutableDictionary<NSNumber *, NSDictionary *> *segmentStarts = [NSMutableDictionary dictionary];
+        for (NSNumber *segKey in [fixupsBySegment.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+            uint64_t vmsize = [segments[segKey.unsignedLongLongValue][@"vmsize"] unsignedLongLongValue];
+            uint32_t pages = (uint32_t)((vmsize + pageSize - 1) / pageSize);
+            uint32_t size = (22 + 2 * pages + 3) & ~3U;
+            segmentStarts[segKey] = @{@"offset": @(cursor), @"size": @(size), @"pages": @(pages)};
+            cursor += size;
+        }
+        uint32_t importsOffset = cursor;
+        uint32_t importSize = needsOutlineAddend ? 8 : 4;
+        cursor += importSize * (uint32_t)imports.count;
+        uint32_t symbolsOffset = cursor;
+        NSMutableData *symbols = [NSMutableData dataWithBytes:"\0" length:1];
+        NSMutableDictionary<NSString *, NSNumber *> *symbolOffsets = [NSMutableDictionary dictionary];
+        for (NSDictionary *import in imports) {
+            if (symbolOffsets[import[@"symbol"]]) continue;
+            symbolOffsets[import[@"symbol"]] = @(symbols.length);
+            [symbols appendData:[import[@"symbol"] dataUsingEncoding:NSUTF8StringEncoding]];
+            [symbols appendBytes:"\0" length:1];
+        }
+        cursor += (uint32_t)symbols.length;
+        uint32_t blobSize = cursor;
+        // The blob must fit in the legacy dyld-info region; the export
+        // trie after it stays where it is.
+        uint32_t regionStart = dyldInfo.rebase_off;
+        uint32_t regionEnd = regionStart;
+        uint32_t streamEnds[3] = {dyldInfo.bind_off + dyldInfo.bind_size,
+                                  dyldInfo.weak_bind_off + dyldInfo.weak_bind_size,
+                                  dyldInfo.lazy_bind_off + dyldInfo.lazy_bind_size};
+        for (int i = 0; i < 3; i++) if (streamEnds[i] > regionEnd) regionEnd = streamEnds[i];
+        if (!regionStart || regionEnd > data.length || blobSize > regionEnd - regionStart ||
+            (dyldInfo.export_off && dyldInfo.export_off < regionStart + blobSize)) {
+            if (errorMessage) *errorMessage = @"تعذر تحويل إصلاحات dyld إلى chained fixups: لا توجد مساحة كافية داخل الملف التنفيذي.";
+            return NO;
+        }
+        NSMutableData *blob = [NSMutableData dataWithLength:blobSize];
+        uint8_t *blobBytes = blob.mutableBytes;
+        IPAWriteLE32(blobBytes + 0, 0); // fixups_version
+        IPAWriteLE32(blobBytes + 4, startsOffset);
+        IPAWriteLE32(blobBytes + 8, importsOffset);
+        IPAWriteLE32(blobBytes + 12, symbolsOffset);
+        IPAWriteLE32(blobBytes + 16, (uint32_t)imports.count);
+        IPAWriteLE32(blobBytes + 20, needsOutlineAddend ? 2 : 1);
+        IPAWriteLE32(blobBytes + 24, 0); // symbols_format
+        IPAWriteLE32(blobBytes + startsOffset, (uint32_t)segments.count);
+        for (NSNumber *segKey in segmentStarts) {
+            NSDictionary *start = segmentStarts[segKey];
+            uint32_t startOffset = [start[@"offset"] unsignedIntValue];
+            uint32_t pages = [start[@"pages"] unsignedIntValue];
+            IPAWriteLE32(blobBytes + startsOffset + 4 + 4 * segKey.unsignedIntValue, startOffset - startsOffset);
+            IPAWriteLE32(blobBytes + startOffset, [start[@"size"] unsignedIntValue]);
+            IPAWriteLE16(blobBytes + startOffset + 4, pageSize);
+            IPAWriteLE16(blobBytes + startOffset + 6, 6); // DYLD_CHAINED_PTR_64_OFFSET
+            IPAWriteLE64(blobBytes + startOffset + 8,
+                         [segments[segKey.unsignedLongLongValue][@"fileoff"] unsignedLongLongValue]);
+            IPAWriteLE32(blobBytes + startOffset + 16, 0); // max_valid_pointer
+            IPAWriteLE16(blobBytes + startOffset + 20, pages);
+            for (uint32_t page = 0; page < pages; page++)
+                IPAWriteLE16(blobBytes + startOffset + 22 + 2 * page, 0xffff);
+            NSMutableSet<NSNumber *> *seenPages = [NSMutableSet set];
+            for (NSDictionary *fixup in fixupsBySegment[segKey]) {
+                uint64_t segOffset = [fixup[@"offset"] unsignedLongLongValue];
+                NSNumber *page = @(segOffset / pageSize);
+                if ([seenPages containsObject:page]) continue;
+                [seenPages addObject:page];
+                IPAWriteLE16(blobBytes + startOffset + 22 + 2 * page.unsignedIntValue,
+                             (uint16_t)(segOffset % pageSize));
+            }
+        }
+        for (NSUInteger i = 0; i < imports.count; i++) {
+            NSDictionary *import = imports[i];
+            uint32_t record = ((uint32_t)([import[@"lib"] longLongValue] & 0xff)) |
+                              ([import[@"weak"] boolValue] ? 1U << 8 : 0) |
+                              ([symbolOffsets[import[@"symbol"]] unsignedIntValue] << 9);
+            IPAWriteLE32(blobBytes + importsOffset + i * importSize, record);
+            if (needsOutlineAddend)
+                IPAWriteLE32(blobBytes + importsOffset + i * importSize + 4,
+                             (uint32_t)[import[@"outline"] longLongValue]);
+        }
+        memcpy(blobBytes + symbolsOffset, symbols.bytes, symbols.length);
+        // Rewrite pointer slots as chained values.
+        for (NSNumber *segKey in fixupsBySegment) {
+            NSArray *list = fixupsBySegment[segKey];
+            uint64_t segmentFileOff = [segments[segKey.unsignedLongLongValue][@"fileoff"] unsignedLongLongValue];
+            for (NSUInteger i = 0; i < list.count; i++) {
+                NSDictionary *fixup = list[i];
+                uint64_t segOffset = [fixup[@"offset"] unsignedLongLongValue];
+                uint64_t next = 0;
+                if (i + 1 < list.count) {
+                    uint64_t nextOffset = [list[i + 1][@"offset"] unsignedLongLongValue];
+                    if (nextOffset / pageSize == segOffset / pageSize) next = (nextOffset - segOffset) / 4;
+                }
+                if (next > 0xfff) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; }
+                uint8_t *slot = bytes + segmentFileOff + segOffset;
+                uint64_t value;
+                if ([fixup[@"bind"] boolValue]) {
+                    value = [fixup[@"ordinal"] unsignedLongLongValue] |
+                            ([fixup[@"inlineAddend"] unsignedLongLongValue] << 24) |
+                            (next << 51) | (1ULL << 63);
+                } else {
+                    uint64_t target = IPAReadLE64(slot);
+                    if (target < baseVMAddr || target - baseVMAddr >= (1ULL << 36)) { if (errorMessage) *errorMessage = @"معلومات إصلاح dyld في الملف التنفيذي الناتج غير مدعومة أو تالفة، فلا يمكن تحويلها إلى chained fixups بأمان."; return NO; }
+                    value = (target - baseVMAddr) | (next << 51);
+                }
+                IPAWriteLE64(slot, value);
+            }
+        }
+        memset(bytes + regionStart, 0, regionEnd - regionStart);
+        memcpy(bytes + regionStart, blobBytes, blobSize);
+        // Replace LC_DYLD_INFO_ONLY (48 bytes) with the two 16-byte
+        // linkedit commands and shift the remaining load commands up.
+        struct linkedit_data_command chained = {LC_DYLD_CHAINED_FIXUPS, 16, regionStart, blobSize};
+        struct linkedit_data_command exports = {LC_DYLD_EXPORTS_TRIE, 16, dyldInfo.export_off, dyldInfo.export_size};
+        NSUInteger commandsEnd = sizeof(header) + header.sizeofcmds;
+        memcpy(bytes + dyldCommandOffset, &chained, sizeof(chained));
+        memcpy(bytes + dyldCommandOffset + 16, &exports, sizeof(exports));
+        memmove(bytes + dyldCommandOffset + 32, bytes + dyldCommandOffset + 48,
+                commandsEnd - (dyldCommandOffset + 48));
+        memset(bytes + commandsEnd - 16, 0, 16);
+        header.ncmds += 1;
+        header.sizeofcmds -= 16;
+        memcpy(bytes, &header, sizeof(header));
+        NSError *error = nil;
+        if (![data writeToFile:path options:NSDataWritingAtomic error:&error]) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:@"تعذر كتابة chained fixups في الملف التنفيذي: %@", error.localizedDescription ?: @"خطأ غير معروف"];
+            return NO;
+        }
+        return YES;
+    }
+}
 // The embedded LLD 14 ad-hoc signature is a bare 704-byte SuperBlob with a
 // single CodeDirectory slot and zero padding: no requirements, no XML/DER
 // entitlements, no CMS placeholder and no room for a signer to grow it.
@@ -733,6 +1100,9 @@ static BOOL IPAValidateGeneratedExecutable(NSString *path, NSString **errorMessa
     BOOL hasMain = NO;
     BOOL hasCodeSignature = NO;
     BOOL targetsIOS = NO;
+    BOOL hasChainedFixups = NO;
+    BOOL hasLegacyFixups = NO;
+    uint32_t minimumOS = 0;
     NSUInteger offset = sizeof(header);
     for (uint32_t index = 0; index < header.ncmds; index++) {
         if (offset > data.length || data.length - offset < sizeof(struct load_command)) {
@@ -760,13 +1130,30 @@ static BOOL IPAValidateGeneratedExecutable(NSString *path, NSString **errorMessa
             struct build_version_command build;
             memcpy(&build, bytes + offset, sizeof(build));
             targetsIOS = build.platform == PLATFORM_IOS;
+            minimumOS = build.minos;
         } else if (command.cmd == LC_VERSION_MIN_IPHONEOS) {
             targetsIOS = YES;
+            if (command.cmdsize >= sizeof(struct version_min_command)) {
+                struct version_min_command version;
+                memcpy(&version, bytes + offset, sizeof(version));
+                minimumOS = version.version;
+            }
+        } else if (command.cmd == LC_DYLD_CHAINED_FIXUPS) {
+            hasChainedFixups = YES;
+        } else if (command.cmd == LC_DYLD_INFO_ONLY) {
+            hasLegacyFixups = YES;
         }
         offset += command.cmdsize;
     }
     if (!hasMain || !targetsIOS) {
         if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج لا يحتوي نقطة دخول iOS صالحة.";
+        return NO;
+    }
+    // Chained fixups are the format Apple ld emits for iOS 14+ and the
+    // one verified to open after signing; legacy LC_DYLD_INFO_ONLY output
+    // from the embedded LLD 14 is killed at launch on modern iOS.
+    if ((minimumOS >> 16) >= 14 && (!hasChainedFixups || hasLegacyFixups)) {
+        if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج لا يحتوي chained fixups، فلن يفتح بعد التوقيع على iOS الحديث.";
         return NO;
     }
     if (!hasCodeSignature) {
@@ -1132,10 +1519,10 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-execute", @"-pie", @"-adhoc_codesign", @"-headerpad", @"0x1000", @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", sdk, @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
     // Apple ld emits chained fixups for modern iOS. The embedded LLD 14
     // accepts -fixup_chains but does not implement it (verified in the
-    // generated IPA: still LC_DYLD_INFO_ONLY), so this only helps if the
-    // bundled linker is upgraded. dyld still parses the legacy opcode
-    // format; the launch blocker was the missing signature room reserved
-    // by IPAReserveCodeSignatureSpace below.
+    // generated IPA: still LC_DYLD_INFO_ONLY, and such apps are killed at
+    // launch after signing while an Apple-ld build opens), so keep the
+    // flag for a future linker and convert the legacy opcode streams to
+    // chained fixups after linking (IPAConvertLegacyFixupsToChained).
     NSArray<NSString *> *minimumParts = [minimum componentsSeparatedByString:@"."];
     NSInteger minimumMajor = minimumParts.count ? minimumParts[0].integerValue : 0;
     NSInteger minimumMinor = minimumParts.count > 1 ? minimumParts[1].integerValue : 0;
@@ -1167,6 +1554,10 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     [fm removeItemAtPath:executablePath error:nil];
     if (![fm moveItemAtPath:linkedExecutablePath toPath:executablePath error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر وضع الملف التنفيذي داخل الحزمة: %@", error.localizedDescription ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     NSString *executableError = nil;
+    if (minimumMajor >= 14) {
+        if (!IPAConvertLegacyFixupsToChained(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+        log(@"تم تحويل إصلاحات dyld إلى chained fixups مثل بناء Apple.");
+    }
     if (!IPAReserveCodeSignatureSpace(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     log(@"تم حجز مساحة توقيع كاملة داخل الملف التنفيذي حتى يكتب الموقّع الاستحقاقات والتوقيع الحقيقي.");
     if (!IPAValidateGeneratedExecutable(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
