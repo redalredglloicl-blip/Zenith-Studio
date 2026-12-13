@@ -1332,7 +1332,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
             return NO;
         }
     }
-    if ([projectType isEqual:@"swift"] && ![fm fileExistsAtPath:[projectPath stringByAppendingPathComponent:@"main.swift"]]) { *errorMessage = @"نقطة الدخول main.swift غير موجودة."; return NO; }
+    if ([projectType isEqual:@"swift"] && ![languageSources containsObject:[projectPath stringByAppendingPathComponent:@"main.swift"]] && ![[languageSources valueForKey:@"lastPathComponent"] containsObject:@"main.swift"]) { *errorMessage = @"نقطة الدخول main.swift غير موجودة."; return NO; }
     NSString *nativeSwiftSourcePath=nil;
     if (usesJavaScriptCoreHost) {
         NSString *hostTemplate = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"IPATemplates/ZenithIPAHost.m"];
@@ -1345,11 +1345,13 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         NSString *javascript = nil;
         if ([projectType isEqual:@"javascript"]) {
             NSString *entry = [projectPath stringByAppendingPathComponent:@"main.js"];
+            if (![fm fileExistsAtPath:entry]) { NSDirectoryEnumerator *jsEn=[fm enumeratorAtPath:projectPath]; NSString *jsRel; while((jsRel=[jsEn nextObject])){if([jsRel.lastPathComponent isEqual:@"main.js"]){entry=[projectPath stringByAppendingPathComponent:jsRel];break;}} }
             javascript = [NSString stringWithContentsOfFile:entry encoding:NSUTF8StringEncoding error:&hostError];
             if (!javascript) { *errorMessage = [NSString stringWithFormat:@"تعذر قراءة نقطة الدخول main.js: %@", hostError.localizedDescription ?: @"الملف غير موجود."]; return NO; }
         } else {
             NSString *entryName = [@"main" stringByAppendingPathExtension:projectType];
             NSString *entryPath = [projectPath stringByAppendingPathComponent:entryName];
+            if (![fm fileExistsAtPath:entryPath]) { for (NSString *cand in languageSources) if ([cand.lastPathComponent isEqual:entryName]) { entryPath = cand; break; } }
             if (![fm fileExistsAtPath:entryPath]) { *errorMessage = [NSString stringWithFormat:@"نقطة الدخول %@ غير موجودة.", entryName]; return NO; }
             if ([projectType isEqual:@"swift"]) log(@"لا توجد أداة swift-frontend تنفيذية لـ arm64/iPhoneOS مع الوحدات ومكتبات Swift المناسبة؛ سيُستخدم مسار مجموعة Zenith المحدودة المحوّلة إلى JavaScriptCore، وليس swiftc الأصلي.");
             NSMutableString *combined = [NSMutableString new];
@@ -1491,13 +1493,13 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
     NSMutableArray<NSString *> *objects = [NSMutableArray array];
     for (NSUInteger index = 0; index < sources.count; index++) {
         NSString *source = sources[index];
-        NSString *ext = source.pathExtension;
-        BOOL cpp = [@[@"mm", @"cpp", @"cc", @"cxx", @"C"] containsObject:ext];
+        NSString *ext = source.pathExtension.lowercaseString;
+        BOOL cpp = [@[@"mm", @"cpp", @"cc", @"cxx", @"cp", @"c++"] containsObject:ext];
         BOOL objc = [@[@"m", @"mm"] containsObject:ext];
         NSString *object = [buildDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%lu.o", (unsigned long)index]];
         NSMutableArray *arguments = [@[@"clang", @"-cc1", @"-ferror-limit", @"20", @"-fdiagnostics-parseable-fixits", @"-triple", [NSString stringWithFormat:@"arm64-apple-ios%@", minimum], @"-emit-obj", @"-target-cpu", @"apple-a7", @"-target-feature", @"+neon", @"-target-feature", @"+fp-armv8", @"-target-abi", @"darwinpcs", @"-fgnuc-version=4.2.1", @"-mrelocation-model", @"pic", @"-pic-level", @"2", @"-fblocks", @"-isysroot", sdk, @"-internal-isystem", headers] mutableCopy];
         if (cpp) [arguments addObjectsFromArray:@[@"-stdlib=libc++", @"-std=gnu++20", @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include/c++/v1"]]];
-        [arguments addObjectsFromArray:@[@"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"], @"-I", include, @"-I", projectPath, @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-mframe-pointer=non-leaf", @"-funwind-tables=1"]];
+        [arguments addObjectsFromArray:@[@"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"], @"-I", include, @"-I", projectPath, @"-I", source.stringByDeletingLastPathComponent, @"-I", [projectPath stringByAppendingPathComponent:@"Sources"], @"-I", [projectPath stringByAppendingPathComponent:@"App"], @"-I", [projectPath stringByAppendingPathComponent:@"include"], @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-mframe-pointer=non-leaf", @"-funwind-tables=1"]];
         if (nativeSwiftToolchain) [arguments addObjectsFromArray:@[@"-I", buildDir]];
         [arguments addObjectsFromArray:@[@"-include", glassHeader]]; if (!cpp) [arguments addObject:@"-std=gnu17"];
         [arguments addObject:[ZSRemotePatch buildSettings][@"optimization"] ?: @"-O2"];
