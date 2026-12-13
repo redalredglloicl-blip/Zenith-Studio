@@ -11,6 +11,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "Studio.h"
 #import "StudioLanguage.h"
+#import "RemotePatch.h"
 #import "Build/ZSBuildBackground.h"
 #import "CompilerController.h"
 #import "OutputNaming.h"
@@ -349,7 +350,7 @@ static NSArray *StudioSettingSections(void){return @[
  @{@"title":@"البناء",@"rows":@[@[@"build",@"إعدادات البناء الافتراضية",@"hammer",@""],@[@"optimization",@"تحسين البناء",@"speedometer",@""],@[@"git",@"Git",@"point.3.connected.trianglepath.dotted",@""]]},
  @{@"title":@"الطرفية",@"rows":@[@[@"terminal",@"الطرفية",@"terminal",@""],@[@"tools",@"تثبيت الأدوات",@"shippingbox",@""]]},
  @{@"title":@"التقارير",@"rows":@[@[@"headers",@"ملفات ترويسة IPA",@"doc.text.magnifyingglass",@""],@[@"crash",@"تحليل الأعطال",@"waveform.path.ecg",@""]]},
- @{@"title":@"اللغة",@"rows":@[@[@"language",@"اللغة",@"globe",@""],@[@"developer",@"المطور",@"person.crop.circle",@"@Rosia1Q"]]},
+ @{@"title":@"اللغة",@"rows":@[@[@"language",@"اللغة",@"globe",@""],@[@"developer",@"المطور",@"person.crop.circle",@"@Rosia1Q"],@[@"remotePatch",@"الرقعة الداخلية",@"arrow.triangle.2.circlepath",@""]]},
  ];}
 @implementation StudioSettings
 - (NSArray *)rowAt:(NSIndexPath *)i{return StudioSettingSections()[i.section][@"rows"][i.row];}
@@ -366,6 +367,7 @@ static NSArray *StudioSettingSections(void){return @[
  if([key isEqual:@"optimization"])c.detailTextLabel.text=OptimizationName(GlobalOptimization());
  if([key isEqual:@"language"])c.detailTextLabel.text=ZSStudioLanguageIsEnglish()?@"English":@"العربية";
  if([key isEqual:@"developer"])c.detailTextLabel.text=@"@Rosia1Q";
+ if([key isEqual:@"remotePatch"])c.detailTextLabel.text=[ZSRemotePatch statusTextEnglish:ZSStudioLanguageIsEnglish()];
  
  
  
@@ -381,6 +383,25 @@ static NSArray *StudioSettingSections(void){return @[
  else if([key isEqual:@"crash"])page=[[StudioCrashTools alloc]initWithStyle:UITableViewStyleInsetGrouped];
  else if([key isEqual:@"language"])page=ZSStudioLanguageController();
  else if([key isEqual:@"developer"]){[UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://t.me/Rosia1Q"] options:@{} completionHandler:nil];return;}
+ else if([key isEqual:@"remotePatch"]){
+  UIAlertController *sheet=[UIAlertController alertControllerWithTitle:@"الرقعة الداخلية" message:[ZSRemotePatch statusTextEnglish:ZSStudioLanguageIsEnglish()] preferredStyle:UIAlertControllerStyleActionSheet];
+  __weak typeof(self) weak=self;
+  [sheet addAction:[UIAlertAction actionWithTitle:@"فحص الرقعة الآن" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action){
+   [ZSRemotePatch refreshWithCompletion:^(__unused BOOL success, NSString *message){
+    [weak.tableView reloadData]; Message(weak,@"الرقعة الداخلية",message);
+   }];
+  }]];
+  [sheet addAction:[UIAlertAction actionWithTitle:@"الرجوع عن الرقعة" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action){
+   [ZSRemotePatch rollbackWithCompletion:^(__unused BOOL success, NSString *message){
+    [weak.tableView reloadData]; Message(weak,@"الرقعة الداخلية",message);
+   }];
+  }]];
+  [sheet addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
+  sheet.popoverPresentationController.sourceView=t;
+  sheet.popoverPresentationController.sourceRect=[t rectForRowAtIndexPath:i];
+  [self presentViewController:sheet animated:YES completion:nil];
+  return;
+ }
  else if([key isEqual:@"optimization"]){StudioOptimizationPicker *picker=[[StudioOptimizationPicker alloc]initWithStyle:UITableViewStyleInsetGrouped];picker.selected=GlobalOptimization();picker.symbolPolicy=[NSUserDefaults.standardUserDefaults stringForKey:@"StudioSymbolPolicy"]?:@"auto";picker.symbolCompletion=^(NSString *value){[NSUserDefaults.standardUserDefaults setObject:value forKey:@"StudioSymbolPolicy"];return YES;};__weak typeof(self) weak=self;picker.completion=^(NSString *value){[NSUserDefaults.standardUserDefaults setObject:value forKey:@"StudioOptimization"];[weak.tableView reloadData];};page=picker;}
  if(page){[self.navigationController pushViewController:page animated:YES];return;}
  

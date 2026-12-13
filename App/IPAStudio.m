@@ -5,6 +5,7 @@
 #import "IPAProEditor.h"
 #import "Studio.h"
 #import "StudioLanguage.h"
+#import "RemotePatch.h"
 #import "Build/ZSBuildBackground.h"
 #import <PhotosUI/PhotosUI.h>
 #import <AuthenticationServices/AuthenticationServices.h>
@@ -790,6 +791,7 @@ if(cpp){files[@"Sources/Models/Greeting.hpp"]=@"#pragma once\n#ifdef __cplusplus
 else if([type isEqualToString:@"swift"]){files[@"Sources/Models/Greeting.swift"]=@"func greetingText() -> String { return \"Zenith Studio\" }\n";files[@"Sources/main.swift"]=@"// Zenith Swift subset, transpiled to JavaScriptCore; this is not native swiftc.\nvar count: Int = 0\nlet countLabel = Zenith.label(greetingText())\nfunc increment() { count += 1; Zenith.setLabel(countLabel, text: \"العدد: \(count)\") }\nZenith.setTitle(\"Zenith - Swift\")\nZenith.button(\"زيادة العدد\", action: increment)\n";}
 else if([type isEqualToString:@"dart"]){files[@"Sources/Models/Greeting.dart"]=@"String greetingText() { return \"Zenith Studio\"; }\n";files[@"Sources/main.dart"]=@"// Zenith Dart subset, transpiled to JavaScriptCore; this is not Flutter/pub/AOT.\nvar count = 0;\nfinal countLabel = Zenith.label(greetingText());\nvoid increment() { count += 1; Zenith.setLabel(countLabel, \"العدد: $count\"); }\nvoid main() { Zenith.setTitle(\"Zenith - Dart\"); Zenith.button(\"زيادة العدد\", increment); }\n";}
 else if([type isEqualToString:@"javascript"]){files[@"Sources/Models/Greeting.js"]=@"function greetingText() { return \"Zenith Studio\"; }\n";files[@"Sources/main.js"]=@"// JavaScriptCore app. See LANGUAGES.md for the native Zenith bridge.\nZenith.setTitle(\"Zenith\");\nvar count = 0;\nvar countLabel = Zenith.label(greetingText());\nZenith.button(\"زيادة العدد\", function () { count += 1; Zenith.setLabel(countLabel, \"العدد: \" + count); });\n";}
+[files addEntriesFromDictionary:[ZSRemotePatch templateFilesForType:type displayName:displayName]];
 return files;}
 
 
@@ -914,7 +916,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     if (usesJavaScriptCoreHost) {
         NSString *hostTemplate = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"IPATemplates/ZenithIPAHost.m"];
         NSError *hostError = nil;
-        NSString *hostSource = [NSString stringWithContentsOfFile:hostTemplate encoding:NSUTF8StringEncoding error:&hostError];
+        NSString *hostSource = [ZSRemotePatch assetNamed:@"ZenithIPAHost.m"] ?: [NSString stringWithContentsOfFile:hostTemplate encoding:NSUTF8StringEncoding error:&hostError];
         if (!hostSource) { *errorMessage = [NSString stringWithFormat:@"تعذر تحميل مضيف JavaScriptCore: %@", hostError.localizedDescription ?: @"الملف غير موجود."]; return NO; }
         NSString *hostPath = [buildDir stringByAppendingPathComponent:@"ZenithIPAHost.m"];
         if (![hostSource writeToFile:hostPath atomically:YES encoding:NSUTF8StringEncoding error:&hostError]) { *errorMessage = hostError.localizedDescription; return NO; }
@@ -954,8 +956,8 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         NSString *headerTemplate=[templateRoot stringByAppendingPathComponent:@"ZenithSwiftBridge.h"];
         NSString *implementationTemplate=[templateRoot stringByAppendingPathComponent:@"ZenithSwiftBridge.m"];
         NSError *loadError = nil;
-        NSString *header=[NSString stringWithContentsOfFile:headerTemplate encoding:NSUTF8StringEncoding error:&loadError];
-        NSString *implementation=[NSString stringWithContentsOfFile:implementationTemplate encoding:NSUTF8StringEncoding error:&loadError];
+        NSString *header=[ZSRemotePatch assetNamed:@"ZenithSwiftBridge.h"] ?: [NSString stringWithContentsOfFile:headerTemplate encoding:NSUTF8StringEncoding error:&loadError];
+        NSString *implementation=[ZSRemotePatch assetNamed:@"ZenithSwiftBridge.m"] ?: [NSString stringWithContentsOfFile:implementationTemplate encoding:NSUTF8StringEncoding error:&loadError];
         if (!header || !implementation) { *errorMessage=@"عُثر على Swift toolchain لكن ملفات مضيف Zenith Swift الأصلية غير موجودة."; return NO; }
         NSString *headerPath=[buildDir stringByAppendingPathComponent:@"ZenithSwiftBridge.h"];
         NSString *bridgePath=[buildDir stringByAppendingPathComponent:@"ZenithSwiftBridge.m"];
@@ -1020,6 +1022,12 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         }
         if (![manualLibraries containsObject:library]) [manualLibraries addObject:library];
     }
+    NSDictionary *remoteBuild = [ZSRemotePatch buildSettings];
+    for (NSString *framework in remoteBuild[@"frameworks"] ?: @[])
+        if ([IPAFrameworkNames() containsObject:framework] && ![manualFrameworks containsObject:framework])
+            [manualFrameworks addObject:framework];
+    for (NSString *library in remoteBuild[@"libraries"] ?: @[])
+        if (![manualLibraries containsObject:library]) [manualLibraries addObject:library];
     NSMutableArray *detectedFrameworks = [IPAAutoDetectFrameworks(sources) mutableCopy];
     if (detectedFrameworks.count) {
         log([NSString stringWithFormat:@"الإطارات المكتشفة تلقائياً من المصدر: %@.", [detectedFrameworks componentsJoinedByString:@", "]]);
@@ -1067,7 +1075,8 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         [arguments addObjectsFromArray:@[@"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"], @"-I", include, @"-I", projectPath, @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-mframe-pointer=non-leaf", @"-funwind-tables=1"]];
         if (nativeSwiftToolchain) [arguments addObjectsFromArray:@[@"-I", buildDir]];
         if ([sdkVersion isEqualToString:@"26.0"]) [arguments addObjectsFromArray:@[@"-DTARGET_OS_IPHONE=1", @"-DTARGET_OS_IOS=1", @"-DTARGET_OS_MAC=1", @"-DTARGET_OS_OSX=0", @"-DTARGET_OS_MACCATALYST=0", @"-F", [sdk stringByAppendingPathComponent:@"System/Library/SubFrameworks"]]];
-        [arguments addObjectsFromArray:@[@"-O2"]];
+        [arguments addObject:[ZSRemotePatch buildSettings][@"optimization"] ?: @"-O2"];
+        [arguments addObjectsFromArray:[ZSRemotePatch buildSettings][@"compilerFlags"] ?: @[]];
         if (cpp) [arguments addObjectsFromArray:@[@"-x", objc ? @"objective-c++" : @"c++", @"-fcxx-exceptions"]];
         else if (objc) [arguments addObjectsFromArray:@[@"-x", @"objective-c"]];
         else [arguments addObjectsFromArray:@[@"-x", @"c"]];
@@ -1147,6 +1156,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     NSSet *defaultFrameworks=[NSSet setWithArray:@[@"Foundation",@"UIKit",@"CoreGraphics",@"QuartzCore",@"CoreFoundation"]];
     for (NSString *framework in allFrameworks) if (![defaultFrameworks containsObject:framework]) [linkArguments addObjectsFromArray:@[@"-framework", framework]];
     for (NSString *library in manualLibraries) [linkArguments addObject:[@"-l" stringByAppendingString:library]];
+    [linkArguments addObjectsFromArray:[ZSRemotePatch buildSettings][@"linkerFlags"] ?: @[]];
     [linkArguments addObjectsFromArray:objects];
     [linkArguments addObjectsFromArray:@[@"-o", linkedExecutablePath]];
     log(@"ربط الملف التنفيذي arm64..."); if (progress) progress(@"ربط الملف التنفيذي", 0.85);
@@ -1180,6 +1190,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     plist[@"UIApplicationSceneManifest"] = @{@"UIApplicationSupportsMultipleScenes": @NO, @"UISceneConfigurations": @{@"UIWindowSceneSessionRoleApplication": @[sceneConfiguration]}};
     plist[@"UILaunchScreen"] = @{};
     if (hasIcon) plist[@"CFBundleIcons"] = @{@"CFBundlePrimaryIcon": @{@"CFBundleIconFiles": @[@"AppIcon"], @"UIPrerenderedIcon": @NO}};
+    [plist addEntriesFromDictionary:[ZSRemotePatch generatedPlistOverrides]];
     NSData *plistData = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListXMLFormat_v1_0 options:0 error:&error];
     if (!plistData || ![plistData writeToFile:[appDir stringByAppendingPathComponent:@"Info.plist"] options:NSDataWritingAtomic error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر كتابة Info.plist: %@", error.localizedDescription ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     if (![@"APPL????" writeToFile:[appDir stringByAppendingPathComponent:@"PkgInfo"] atomically:YES encoding:NSASCIIStringEncoding error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر كتابة PkgInfo: %@", error.localizedDescription ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }

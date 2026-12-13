@@ -1,5 +1,6 @@
 
 #import "StudioLanguage.h"
+#import "RemotePatch.h"
 #import <objc/runtime.h>
 BOOL ZSStudioLanguageIsEnglish(void){return [[NSUserDefaults.standardUserDefaults stringForKey:@"StudioLanguage"] isEqual:@"en"];}
 
@@ -539,6 +540,9 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"الكل":@"All",
 @"الكميات":@"Counts",
 @"اللغة":@"Language",
+@"الرقعة الداخلية":@"Internal Patch",
+@"فحص الرقعة الآن":@"Check Patch Now",
+@"الرجوع عن الرقعة":@"Roll Back Patch",
 @"اللغم الكامل":@"Full Log",
 @"المؤتمر العالمي":@"Global Configuration",
 @"المؤلف":@"Author",
@@ -1486,6 +1490,9 @@ static NSDictionary *ZSReverse(void){static NSDictionary *m;static dispatch_once
 NSString *ZSStudioLocalized(NSString *text){
  if(!text.length)return text;
  if(ZSStudioLanguageIsEnglish()){
+  NSString *remote=[ZSRemotePatch translationForText:text english:YES]; if(remote)return remote;
+  NSString *arabic=ZSReverse()[text];
+  if(arabic){remote=[ZSRemotePatch translationForText:arabic english:YES]; if(remote)return remote;}
   NSString *v=ZSMap()[text]; if(v)return v;
   // Dynamic strings: translate known Arabic fragments, longest first.
   NSMutableString *s=[text mutableCopy]; BOOL changed=NO;
@@ -1493,7 +1500,10 @@ NSString *ZSStudioLocalized(NSString *text){
   for(NSString *k in keys){if(k.length<3||[k containsString:@"%"])continue; if([s containsString:k]){[s replaceOccurrencesOfString:k withString:ZSMap()[k] options:0 range:NSMakeRange(0,s.length)];changed=YES;}}
   return changed?s:text;
  } else {
-  NSString *v=ZSReverse()[text]; return v?:text;
+  NSString *remote=[ZSRemotePatch translationForText:text english:NO]; if(remote)return remote;
+  NSString *arabic=ZSReverse()[text];
+  if(arabic){remote=[ZSRemotePatch translationForText:arabic english:NO]; if(remote)return remote;}
+  return arabic?:text;
  }
 }
 // Localize inherited methods on the target class before exchanging them.
@@ -1601,6 +1611,7 @@ static void ZSSwizzleClass(Class c,SEL orig,SEL repl){
 @implementation UIBarItem (ZS)
 - (void)zs_barItemSetAccessibilityLabel:(NSString *)t{[self zs_barItemSetAccessibilityLabel:ZSStudioLocalized(t)];}
 @end
+static void ZSRefreshView(UIView *v);
 @interface ZSStudioLanguageInstaller : NSObject @end
 @implementation ZSStudioLanguageInstaller
 + (void)load{
@@ -1623,6 +1634,9 @@ static void ZSSwizzleClass(Class c,SEL orig,SEL repl){
  ZSSwizzle(UIView.class,@selector(setAccessibilityLabel:),@selector(zs_viewSetAccessibilityLabel:));
  ZSSwizzle(UIBarItem.class,@selector(setAccessibilityLabel:),@selector(zs_barItemSetAccessibilityLabel:));
  [UIView appearance].semanticContentAttribute=ZSStudioLanguageIsEnglish()?UISemanticContentAttributeForceLeftToRight:UISemanticContentAttributeForceRightToLeft;
+ [NSNotificationCenter.defaultCenter addObserverForName:ZSRemotePatchDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note){
+  for(UIWindow *w in UIApplication.sharedApplication.windows)ZSRefreshView(w);
+ }];
 }
 @end
 static void ZSRefreshView(UIView *v){

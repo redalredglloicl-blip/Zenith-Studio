@@ -77,5 +77,25 @@ class GitHub401TemplatesTest(unittest.TestCase):
   for marker in ["IPAReserveCodeSignatureSpace","desiredSignatureSize = 65536","signature.datasize >= 32768","CC_SHA256(bytes + start","updatedLinkedit.filesize += padding","if (!IPAReserveCodeSignatureSpace(executablePath"]:
    self.assertIn(marker,ipa,marker)
 
+ def test_remote_patch_data_only(self):
+  patch=read("App/RemotePatch.m");header=read("App/RemotePatch.h")
+  for marker in ["spychat-4f8d5-default-rtdb.firebaseio.com/zenithStudio/patch.json",
+                 "ZSRemotePatchValidate","previous.json","current.json",
+                 "ZSRemotePatchSuppressedVersion","Checking for internal patch",
+                 "Downloading internal patch","Internal patch %ld applied",
+                 "ZSRemotePatchCompilerFlag","ZSRemotePatchLinkerFlag",
+                 "generatedPlist","ZenithIPAHost.m","ZenithSwiftBridge.m"]:
+   self.assertIn(marker,patch,marker)
+  self.assertIn("cannot replace Zenith Studio's native executable",header)
+  self.assertIn('[ZSRemotePatch start]',read("App/main.m"))
+  self.assertIn('[ZSRemotePatch translationForText:text english:YES]',read("App/StudioLanguage.m"))
+  ipa=read("App/IPAStudio.m")
+  for marker in ["templateFilesForType:type",'[ZSRemotePatch assetNamed:@"ZenithIPAHost.m"]',
+                 '[ZSRemotePatch buildSettings][@"compilerFlags"]',
+                 '[ZSRemotePatch buildSettings][@"linkerFlags"]',
+                 '[ZSRemotePatch generatedPlistOverrides]']:
+   self.assertIn(marker,ipa,marker)
+  self.assertIn('"remotePatch"',read("App/Studio.m"))
+  self.assertIn("App/RemotePatch.m",read("scripts/build.py"))
 
 if __name__=="__main__": unittest.main()
