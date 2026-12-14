@@ -14,16 +14,6 @@
  if(action==@selector(searchReplaceText:))return self.searchReplaceHandler!=nil;
  return [super canPerformAction:action withSender:sender];
 }
--(void)buildMenuWithBuilder:(id<UIMenuBuilder>)builder{
- [super buildMenuWithBuilder:builder];
- UICommand *copyAll=[UICommand commandWithTitle:@"نسخ الكل" image:[UIImage systemImageNamed:@"doc.on.doc"] action:@selector(copyAllText:) propertyList:nil];
- UICommand *selectAll=[UICommand commandWithTitle:@"تحديد الكل" image:[UIImage systemImageNamed:@"selection.pin.in.out"] action:@selector(selectAll:) propertyList:nil];
- UICommand *search=[UICommand commandWithTitle:@"بحث واستبدال" image:[UIImage systemImageNamed:@"magnifyingglass"] action:@selector(searchReplaceText:) propertyList:nil];
- UICommand *deleteAll=[UICommand commandWithTitle:@"حذف الكل" image:[UIImage systemImageNamed:@"trash"] action:@selector(deleteAllText:) propertyList:nil];
- deleteAll.attributes=UIMenuElementAttributesDestructive;
- UIMenu *menu=[UIMenu menuWithTitle:@"" image:nil identifier:@"zenith.editor.all" options:UIMenuOptionsDisplayInline children:@[copyAll,selectAll,search,deleteAll]];
- [builder insertChildMenu:menu atStartOfMenuForIdentifier:UIMenuMain];
-}
 @end
 @interface IPAProEditorViewController () <UITextViewDelegate,UITextFieldDelegate>
 @property(nonatomic)UITextView *editor;
@@ -203,7 +193,7 @@
  for(NSString *name in snippets.allKeys)[sheet addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){[self insertText:snippets[name]];}]];
  [sheet addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
  sheet.popoverPresentationController.sourceView=self.toolbar;[self presentViewController:sheet animated:YES completion:nil];}
--(void)askRename{UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"إعادة تسمية الملف" message:nil preferredStyle:UIAlertControllerStyleAlert];
+-(void)askRename{if(self.embedded&&[@[@"MobileCompiler.json",@"control"] containsObject:self.filePath.lastPathComponent]){[self showAlert:@"اسم ثابت" message:@"يعتمد البناء على اسم هذا الملف، عدّل محتواه فقط."];return;}UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"إعادة تسمية الملف" message:nil preferredStyle:UIAlertControllerStyleAlert];
  [alert addTextFieldWithConfigurationHandler:^(UITextField *field){field.text=self.filePath.lastPathComponent;}];
  [alert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
  [alert addAction:[UIAlertAction actionWithTitle:@"إعادة تسمية" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
@@ -266,6 +256,17 @@
  return YES;}
 -(void)textViewDidChange:(UITextView *)textView{self.dirty=YES;[self refreshAll];[self searchChanged];if(self.onTextChanged)self.onTextChanged();}
 -(void)textViewDidChangeSelection:(UITextView *)textView{[self updateStatus];}
+-(UIMenu *)textView:(UITextView *)textView editMenuForTextInRange:(NSRange)range suggestedActions:(NSArray<UIMenuElement *> *)suggestedActions API_AVAILABLE(ios(16.0)){
+ __weak typeof(self) weakSelf=self;
+ UIAction *copyAll=[UIAction actionWithTitle:@"نسخ الكل" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(__kindof UIAction *action){if(textView.text.length)UIPasteboard.generalPasteboard.string=textView.text;}];
+ if(!textView.text.length)copyAll.attributes=UIMenuElementAttributesDisabled;
+ UIAction *selectAll=[UIAction actionWithTitle:@"تحديد الكل" image:[UIImage systemImageNamed:@"selection.pin.in.out"] identifier:nil handler:^(__kindof UIAction *action){[textView selectAll:nil];}];
+ UIAction *search=[UIAction actionWithTitle:@"بحث واستبدال" image:[UIImage systemImageNamed:@"magnifyingglass"] identifier:nil handler:^(__kindof UIAction *action){[weakSelf showSearch];}];
+ UIAction *deleteAll=[UIAction actionWithTitle:@"حذف الكل" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(__kindof UIAction *action){[weakSelf confirmDeleteAll];}];
+ deleteAll.attributes=textView.editable&&textView.text.length?UIMenuElementAttributesDestructive:UIMenuElementAttributesDisabled;
+ UIMenu *custom=[UIMenu menuWithTitle:@"" image:nil identifier:@"zenith.editor.all" options:UIMenuOptionsDisplayInline children:@[copyAll,selectAll,search,deleteAll]];
+ return [UIMenu menuWithChildren:[@[custom] arrayByAddingObjectsFromArray:suggestedActions?:@[]]];
+}
 -(void)scrollViewDidScroll:(UIScrollView *)scrollView{if(scrollView==self.editor)self.gutter.contentOffset=CGPointMake(0,scrollView.contentOffset.y);}
 
 -(void)confirmDeleteAll{if(!self.editor.text.length)return;UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"حذف الكل" message:@"سيُحذف محتوى الملف كاملاً. يمكنك التراجع بعد الحذف." preferredStyle:UIAlertControllerStyleAlert];
