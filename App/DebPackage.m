@@ -89,13 +89,13 @@ NSString *TMCPackageScheme(NSDictionary *config,NSString *control){
 }
 NSString *TMCControlForScheme(NSString *control,NSString *scheme){
  NSString *arch=[scheme isEqual:@"rootful"]?@"iphoneos-arm":[scheme isEqual:@"roothide"]?@"iphoneos-arm64e":@"iphoneos-arm64";NSMutableArray *lines=[NSMutableArray new];
- for(NSString *line in [control componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet])if(line.length&&![line.lowercaseString hasPrefix:@"architecture:"])[lines addObject:line];[lines addObject:[@"الهيكل:" stringByAppendingString:arch]];return [[lines componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
+ for(NSString *line in [control componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet])if(line.length&&![line.lowercaseString hasPrefix:@"architecture:"]&&![line hasPrefix:@"الهيكل:"])[lines addObject:line];[lines addObject:[@"Architecture: " stringByAppendingString:arch]];return [[lines componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
 }
 NSData *TMCDebPackage(NSData *dylib, NSString *name, NSString *bundleID, NSError **error) {return TMCDebPackageForScheme(dylib,name,bundleID,@"rootless",error);}
 NSData *TMCDebPackageForScheme(NSData *dylib, NSString *name, NSString *bundleID,NSString *scheme, NSError **error) {return TMCDebPackageForProject(dylib,name,bundleID,scheme,nil,@{},error);}
 NSData *TMCDebPackageForProject(NSData *dylib, NSString *name, NSString *bundleID,NSString *scheme, NSString *root, NSDictionary *config, NSError **error) {
     NSString *control = [NSString stringWithFormat:@"Package: local.mobilecompiler.%@\nName: %@\nVersion: 1.0.0\nArchitecture: iphoneos-arm64\nMaintainer: Mobile Compiler\nSection: Tweaks\nDepends: mobilesubstrate, firmware (>= 15.0)\nDescription: Built locally by Mobile Compiler\n", name.lowercaseString, name];
-    NSDictionary *filter = @{@"Filter": @{@"براندلز": @[bundleID ?: @"com.example.target"]}};
+    NSDictionary *filter = @{@"Filter": @{@"Bundles": @[bundleID ?: @"com.example.target"]}};
     NSData *plist = [NSPropertyListSerialization dataWithPropertyList:filter format:NSPropertyListXMLFormat_v1_0 options:0 error:error];
     return TMCDebPackageWithResources(dylib, name, plist, TMCControlForScheme(control,scheme), root, scheme, config, error);
 }
