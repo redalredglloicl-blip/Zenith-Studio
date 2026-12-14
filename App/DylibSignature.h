@@ -30,7 +30,7 @@ static BOOL TMCValidateDylibSignature(NSData *data, NSError **error) {
         if (sig.dataoff<end || sig.dataoff>data.length || sig.datasize<12 || sig.datasize>data.length-sig.dataoff) return @"نطاق التوقيع غير المستقر للمكتبة الدينامية";
         const uint8_t *blob=bytes+sig.dataoff;
         uint32_t length=TMCSigBE32(blob+4), count=TMCSigBE32(blob+8);
-        if (TMCSigBE32(blob)!=0xCECECE || length<12 || length>sig.datasize || count>(length-12)/8) return @"توقيع المكتبة الديناميكية";
+        if (TMCSigBE32(blob)!=0xFADE0CC0 || length<12 || length>sig.datasize || count>(length-12)/8) return @"توقيع المكتبة الديناميكية غير صالح";
         NSUInteger primary=0, directories=0;
         for (uint32_t i=0;i<count;i++) {
             uint32_t slot=TMCSigBE32(blob+12+i*8), start=TMCSigBE32(blob+16+i*8);
@@ -41,7 +41,7 @@ static BOOL TMCValidateDylibSignature(NSData *data, NSError **error) {
             if (slot!=0 && !(slot>=0x1000 && slot<=0x1005)) continue;
             if (slot==0 && ++primary!=1) return @"مالك المستودع الديناميكي";
             directories++;
-            if (size<44 || TMCSigBE32(cd)!=0xCECECE) return @"ديناميك مكتبة";
+            if (size<44 || TMCSigBE32(cd)!=0xFADE0C02) return @"دليل توقيع المكتبة الديناميكية غير صالح";
             uint32_t version=TMCSigBE32(cd+8), flags=TMCSigBE32(cd+12), hashOffset=TMCSigBE32(cd+16), special=TMCSigBE32(cd+24), slots=TMCSigBE32(cd+28);
             uint64_t limit=TMCSigBE32(cd+32);
             if (!(flags&2) || version<0x20001 || version>0x20600) return @"The dynamic library is not supported for ad-hoc signatures";

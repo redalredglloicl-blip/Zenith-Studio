@@ -1,4 +1,30 @@
 #import "IPAProEditor.h"
+
+@interface IPAProTextView : UITextView
+@property(nonatomic,copy)void (^searchReplaceHandler)(void);
+@property(nonatomic,copy)void (^deleteAllHandler)(void);
+@end
+@implementation IPAProTextView
+-(void)copyAllText:(id)sender{if(self.text.length)UIPasteboard.generalPasteboard.string=self.text;}
+-(void)deleteAllText:(id)sender{if(self.deleteAllHandler)self.deleteAllHandler();}
+-(void)searchReplaceText:(id)sender{if(self.searchReplaceHandler)self.searchReplaceHandler();}
+-(BOOL)canPerformAction:(SEL)action withSender:(id)sender{
+ if(action==@selector(copyAllText:))return self.text.length>0;
+ if(action==@selector(deleteAllText:))return self.editable&&self.text.length>0;
+ if(action==@selector(searchReplaceText:))return self.searchReplaceHandler!=nil;
+ return [super canPerformAction:action withSender:sender];
+}
+-(void)buildMenuWithBuilder:(id<UIMenuBuilder>)builder{
+ [super buildMenuWithBuilder:builder];
+ UICommand *copyAll=[UICommand commandWithTitle:@"نسخ الكل" image:[UIImage systemImageNamed:@"doc.on.doc"] action:@selector(copyAllText:) propertyList:nil];
+ UICommand *selectAll=[UICommand commandWithTitle:@"تحديد الكل" image:[UIImage systemImageNamed:@"selection.pin.in.out"] action:@selector(selectAll:) propertyList:nil];
+ UICommand *search=[UICommand commandWithTitle:@"بحث واستبدال" image:[UIImage systemImageNamed:@"magnifyingglass"] action:@selector(searchReplaceText:) propertyList:nil];
+ UICommand *deleteAll=[UICommand commandWithTitle:@"حذف الكل" image:[UIImage systemImageNamed:@"trash"] action:@selector(deleteAllText:) propertyList:nil];
+ deleteAll.attributes=UIMenuElementAttributesDestructive;
+ UIMenu *menu=[UIMenu menuWithTitle:@"" image:nil identifier:@"zenith.editor.all" options:UIMenuOptionsDisplayInline children:@[copyAll,selectAll,search,deleteAll]];
+ [builder insertChildMenu:menu atStartOfMenuForIdentifier:UIMenuMain];
+}
+@end
 @interface IPAProEditorViewController () <UITextViewDelegate,UITextFieldDelegate>
 @property(nonatomic)UITextView *editor;
 @property(nonatomic)UITextView *gutter;
@@ -8,7 +34,7 @@
 @property(nonatomic)UITextField *replaceField;
 @property(nonatomic)UILabel *countLabel;
 @property(nonatomic)UILabel *statusLabel;
-@property(nonatomic)BOOL dirty;
+@property(nonatomic,readwrite)BOOL dirty;
 @property(nonatomic)BOOL wrap;
 @property(nonatomic)BOOL searchVisible;
 @property(nonatomic)CGFloat fontSize;
@@ -23,7 +49,7 @@
 -(void)viewDidLoad{[super viewDidLoad];self.title=self.filePath.lastPathComponent;self.view.backgroundColor=[UIColor colorWithWhite:0.07 alpha:1];self.view.semanticContentAttribute=UISemanticContentAttributeForceRightToLeft;
  self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"حفظ" style:UIBarButtonItemStyleDone target:self action:@selector(saveFile)];
  self.toolbar=[UIScrollView new];self.toolbar.showsHorizontalScrollIndicator=NO;self.toolbar.backgroundColor=[UIColor colorWithWhite:0.13 alpha:1];[self.view addSubview:self.toolbar];
- NSArray *titles=@[@"بحث",@"الكل",@"نسخ",@"قص",@"لصق",@"حذف",@"تراجع",@"إعادة",@"سطر",@"تعليق",@"تكرار سطر",@"حذف سطر",@"نقل لأعلى",@"نقل لأسفل",@"إزاحة",@"إلغاء إزاحة",@"مقتطفات",@"بحث المشروع",@"خط +",@"خط −",@"التفاف",@"إعادة تسمية",@"مشاركة"];
+ NSArray *titles=@[@"بحث",@"الكل",@"نسخ",@"قص",@"لصق",@"حذف",@"تراجع",@"إعادة",@"سطر",@"تعليق",@"تكرار سطر",@"حذف سطر",@"نقل لأعلى",@"نقل لأسفل",@"إزاحة",@"إلغاء إزاحة",@"مقتطفات",@"بحث المشروع",@"خط +",@"خط −",@"التفاف",@"إعادة تسمية",@"مشاركة",@"نسخ الكل",@"حذف الكل"];
  CGFloat x=8;for(NSUInteger i=0;i<titles.count;i++){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];b.tag=i+1;[b setTitle:titles[i] forState:UIControlStateNormal];b.titleLabel.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];b.tintColor=UIColor.secondaryLabelColor;b.backgroundColor=[UIColor colorWithWhite:0.2 alpha:1];b.layer.cornerRadius=8;[b sizeToFit];CGRect f=b.frame;f.origin=CGPointMake(x,6);f.size.width+=18;f.size.height=34;b.frame=f;x+=f.size.width+8;[b addTarget:self action:@selector(toolTapped:) forControlEvents:UIControlEventTouchUpInside];[self.toolbar addSubview:b];}
  self.toolbar.contentSize=CGSizeMake(x,46);
  self.searchBar=[UIView new];self.searchBar.backgroundColor=[UIColor colorWithWhite:0.13 alpha:1];self.searchBar.hidden=YES;[self.view addSubview:self.searchBar];
@@ -33,7 +59,7 @@
  NSArray *searchTitles=@[@"السابق",@"التالي",@"استبدال",@"الكل"];
  for(NSUInteger i=0;i<searchTitles.count;i++){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];b.tag=101+i;[b setTitle:searchTitles[i] forState:UIControlStateNormal];b.tintColor=UIColor.secondaryLabelColor;[b addTarget:self action:@selector(searchTapped:) forControlEvents:UIControlEventTouchUpInside];[self.searchBar addSubview:b];}
  self.gutter=[UITextView new];self.gutter.editable=NO;self.gutter.selectable=NO;self.gutter.scrollEnabled=YES;self.gutter.backgroundColor=[UIColor colorWithWhite:0.1 alpha:1];self.gutter.textColor=UIColor.grayColor;self.gutter.textAlignment=NSTextAlignmentRight;self.gutter.semanticContentAttribute=UISemanticContentAttributeForceLeftToRight;[self.view addSubview:self.gutter];
- self.editor=[UITextView new];self.editor.delegate=self;self.editor.backgroundColor=[UIColor colorWithWhite:0.07 alpha:1];self.editor.textColor=UIColor.whiteColor;self.editor.tintColor=UIColor.secondaryLabelColor;self.editor.semanticContentAttribute=UISemanticContentAttributeForceLeftToRight;self.editor.autocorrectionType=UITextAutocorrectionTypeNo;self.editor.autocapitalizationType=UITextAutocapitalizationTypeNone;self.editor.smartQuotesType=UITextSmartQuotesTypeNo;self.editor.smartDashesType=UITextSmartDashesTypeNo;self.editor.keyboardDismissMode=UIScrollViewKeyboardDismissModeInteractive;self.editor.alwaysBounceVertical=YES;[self.view addSubview:self.editor];
+ self.editor=[IPAProTextView new];self.editor.delegate=self;__weak typeof(self) weakSelf=self;((IPAProTextView *)self.editor).searchReplaceHandler=^{[weakSelf showSearch];};((IPAProTextView *)self.editor).deleteAllHandler=^{[weakSelf confirmDeleteAll];};self.editor.backgroundColor=[UIColor colorWithWhite:0.07 alpha:1];self.editor.textColor=UIColor.whiteColor;self.editor.tintColor=UIColor.secondaryLabelColor;self.editor.semanticContentAttribute=UISemanticContentAttributeForceLeftToRight;self.editor.autocorrectionType=UITextAutocorrectionTypeNo;self.editor.autocapitalizationType=UITextAutocapitalizationTypeNone;self.editor.smartQuotesType=UITextSmartQuotesTypeNo;self.editor.smartDashesType=UITextSmartDashesTypeNo;self.editor.keyboardDismissMode=UIScrollViewKeyboardDismissModeInteractive;self.editor.alwaysBounceVertical=YES;[self.view addSubview:self.editor];
  self.statusLabel=[UILabel new];self.statusLabel.backgroundColor=[UIColor colorWithWhite:0.13 alpha:1];self.statusLabel.textColor=UIColor.whiteColor;self.statusLabel.font=[UIFont systemFontOfSize:13];self.statusLabel.textAlignment=NSTextAlignmentCenter;[self.view addSubview:self.statusLabel];
  [self installSymbolBar];[self applyFont];
  NSError *error=nil;NSString *text=[NSString stringWithContentsOfFile:self.filePath encoding:NSUTF8StringEncoding error:&error];
@@ -41,15 +67,15 @@
  self.editor.text=text;self.dirty=NO;[self refreshAll];
 }
 -(UITextField *)makeField:(NSString *)placeholder{UITextField *f=[UITextField new];f.placeholder=placeholder;f.textColor=UIColor.whiteColor;f.backgroundColor=[UIColor colorWithWhite:0.2 alpha:1];f.layer.cornerRadius=8;f.delegate=self;f.autocorrectionType=UITextAutocorrectionTypeNo;f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.returnKeyType=UIReturnKeySearch;[f addTarget:self action:@selector(searchChanged) forControlEvents:UIControlEventEditingChanged];return f;}
--(void)viewDidLayoutSubviews{[super viewDidLayoutSubviews];CGRect safe=self.view.safeAreaLayoutGuide.layoutFrame;CGFloat w=self.view.bounds.size.width;
- self.toolbar.frame=CGRectMake(0,safe.origin.y,w,46);
- CGFloat searchHeight=self.searchVisible?92:0;self.searchBar.frame=CGRectMake(0,safe.origin.y+46,w,searchHeight);
+-(void)viewDidLayoutSubviews{[super viewDidLayoutSubviews];CGRect safe=self.view.safeAreaLayoutGuide.layoutFrame;CGFloat w=self.view.bounds.size.width;CGFloat layoutTop=self.embedded?0:safe.origin.y;CGFloat layoutBottom=self.embedded?self.view.bounds.size.height:safe.origin.y+safe.size.height;
+ self.toolbar.frame=CGRectMake(0,layoutTop,w,46);
+ CGFloat searchHeight=self.searchVisible?92:0;self.searchBar.frame=CGRectMake(0,layoutTop+46,w,searchHeight);
  if(self.searchVisible){self.searchField.frame=CGRectMake(8,6,w-16,38);self.replaceField.frame=CGRectMake(8,50,w*0.52,38);self.countLabel.frame=CGRectMake(w*0.52+12,50,58,38);
   CGFloat bx=w*0.52+74;for(UIView *v in self.searchBar.subviews)if([v isKindOfClass:UIButton.class]){v.frame=CGRectMake(bx,50,52,38);bx+=54;}}
- CGFloat top=safe.origin.y+46+searchHeight;CGFloat bottom=safe.origin.y+safe.size.height-30;
+ CGFloat top=layoutTop+46+searchHeight;CGFloat bottom=layoutBottom-30;
  self.gutter.frame=CGRectMake(0,top,46,bottom-top);self.editor.frame=CGRectMake(46,top,w-46,bottom-top);
  self.statusLabel.frame=CGRectMake(0,bottom,w,30);}
--(void)viewWillDisappear:(BOOL)animated{[super viewWillDisappear:animated];if(self.dirty)[self saveFile];}
+-(void)viewWillDisappear:(BOOL)animated{[super viewWillDisappear:animated];if(self.dirty&&!self.embedded)[self saveFile];}
 -(void)installSymbolBar{UILabel *hint=nil;(void)hint;UIScrollView *bar=[[UIScrollView alloc] initWithFrame:CGRectMake(0,0,self.view.bounds.size.width,44)];bar.backgroundColor=[UIColor colorWithWhite:0.16 alpha:1];bar.showsHorizontalScrollIndicator=NO;
  NSArray *symbols=@[@"{",@"}",@"[",@"]",@"(",@")",@"@",@"\"",@"'",@";",@":",@"=",@"<",@">",@"/",@"*",@"+",@"-",@"_",@".",@",",@"#",@"$",@"%",@"&",@"|",@"!",@"?",@"\\"];
  CGFloat x=6;for(NSString *s in symbols){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];[b setTitle:s forState:UIControlStateNormal];b.titleLabel.font=[UIFont monospacedSystemFontOfSize:17 weight:UIFontWeightMedium];b.tintColor=UIColor.whiteColor;b.backgroundColor=[UIColor colorWithWhite:0.25 alpha:1];b.layer.cornerRadius=7;b.frame=CGRectMake(x,5,38,34);x+=44;[b addTarget:self action:@selector(symbolTapped:) forControlEvents:UIControlEventTouchUpInside];[bar addSubview:b];}
@@ -62,7 +88,7 @@
 -(void)updateGutter{NSUInteger lines=[self.editor.text componentsSeparatedByString:@"\n"].count;NSMutableString *numbers=[NSMutableString string];for(NSUInteger i=1;i<=lines;i++)[numbers appendFormat:@"%lu\n",(unsigned long)i];self.gutter.text=numbers;self.gutter.font=self.editor.font;self.gutter.contentOffset=CGPointMake(0,self.editor.contentOffset.y);}
 -(void)updateStatus{NSRange sel=self.editor.selectedRange;NSString *before=sel.location<=self.editor.text.length?[self.editor.text substringToIndex:sel.location]:@"";NSArray *parts=[before componentsSeparatedByString:@"\n"];NSUInteger line=parts.count;NSUInteger column=[parts.lastObject length]+1;
  self.statusLabel.text=[NSString stringWithFormat:@"السطر %lu، العمود %lu • %@",(unsigned long)line,(unsigned long)column,self.dirty?@"غير محفوظ":@"محفوظ"];
- self.title=[NSString stringWithFormat:@"%@%@",self.filePath.lastPathComponent,self.dirty?@" •":@""];}
+ if(!self.embedded)self.title=[NSString stringWithFormat:@"%@%@",self.filePath.lastPathComponent,self.dirty?@" •":@""];}
 -(void)highlight{NSString *text=self.editor.text?:@"";if(text.length>250000)return;NSRange sel=self.editor.selectedRange;CGPoint offset=self.editor.contentOffset;
  NSMutableAttributedString *attr=[[NSMutableAttributedString alloc] initWithString:text attributes:@{NSFontAttributeName:self.editor.font?:[UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular],NSForegroundColorAttributeName:UIColor.whiteColor}];
  NSString *language=self.filePath.pathExtension.lowercaseString;
@@ -121,8 +147,8 @@
 -(void)replaceRange:(NSRange)range withText:(NSString *)text{[self pushUndo];NSMutableString *all=[self.editor.text mutableCopy];[all replaceCharactersInRange:range withString:text];self.editor.text=all;self.editor.selectedRange=NSMakeRange(range.location+text.length,0);self.dirty=YES;[self refreshAll];[self searchChanged];}
 -(void)insertText:(NSString *)text{[self replaceRange:self.editor.selectedRange withText:text];}
 -(NSRange)currentLineRange{NSString *text=self.editor.text;NSUInteger loc=MIN(self.editor.selectedRange.location,text.length);return [text lineRangeForRange:NSMakeRange(loc,0)];}
--(void)saveFile{NSError *error=nil;BOOL ok=[self.editor.text writeToFile:self.filePath atomically:YES encoding:NSUTF8StringEncoding error:&error];
- if(ok){self.dirty=NO;[self updateStatus];}else{[self showAlert:@"تعذر الحفظ" message:error.localizedDescription?:@"حدث خطأ أثناء حفظ الملف."];}}
+-(BOOL)saveFile{if(!self.dirty)return YES;NSError *error=nil;BOOL ok=[self.editor.text writeToFile:self.filePath atomically:YES encoding:NSUTF8StringEncoding error:&error];
+ if(ok){self.dirty=NO;[self updateStatus];}else{[self showAlert:@"تعذر الحفظ" message:error.localizedDescription?:@"حدث خطأ أثناء حفظ الملف."];}return ok;}
 -(void)showAlert:(NSString *)title message:(NSString *)message{UIAlertController *alert=[UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];[alert addAction:[UIAlertAction actionWithTitle:@"حسناً" style:UIAlertActionStyleDefault handler:nil]];[self presentViewController:alert animated:YES completion:nil];}
 -(void)toolTapped:(UIButton *)sender{NSRange sel=self.editor.selectedRange;NSString *text=self.editor.text;
  switch(sender.tag){
@@ -149,6 +175,8 @@
   case 21:self.wrap=!self.wrap;self.editor.textContainer.lineBreakMode=self.wrap?NSLineBreakByWordWrapping:NSLineBreakByClipping;self.editor.textContainer.widthTracksTextView=self.wrap;self.editor.textContainer.size=CGSizeMake(self.wrap?self.editor.bounds.size.width:10000,CGFLOAT_MAX);[self showAlert:@"التفاف الأسطر" message:self.wrap?@"تم تفعيل التفاف الأسطر.":@"تم إيقاف التفاف الأسطر."];break;
   case 22:[self askRename];break;
   case 23:{if(self.dirty)[self saveFile];UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:self.filePath]] applicationActivities:nil];share.popoverPresentationController.sourceView=sender;[self presentViewController:share animated:YES completion:nil];}break;
+  case 24:if(text.length)UIPasteboard.generalPasteboard.string=text;break;
+  case 25:[self confirmDeleteAll];break;
  }}
 -(void)toggleComment{NSRange lineRange=[self currentLineRange];NSString *content=[self.editor.text substringWithRange:lineRange];NSString *trimmed=[content stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];if([trimmed hasPrefix:@"//"]){NSRange r=[content rangeOfString:@"//"];NSMutableString *changed=[content mutableCopy];[changed deleteCharactersInRange:NSMakeRange(r.location,2)];[self replaceRange:lineRange withText:changed];}else{[self replaceRange:NSMakeRange(lineRange.location,0) withText:@"// "];}}
 -(void)moveLineUp:(BOOL)up{NSString *text=self.editor.text;NSRange line=[self currentLineRange];
@@ -183,7 +211,7 @@
   if(!name.length||[name containsString:@"/"]||[name isEqual:@"."]||[name isEqual:@".."]){[self showAlert:@"اسم غير صالح" message:@"أدخل اسم ملف صحيحاً دون مسار."];return;}
   if(self.dirty)[self saveFile];NSString *destination=[self.filePath.stringByDeletingLastPathComponent stringByAppendingPathComponent:name];
   NSError *error=nil;if([NSFileManager.defaultManager fileExistsAtPath:destination]||![NSFileManager.defaultManager moveItemAtPath:self.filePath toPath:destination error:&error]){[self showAlert:@"تعذرت إعادة التسمية" message:error.localizedDescription?:@"يوجد ملف بهذا الاسم."];return;}
-  self.filePath=destination;[self updateStatus];}]];
+  self.filePath=destination;[self updateStatus];if(self.onFileRenamed)self.onFileRenamed(destination);}]];
  [self presentViewController:alert animated:YES completion:nil];}
 -(void)askProjectSearch{UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"بحث في المشروع" message:nil preferredStyle:UIAlertControllerStyleAlert];
  [alert addTextFieldWithConfigurationHandler:^(UITextField *field){field.placeholder=@"نص البحث";}];
@@ -192,8 +220,8 @@
  [self presentViewController:alert animated:YES completion:nil];}
 -(void)projectSearch:(NSString *)query{query=[query stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];if(!query.length||!self.projectPath.length)return;
  NSMutableArray *results=[NSMutableArray array];NSFileManager *fm=NSFileManager.defaultManager;NSDirectoryEnumerator *en=[fm enumeratorAtPath:self.projectPath];NSString *relative;
- while((relative=[en nextObject])&&results.count<50){NSArray *parts=relative.pathComponents;BOOL skip=NO;for(NSString *part in parts)if([part isEqual:@"Output"]||[part isEqual:@".ipa-build"]||[part hasPrefix:@"."])skip=YES;if(skip){[en skipDescendants];continue;}
-  if(![@[@"m",@"mm",@"h",@"c",@"cpp",@"json",@"plist",@"txt",@"swift"] containsObject:relative.pathExtension.lowercaseString])continue;
+ while((relative=[en nextObject])&&results.count<50){NSArray *parts=relative.pathComponents;BOOL skip=NO;for(NSString *part in parts)if([part isEqual:@"Output"]||[part isEqual:@".ipa-build"]||[part isEqual:@".git"]||[part hasPrefix:@"."])skip=YES;if(skip){[en skipDescendants];continue;}
+  if(![@[@"m",@"mm",@"h",@"hpp",@"c",@"cpp",@"cc",@"cxx",@"cp",@"c++",@"x",@"xm",@"json",@"plist",@"txt",@"swift",@"dart",@"js",@"mjs",@"html",@"css"] containsObject:relative.pathExtension.lowercaseString])continue;
   NSString *full=[self.projectPath stringByAppendingPathComponent:relative];NSString *content=[NSString stringWithContentsOfFile:full encoding:NSUTF8StringEncoding error:nil];if(!content)continue;
   NSArray *lines=[content componentsSeparatedByString:@"\n"];
   for(NSUInteger i=0;i<lines.count&&results.count<50;i++)if([lines[i] rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound)[results addObject:@{@"path":full,@"relative":relative,@"line":@(i+1)}];}
@@ -236,7 +264,24 @@
   else [self replaceRange:range withText:[NSString stringWithFormat:@"\n%@%@",indent,[before isEqual:@"{"]?@"    ":@""]];
   return NO;}
  return YES;}
--(void)textViewDidChange:(UITextView *)textView{self.dirty=YES;[self refreshAll];[self searchChanged];}
+-(void)textViewDidChange:(UITextView *)textView{self.dirty=YES;[self refreshAll];[self searchChanged];if(self.onTextChanged)self.onTextChanged();}
 -(void)textViewDidChangeSelection:(UITextView *)textView{[self updateStatus];}
 -(void)scrollViewDidScroll:(UIScrollView *)scrollView{if(scrollView==self.editor)self.gutter.contentOffset=CGPointMake(0,scrollView.contentOffset.y);}
+
+-(void)confirmDeleteAll{if(!self.editor.text.length)return;UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"حذف الكل" message:@"سيُحذف محتوى الملف كاملاً. يمكنك التراجع بعد الحذف." preferredStyle:UIAlertControllerStyleAlert];
+ [alert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
+ [alert addAction:[UIAlertAction actionWithTitle:@"حذف الكل" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){[self replaceRange:NSMakeRange(0,self.editor.text.length) withText:@""];if(self.onTextChanged)self.onTextChanged();[self.editor becomeFirstResponder];}]];
+ [self presentViewController:alert animated:YES completion:nil];}
+-(NSString *)currentText{if(!self.isViewLoaded)return [NSString stringWithContentsOfFile:self.filePath encoding:NSUTF8StringEncoding error:nil]?:@"";return self.editor.text?:@"";}
+-(void)replaceAllText:(NSString *)text{[self loadViewIfNeeded];[self replaceRange:NSMakeRange(0,self.editor.text.length) withText:text?:@""];if(self.onTextChanged)self.onTextChanged();}
+-(void)showSearch{[self loadViewIfNeeded];if(!self.searchVisible){self.searchVisible=YES;self.searchBar.hidden=NO;[self.view setNeedsLayout];[self.view layoutIfNeeded];}[self.searchField becomeFirstResponder];}
+-(void)focusEditor{[self loadViewIfNeeded];[self.editor becomeFirstResponder];}
+-(void)resignEditor{[self.view endEditing:YES];}
+-(BOOL)isEditing{return self.isViewLoaded&&self.editor.isFirstResponder;}
+-(void)setEditable:(BOOL)editable{[self loadViewIfNeeded];self.editor.editable=editable;}
+-(NSRange)selectedRange{return self.isViewLoaded?self.editor.selectedRange:NSMakeRange(0,0);}
+-(void)setSelectedRange:(NSRange)range{[self loadViewIfNeeded];NSUInteger location=MIN(range.location,self.editor.text.length);NSUInteger length=MIN(range.length,self.editor.text.length-location);self.editor.selectedRange=NSMakeRange(location,length);}
+-(CGPoint)scrollOffset{return self.isViewLoaded?self.editor.contentOffset:CGPointZero;}
+-(void)setScrollOffset:(CGPoint)offset{[self loadViewIfNeeded];[self.editor setContentOffset:offset animated:NO];}
+
 @end
