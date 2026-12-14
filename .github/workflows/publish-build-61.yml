@@ -1,0 +1,114 @@
+name: Publish build61 release
+
+on:
+  push:
+    branches:
+      - publish/build-61-944081c
+    paths:
+      - .github/workflows/publish-build-61.yml
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  SOURCE_RUN_ID: "49304885707"
+  EXPECTED_IPA_SIZE: "96179992"
+  EXPECTED_IPA_SHA256: ae568966f31d6c01e6199850a23a08a7b11effc6821ea3cdeb3d35de9f61e128
+  TARGET_COMMIT: 944081c2cfc4d23fd0cc7c1730bd52cb6cebb3a8
+  RELEASE_TAG: build-61-944081c
+
+jobs:
+  publish:
+    name: Publish verified build61 IPA
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download source IPA artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Zenith-Studio-ipa
+          path: source-artifact
+          run-id: ${{ env.SOURCE_RUN_ID }}
+          github-token: ${{ github.token }}
+
+      - name: Verify and stage IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t IPAS < <(find source-artifact -type f -name '*.ipa' -print)
+          if [ "${#IPAS[@]}" -ne 1 ]; then
+            echo "Expected exactly one IPA, found ${#IPAS[@]}" >&2
+            find source-artifact -maxdepth 3 -type f -print >&2
+            exit 1
+          fi
+          mkdir -p release-assets
+          cp "${IPAS[0]}" release-assets/Zenith-Studio.ipa
+          ACTUAL_SIZE="$(stat -c '%s' release-assets/Zenith-Studio.ipa)"
+          ACTUAL_SHA256="$(sha256sum release-assets/Zenith-Studio.ipa | awk '{print $1}')"
+          echo "IPA_SIZE=$ACTUAL_SIZE"
+          echo "IPA_SHA256=$ACTUAL_SHA256"
+          test "$ACTUAL_SIZE" = "$EXPECTED_IPA_SIZE"
+          test "$ACTUAL_SHA256" = "$EXPECTED_IPA_SHA256"
+          unzip -tq release-assets/Zenith-Studio.ipa >/dev/null
+          unzip -l release-assets/Zenith-Studio.ipa | grep -E 'Payload/[^/]+\.app/Info\.plist$' >/dev/null
+          printf '%s  %s\n' "$EXPECTED_IPA_SHA256" 'Zenith-Studio.ipa' > release-assets/Zenith-Studio.ipa.sha256
+
+      - name: Create public GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'EOF'
+          ## Zenith Studio — build61
+
+          - Source commit: `944081c2cfc4d23fd0cc7c1730bd52cb6cebb3a8`
+          - Source workflow run: https://github.com/redalredglloicl-blip/Zenith-Studio/actions/runs/49304885707
+          - IPA size: `96,179,992 bytes`
+          - IPA SHA-256: `ae568966f31d6c01e6199850a23a08a7b11effc6821ea3cdeb3d35de9f61e128`
+
+          Download `Zenith-Studio.ipa` below and verify it with `Zenith-Studio.ipa.sha256`.
+          EOF
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists" >&2
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" \
+            release-assets/Zenith-Studio.ipa \
+            release-assets/Zenith-Studio.ipa.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$TARGET_COMMIT" \
+            --title 'Zenith Studio build61 (944081c)' \
+            --notes-file release-notes.md \
+            --latest
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --latest
+
+      - name: Verify public release and direct IPA download
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          RELEASE_JSON="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG")"
+          test "$(jq -r '.draft' <<<"$RELEASE_JSON")" = 'false'
+          test "$(jq -r '.prerelease' <<<"$RELEASE_JSON")" = 'false'
+          test "$(jq -r '[.assets[] | select(.name == "Zenith-Studio.ipa")] | length' <<<"$RELEASE_JSON")" = '1'
+          test "$(jq -r '.assets[] | select(.name == "Zenith-Studio.ipa") | .size' <<<"$RELEASE_JSON")" = "$EXPECTED_IPA_SIZE"
+          test "$(jq -r '.assets[] | select(.name == "Zenith-Studio.ipa") | .digest' <<<"$RELEASE_JSON")" = "sha256:$EXPECTED_IPA_SHA256"
+          IPA_URL="$(jq -r '.assets[] | select(.name == "Zenith-Studio.ipa") | .browser_download_url' <<<"$RELEASE_JSON")"
+          RELEASE_URL="$(jq -r '.html_url' <<<"$RELEASE_JSON")"
+          mkdir -p verified-download
+          curl --fail --location --retry 3 --output verified-download/Zenith-Studio.ipa "$IPA_URL"
+          test "$(stat -c '%s' verified-download/Zenith-Studio.ipa)" = "$EXPECTED_IPA_SIZE"
+          echo "$EXPECTED_IPA_SHA256  verified-download/Zenith-Studio.ipa" | sha256sum --check --strict
+          {
+            echo '## Published build61 release'
+            echo
+            echo "- Release: $RELEASE_URL"
+            echo "- Direct IPA: $IPA_URL"
+            echo "- Size: $EXPECTED_IPA_SIZE bytes"
+            echo "- SHA-256: \`$EXPECTED_IPA_SHA256\`"
+            echo '- Draft: false'
+            echo '- Prerelease: false'
+          } >> "$GITHUB_STEP_SUMMARY"
