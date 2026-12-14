@@ -6,6 +6,7 @@ import pathlib
 import plistlib
 import shutil
 import subprocess
+import sys
 import zipfile
 import hashlib
 import json
@@ -293,7 +294,16 @@ if args.simulator:
         'keychain-access-groups': ['TMCLOCAL01.' + args.bundle_id],
     }))
     cmd.extend(['-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__entitlements', '-Xlinker', str(simulated)])
-subprocess.run(cmd, check=True)
+compile_result = subprocess.run(cmd, capture_output=True, text=True)
+if compile_result.stdout:
+    print(compile_result.stdout, end='')
+if compile_result.stderr:
+    print(compile_result.stderr, end='', file=sys.stderr)
+if compile_result.returncode:
+    for line in (compile_result.stdout + compile_result.stderr).splitlines():
+        if 'error:' in line or 'Undefined symbols' in line or line.startswith('ld:'):
+            print('::error::' + line.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'), flush=True)
+    raise SystemExit(compile_result.returncode)
 for name in names:
     subprocess.run(['codesign', '--force', '--sign', args.identity, str(frameworks / (name + '.framework'))], check=True)
 # Share Extension passes copied files through an explicitly entitled App Group.
