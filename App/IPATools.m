@@ -1014,7 +1014,7 @@ typedef NS_ENUM(NSInteger, ZSIPPickerMode) {
     NSMutableArray<UTType *> *types = [NSMutableArray array];
     UTType *ipaType = [UTType typeWithIdentifier:@"com.apple.itunes.ipa"];
     if (ipaType) [types addObject:ipaType];
-    [types addObject:UTTypeZip];
+    [types addObject:UTTypeZIP];
     [types addObject:UTTypeData];
     UIDocumentPickerViewController *picker =
         [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
