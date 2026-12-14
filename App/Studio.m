@@ -1,5 +1,6 @@
 #import "DocumentPresentation.h"
 #import "IPAStudio.h"
+#import "IPATools.h"
 #import "IPAProEditor.h"
 #import "Terminal/Sandbox/ZSTerminalISHHub.h"
 #import "ArchiveImport.h"
@@ -1306,7 +1307,7 @@ static void OpenLinuxProjectTerminal(UIViewController *host,NSString *root){
 UIViewController *TMCStudioRoot(void) {
  TFStudioTabs *tabs=[TFStudioTabs new];TFWorkspaceListNavigation *projects=[[TFWorkspaceListNavigation alloc] initWithRootViewController:[[StudioHome alloc] initWithStyle:UITableViewStyleGrouped]];
  TMCNavigationController *settings=[[TMCNavigationController alloc] initWithRootViewController:[[StudioSettings alloc] initWithStyle:UITableViewStyleInsetGrouped]];
- [projects.topViewController loadViewIfNeeded];[settings.topViewController loadViewIfNeeded];projects.tabBarItem=[[UITabBarItem alloc] initWithTitle:@"بناء dylib" image:TabIcon(@"app",YES,NO) tag:0];settings.tabBarItem=[[UITabBarItem alloc] initWithTitle:@"الإعدادات" image:TabIcon(@"gearshape.fill",NO,NO) tag:2];TMCNavigationController *ipa=[[TMCNavigationController alloc]initWithRootViewController:TMCIPAStudioRoot()];ipa.tabBarItem=[[UITabBarItem alloc]initWithTitle:@"بناء IPA" image:TabIcon(@"hammer.fill",NO,NO) tag:1];tabs.viewControllers=@[projects,ipa,settings];return tabs;
+ [projects.topViewController loadViewIfNeeded];[settings.topViewController loadViewIfNeeded];projects.tabBarItem=[[UITabBarItem alloc] initWithTitle:@"بناء dylib" image:TabIcon(@"app",YES,NO) tag:0];settings.tabBarItem=[[UITabBarItem alloc] initWithTitle:@"الإعدادات" image:TabIcon(@"gearshape.fill",NO,NO) tag:3];TMCNavigationController *tools=[[TMCNavigationController alloc]initWithRootViewController:TMCIPAToolsRoot()];tools.tabBarItem=[[UITabBarItem alloc]initWithTitle:@"أدوات IPA" image:TabIcon(@"wrench.and.screwdriver.fill",NO,NO) tag:1];TMCNavigationController *ipa=[[TMCNavigationController alloc]initWithRootViewController:TMCIPAStudioRoot()];ipa.tabBarItem=[[UITabBarItem alloc]initWithTitle:@"بناء IPA" image:TabIcon(@"hammer.fill",NO,NO) tag:2];tabs.viewControllers=@[projects,tools,ipa,settings];return tabs;
 }
 UIViewController *TMCStudioHome(void){return [[StudioHome alloc] initWithStyle:UITableViewStyleGrouped];}
 #if TARGET_OS_SIMULATOR
