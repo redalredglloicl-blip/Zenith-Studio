@@ -82,7 +82,7 @@ static void Message(UIViewController *vc, NSString *title, NSString *text) { UIA
 @end
 static void ApplyTheme(UIViewController *vc) { if(![NSStringFromClass(vc.class) isEqual:@"StudioEditor"]){BOOL installed=NO;for(UIGestureRecognizer *gesture in vc.view.gestureRecognizers)if([gesture.name isEqual:@"TMCBlankKeyboardDismiss"])installed=YES;if(!installed){TMCBlankKeyboardDismiss *handler=[TMCBlankKeyboardDismiss shared];UITapGestureRecognizer *tap=[[UITapGestureRecognizer alloc] initWithTarget:handler action:@selector(tap:)];tap.name=@"TMCBlankKeyboardDismiss";tap.delegate=handler;tap.cancelsTouchesInView=NO;[vc.view addGestureRecognizer:tap];}}UIUserInterfaceStyle style=UIUserInterfaceStyleDark;vc.view.window.overrideUserInterfaceStyle=style;if(vc.overrideUserInterfaceStyle!=style)vc.overrideUserInterfaceStyle=style;if(vc.navigationController.overrideUserInterfaceStyle!=style)vc.navigationController.overrideUserInterfaceStyle=style; }
 static UILabel *Label(NSString *t, CGFloat size, BOOL bold) { UILabel *l=[UILabel new]; l.text=t; l.font=[UIFont systemFontOfSize:size weight:bold?UIFontWeightSemibold:UIFontWeightRegular]; l.numberOfLines=0; return l; }
-static UIButton *Button(NSString *t, NSString *symbol, id target, SEL action, BOOL primary) { UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem]; UIButtonConfiguration *c=TMCButtonConfiguration(primary); c.title=t; c.image=[UIImage systemImageNamed:symbol]; c.imagePadding=10; c.cornerStyle=UIButtonConfigurationCornerStyleLarge; c.contentInsets=NSDirectionalEdgeInsetsMake(17,18,17,18); c.baseBackgroundColor=primary?PrimaryTint():UIColor.secondarySystemBackgroundColor; c.baseForegroundColor=primary?[UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t){return t.userInterfaceStyle==UIUserInterfaceStyleDark?UIColor.blackColor:UIColor.whiteColor;}]:UIColor.labelColor; b.configuration=c; [b addTarget:target action:action forControlEvents:UIControlEventTouchUpInside]; return b; }
+static UIButton *Button(NSString *t, NSString *symbol, id target, SEL action, BOOL primary) { UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem]; UIButtonConfiguration *c=TMCButtonConfiguration(primary); c.title=ZSStudioLocalized(t); c.image=[UIImage systemImageNamed:symbol]; c.imagePadding=10; c.cornerStyle=UIButtonConfigurationCornerStyleLarge; c.contentInsets=NSDirectionalEdgeInsetsMake(17,18,17,18); c.baseBackgroundColor=primary?PrimaryTint():UIColor.secondarySystemBackgroundColor; c.baseForegroundColor=primary?[UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t){return t.userInterfaceStyle==UIUserInterfaceStyleDark?UIColor.blackColor:UIColor.whiteColor;}]:UIColor.labelColor; b.configuration=c; [b addTarget:target action:action forControlEvents:UIControlEventTouchUpInside]; return b; }
 static UIStackView *Stack(UIView *parent) { UIStackView *s=[UIStackView new]; s.axis=UILayoutConstraintAxisVertical;s.spacing=16;s.translatesAutoresizingMaskIntoConstraints=NO;[parent addSubview:s]; return s; }
 static UIVisualEffectView *Glass(void) {UIVisualEffect *effect=TMCGlassEffect(NO);UIVisualEffectView *v=[[UIVisualEffectView alloc] initWithEffect:effect];v.layer.cornerRadius=22;v.clipsToBounds=YES;if(!effect)v.backgroundColor=UIColor.secondarySystemBackgroundColor;return v;}
 static void RecordRecent(NSString *p) { NSMutableArray *a=[[NSUserDefaults.standardUserDefaults arrayForKey:@"StudioRecent"] mutableCopy]?:[NSMutableArray new];[a removeObject:p.lastPathComponent];[a insertObject:p.lastPathComponent atIndex:0];if(a.count>20)[a removeObjectsInRange:NSMakeRange(20,a.count-20)];[NSUserDefaults.standardUserDefaults setObject:a forKey:@"StudioRecent"]; }
@@ -1084,6 +1084,7 @@ static void OpenLinuxProjectTerminal(UIViewController *host,NSString *root){
 @property NSUInteger generation;
 @property NSNumber *nextOffset;
 @property BOOL loadingMore;
+@property BOOL searchFiltered;
 @end
 @implementation StudioDylibAnalysis
 - (void)viewDidLoad {
@@ -1363,13 +1364,16 @@ static void OpenLinuxProjectTerminal(UIViewController *host,NSString *root){
    [UIAction actionWithTitle:@"مشاركة التقرير" image:[UIImage systemImageNamed:@"square.and.arrow.up"] identifier:nil handler:^(__unused UIAction *action){[weakSelf share];}],
   ]];}];
 }
-- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText { [self refreshVisible]; }
-- (void)searchBarCancelButtonClicked:(UISearchBar *)searchBar { searchBar.text=@"";[searchBar resignFirstResponder];[self refreshVisible]; }
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+ if(!searchText.length&&self.searchFiltered&&self.binaryData){self.searchFiltered=NO;[self runAnalysis:self.action];return;}
+ [self refreshVisible];
+}
+- (void)searchBarCancelButtonClicked:(UISearchBar *)searchBar { searchBar.text=@"";[searchBar resignFirstResponder];if(self.searchFiltered&&self.binaryData){self.searchFiltered=NO;[self runAnalysis:self.action];}else[self refreshVisible]; }
 - (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
  [searchBar resignFirstResponder];
  // Single-category lists re-query the parser so matches beyond the loaded
  // page are found; the comprehensive view filters what is already loaded.
- if(self.binaryData&&[@[@"symbols",@"strings",@"functions",@"disassemble"] containsObject:self.action])[self runAnalysis:self.action];
+ if(self.binaryData&&[@[@"symbols",@"strings",@"functions",@"disassemble"] containsObject:self.action]){self.searchFiltered=searchBar.text.length>0;[self runAnalysis:self.action];}
  else [self refreshVisible];
 }
 - (void)share {
@@ -1426,7 +1430,8 @@ static void OpenLinuxProjectTerminal(UIViewController *host,NSString *root){
 - (void)toggleProject:(NSString *)path{NSMutableSet *items=[self.selectedProjects mutableCopy]?:[NSMutableSet new];if([items containsObject:path])[items removeObject:path];else[items addObject:path];self.selectedProjects=items;[self updateProjectActions];[self.tableView reloadData];}
 - (void)selectAllProjects{self.selectedProjects=[NSSet setWithArray:self.visibleProjects];[self updateProjectActions];[self.tableView reloadData];}
 - (void)deleteSelectedProjects{if(!self.selectionMode||!self.selectedProjects.count)return;NSArray *paths=self.selectedProjects.allObjects;UIAlertController *a=[UIAlertController alertControllerWithTitle:@"حذف المشاريع المحددة" message:[NSString stringWithFormat:@"سيُنقل %lu مشروعاً إلى المهملات.",(unsigned long)paths.count] preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];[a addAction:[UIAlertAction actionWithTitle:@"حذف" style:UIAlertActionStyleDefault handler:^(id action){for(NSString *path in paths)[self deleteProjectConfirmed:path];self.selectionMode=NO;self.selectedProjects=[NSSet set];[self reloadProjects];}]];[self presentViewController:a animated:YES completion:nil];}
-- (void)viewWillAppear:(BOOL)animated{[super viewWillAppear:animated];ApplyTheme(self);self.navigationController.toolbarHidden=YES;[self reloadProjects];}
+- (void)refreshHeaderButtons:(UIView *)view{for(UIView *subview in view.subviews){if([subview isKindOfClass:UIButton.class]){UIButton *button=(UIButton *)subview;if(button.configuration){UIButtonConfiguration *configuration=[button.configuration copy];configuration.title=ZSStudioLocalized(configuration.title);configuration.subtitle=ZSStudioLocalized(configuration.subtitle);button.configuration=configuration;}}[self refreshHeaderButtons:subview];}}
+- (void)viewWillAppear:(BOOL)animated{[super viewWillAppear:animated];ApplyTheme(self);self.navigationController.toolbarHidden=YES;[self refreshHeaderButtons:self.tableView.tableHeaderView];[self reloadProjects];}
 - (void)reloadProjects {
  NSUInteger generation=++self.reloadGeneration;dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
  NSMutableArray *a=[NSMutableArray new];NSFileManager *fm=NSFileManager.defaultManager;TMCPruneProjectTrash([Docs() stringByAppendingPathComponent:@".StudioTrash"],NSDate.date);

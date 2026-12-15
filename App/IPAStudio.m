@@ -1331,6 +1331,16 @@ static BOOL IPAEnsureKeyboardTemplate(NSString *projectPath, NSString **errorMes
         if (IPAIsNativeSourceExtension(relative.pathExtension.lowercaseString)) return YES;
     return IPAWriteTemplateFiles(projectPath, IPAKeyboardTemplateFiles(), errorMessage);
 }
+// Keyboard creation is by programming only: a Keyboard/ folder containing
+// native sources is the switch. No project-settings toggle exists.
+static BOOL IPAHasKeyboardSources(NSString *projectPath) {
+    NSString *keyboardDir = [projectPath stringByAppendingPathComponent:@"Keyboard"];
+    NSDirectoryEnumerator *enumerator = [NSFileManager.defaultManager enumeratorAtPath:keyboardDir];
+    NSString *relative = nil;
+    while ((relative = [enumerator nextObject]))
+        if (IPAIsNativeSourceExtension(relative.pathExtension)) return YES;
+    return NO;
+}
 static NSString *IPAKeyboardHostViewControllerSource(void) {
     return [@[
         @"#import \"ViewController.h\"",
@@ -1656,7 +1666,7 @@ static BOOL IPACreateProject(NSString *name, NSString *projectType, BOOL keyboar
     if ([fm fileExistsAtPath:path]) { *errorMessage = @"يوجد مشروع IPA بهذا الاسم. اختر اسماً آخر."; return NO; }
     NSError *error = nil;
     if (![fm createDirectoryAtPath:[path stringByAppendingPathComponent:@"Resources"] withIntermediateDirectories:YES attributes:nil error:&error]) { *errorMessage = error.localizedDescription; return NO; }
-    NSDictionary *config = @{@"displayName": name, @"bundleID": @"com.example.myapp", @"version": @"1.0", @"build": @"1", @"minimumIOS": @"15.0", @"sdkVersion": @"16.4", @"frameworks": @"", @"libraries": @"", @"projectType": projectType ?: @"objc", @"keyboardEnabled": @(keyboardEnabled), @"keyboardName": name, @"keyboardRequestsOpenAccess": @NO, @"keyboardPrimaryLanguage": @"ar"};
+    NSDictionary *config = @{@"displayName": name, @"bundleID": @"com.example.myapp", @"version": @"1.0", @"build": @"1", @"minimumIOS": @"15.0", @"sdkVersion": @"16.4", @"frameworks": @"", @"libraries": @"", @"projectType": projectType ?: @"objc", @"keyboardName": name, @"keyboardRequestsOpenAccess": @NO, @"keyboardPrimaryLanguage": @"ar"};
     if (!IPAWriteConfig(path, config, &error)) { *errorMessage = error.localizedDescription; return NO; }
     if(!IPATemplateFiles(projectType,name).count){*errorMessage=@"نوع مشروع غير مدعوم.";return NO;} if(!IPAWriteTemplateFiles(path,IPATemplateFiles(projectType,name),errorMessage))return NO; if(keyboardEnabled){ if(!IPAEnsureKeyboardTemplate(path,errorMessage))return NO; if(!IPAWriteTemplateFiles(path,@{@"Sources/ViewController.m":IPAKeyboardHostViewControllerSource()},errorMessage))return NO; } *createdPath = path; return YES;
 }
@@ -1670,7 +1680,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     if (![@[@"objc", @"objcxx", @"c", @"cpp", @"javascript", @"swift", @"dart"] containsObject:projectType]) { *errorMessage = [NSString stringWithFormat:@"نوع مشروع IPA غير معروف: %@.", projectType]; return NO; }
     BOOL nativeSwiftToolchain = [projectType isEqual:@"swift"] && IPASwiftFrontendPath()!=nil;
     BOOL usesJavaScriptCoreHost = [@[@"javascript", @"dart"] containsObject:projectType] || ([projectType isEqual:@"swift"] && !nativeSwiftToolchain);
-    BOOL keyboardEnabled = [config[@"keyboardEnabled"] boolValue];
+    BOOL keyboardEnabled = IPAHasKeyboardSources(projectPath);
     NSString *displayName = IPAConfigString(config, @"displayName", projectPath.lastPathComponent);
     NSString *bundleID = IPAConfigString(config, @"bundleID", @"");
     NSString *version = IPAConfigString(config, @"version", @"1.0");
@@ -1847,8 +1857,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         log(sceneAware ? @"أُضيف SceneDelegate احتياطي لأن المشروع يستخدم المشاهد دون كلاس منفّذ قابل للكشف." : @"أُضيف دعم Scene lifecycle تلقائياً لأن المشروع لا يحتوي SceneDelegate.");
     }
     log([NSString stringWithFormat:@"بدء بناء IPA: %@ (%@)", displayName, bundleID]);
-    if (keyboardEnabled) log([NSString stringWithFormat:@"امتداد لوحة المفاتيح مفعّل: %@.keyboard — تنبيه: يستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع.", bundleID]);
-    else if ([fm fileExistsAtPath:[projectPath stringByAppendingPathComponent:@"Keyboard"]]) log(@"يوجد مجلد Keyboard لكن امتداد لوحة المفاتيح غير مفعّل في إعدادات المشروع، فلن يُبنى ولن يُضمّن.");
+    if (keyboardEnabled) log([NSString stringWithFormat:@"وُجدت شيفرة لوحة مفاتيح في مجلد Keyboard: %@.keyboard — تنبيه: يستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع.", bundleID]);
     log([NSString stringWithFormat:@"SceneDelegate داخل التطبيق: %@", sceneDelegateClass]);
     log([NSString stringWithFormat:@"عدد ملفات المصدر: %lu", (unsigned long)sources.count]); if (progress) progress(@"تجهيز SDK", 0.08);
     NSMutableArray *manualFrameworks = [NSMutableArray array];
@@ -2114,7 +2123,42 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
     else IPAShowAlert(self, @"تعذر الحفظ", error.localizedDescription ?: @"خطأ غير معروف");
 }
 @end
-@interface IPAFileListViewController : UITableViewController <UIDocumentPickerDelegate>
+@interface IPAImageViewController : UIViewController <UIScrollViewDelegate>
+@property (nonatomic, copy) NSString *filePath;
+@end
+@implementation IPAImageViewController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = self.filePath.lastPathComponent;
+    self.view.backgroundColor = UIColor.systemBackgroundColor;
+    UIImage *image = [UIImage imageWithContentsOfFile:self.filePath];
+    UIScrollView *scroll = [UIScrollView new];
+    scroll.delegate = self;
+    scroll.minimumZoomScale = 1.0;
+    scroll.maximumZoomScale = 6.0;
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:scroll];
+    UIImageView *imageView = [[UIImageView alloc] initWithImage:image];
+    imageView.contentMode = UIViewContentModeScaleAspectFit;
+    imageView.tag = 1;
+    imageView.translatesAutoresizingMaskIntoConstraints = NO;
+    [scroll addSubview:imageView];
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [imageView.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
+        [imageView.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
+        [imageView.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
+        [imageView.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
+        [imageView.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
+        [imageView.heightAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.heightAnchor]]];
+    if (!image) IPAShowAlert(self, @"صورة غير صالحة", @"تعذر قراءة هذه الصورة.");
+}
+- (UIView *)viewForZoomingInScrollView:(UIScrollView *)scrollView { return [scrollView viewWithTag:1]; }
+@end
+@interface IPAFileListViewController : UITableViewController <UIDocumentPickerDelegate, PHPickerViewControllerDelegate>
 { NSArray<NSString *> *_files; }
 @property (nonatomic, copy) NSString *projectPath;
 @property(nonatomic, copy) NSString *currentFolder;
@@ -2127,7 +2171,32 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 - (void)createEntryFolder:(BOOL)folder{UIAlertController *alert=[UIAlertController alertControllerWithTitle:folder?@"إنشاء مجلد":@"إنشاء ملف" message:@"اكتب الاسم داخل المجلد الحالي." preferredStyle:UIAlertControllerStyleAlert];[alert addTextFieldWithConfigurationHandler:^(UITextField *field){field.placeholder=folder?@"Sources":@"ViewController.m";field.autocapitalizationType=UITextAutocapitalizationTypeNone;}];__weak typeof(self) weakSelf=self;[alert addAction:[UIAlertAction actionWithTitle:@"إنشاء" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){NSString *name=[alert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];if(![weakSelf validEntryName:name]){IPAShowAlert(weakSelf,@"اسم غير صالح",@"استخدم اسماً واحداً بلا / أو رموز ممنوعة.");return;}NSString *path=[weakSelf pathForEntry:name];if([NSFileManager.defaultManager fileExistsAtPath:path]){IPAShowAlert(weakSelf,@"موجود مسبقاً",@"يوجد ملف أو مجلد بهذا الاسم.");return;}NSError *error=nil;BOOL ok=folder?[NSFileManager.defaultManager createDirectoryAtPath:path withIntermediateDirectories:NO attributes:nil error:&error]:[@"" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&error];if(!ok)IPAShowAlert(weakSelf,@"تعذر الإنشاء",error.localizedDescription?:@"");[weakSelf reload];}]];[alert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:alert animated:YES completion:nil];}
 - (void)createFile{ [self createEntryFolder:NO]; }
 - (void)createFolder{ [self createEntryFolder:YES]; }
-- (void)importFile{UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc]initForOpeningContentTypes:@[UTTypeItem] asCopy:YES];picker.delegate=self;picker.allowsMultipleSelection=YES;[self presentViewController:picker animated:YES completion:nil];}
+- (void)importFile{UIDocumentPickerViewController *picker=[[UIDocumentPickerViewController alloc]initForOpeningContentTypes:@[UTTypeItem,UTTypeImage] asCopy:YES];picker.delegate=self;picker.allowsMultipleSelection=YES;[self presentViewController:picker animated:YES completion:nil];}
+- (BOOL)isImageFileName:(NSString *)name{return [@[@"png",@"jpg",@"jpeg",@"gif",@"webp",@"heic",@"heif",@"bmp",@"tiff",@"tif"] containsObject:name.pathExtension.lowercaseString];}
+- (void)importImage{PHPickerConfiguration *configuration=[PHPickerConfiguration new];configuration.filter=[PHPickerFilter imagesFilter];configuration.selectionLimit=0;PHPickerViewController *picker=[[PHPickerViewController alloc]initWithConfiguration:configuration];picker.delegate=self;[self presentViewController:picker animated:YES completion:nil];}
+- (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results{
+    [picker dismissViewControllerAnimated:YES completion:nil];
+    if(!results.count)return;
+    dispatch_group_t group=dispatch_group_create();
+    NSMutableArray<NSString *> *messages=[NSMutableArray array];
+    for(PHPickerResult *result in results){
+        NSString *type=result.itemProvider.registeredTypeIdentifiers.firstObject;
+        if(!type)continue;
+        dispatch_group_enter(group);
+        [result.itemProvider loadDataRepresentationForTypeIdentifier:type completionHandler:^(NSData *data,NSError *error){
+            dispatch_async(dispatch_get_main_queue(),^{
+                NSString *extension=[UTType typeWithIdentifier:type].preferredFilenameExtension?:@"png";
+                NSString *base=@"Image";NSString *name=[base stringByAppendingPathExtension:extension];NSUInteger suffix=2;
+                while([NSFileManager.defaultManager fileExistsAtPath:[self pathForEntry:name]])name=[[NSString stringWithFormat:@"%@-%lu",base,(unsigned long)suffix++] stringByAppendingPathExtension:extension];
+                NSError *writeError=nil;
+                if(!data||![data writeToFile:[self pathForEntry:name] options:NSDataWritingAtomic error:&writeError])
+                    [messages addObject:[NSString stringWithFormat:@"تعذر استيراد الصورة: %@",writeError.localizedDescription?:error.localizedDescription?:@"خطأ غير معروف"]];
+                dispatch_group_leave(group);
+            });
+        }];
+    }
+    dispatch_group_notify(group,dispatch_get_main_queue(),^{[self reload];if(messages.count)IPAShowAlert(self,@"الاستيراد",[messages componentsJoinedByString:@"\n"]);});
+}
 - (BOOL)isArchiveFileName:(NSString *)name {
     NSString *lower = name.lowercaseString;
     for (NSString *suffix in @[@".zip", @".7z", @".rar", @".tar", @".tgz", @".tbz", @".tbz2", @".txz", @".cpio", @".deb", @".ipa", @".jar", @".war", @".ear", @".apk", @".xar", @".cab", @".lha", @".lzh", @".gz", @".bz2", @".xz", @".lzma", @".z"])
@@ -2145,7 +2214,9 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 - (void)copyImportedFile:(NSURL *)url messages:(NSMutableArray<NSString *> *)messages {
     NSString *name = url.lastPathComponent;
     NSString *dest = [self pathForEntry:name];
-    if ([NSFileManager.defaultManager fileExistsAtPath:dest]) {
+    if ([NSFileManager.defaultManager fileExistsAtPath:dest] &&
+        !(!self.currentFolder.length && [name isEqual:@"IPAProject.json"] &&
+          [NSFileManager.defaultManager removeItemAtPath:dest error:nil])) {
         [messages addObject:[NSString stringWithFormat:@"%@ موجود في المجلد الحالي.", name]];
         return;
     }
@@ -2162,7 +2233,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
         NSDictionary *sourceAttributes = [fm attributesOfItemAtPath:childSource error:nil];
         BOOL sourceIsDirectory = [sourceAttributes[NSFileType] isEqualToString:NSFileTypeDirectory];
         if (![self validEntryName:name] || [sourceAttributes[NSFileType] isEqualToString:NSFileTypeSymbolicLink] ||
-            (!relative.length && !self.currentFolder.length && [@[@"IPAProject.json", @".ipa-build", @"Output"] containsObject:name])) {
+            (!relative.length && !self.currentFolder.length && [@[@".ipa-build", @"Output"] containsObject:name])) {
             [conflicts addObject:childRelative];
             continue;
         }
@@ -2170,7 +2241,9 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
         if ([fm fileExistsAtPath:childDestination isDirectory:&destinationIsDirectory]) {
             if (sourceIsDirectory && destinationIsDirectory)
                 [self collectExtractedConflictsFrom:childSource into:childDestination relative:childRelative conflicts:conflicts];
-            else
+            else if (!relative.length && !self.currentFolder.length && [name isEqual:@"IPAProject.json"] && !sourceIsDirectory && !destinationIsDirectory) {
+                // An imported project archive replaces the settings file.
+            } else
                 [conflicts addObject:childRelative];
         }
     }
@@ -2187,6 +2260,9 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
         BOOL destinationExists = [fm fileExistsAtPath:childDestination isDirectory:&destinationIsDirectory];
         if (sourceIsDirectory && destinationExists && destinationIsDirectory) {
             if (![self mergeExtractedFrom:childSource into:childDestination error:error]) return NO;
+        } else if (destinationExists && [name isEqual:@"IPAProject.json"] && !sourceIsDirectory && !destinationIsDirectory &&
+                   ![fm removeItemAtPath:childDestination error:error]) {
+            return NO;
         } else if (![fm moveItemAtPath:childSource toPath:childDestination error:error]) {
             return NO;
         }
@@ -2279,7 +2355,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 }
 - (void)viewDidLoad {
     [super viewDidLoad]; self.title = @"ملفات المشروع";
-    UIMenu *menu=[UIMenu menuWithTitle:@"" children:@[[UIAction actionWithTitle:@"إنشاء ملف" image:[UIImage systemImageNamed:@"doc.badge.plus"] identifier:nil handler:^(__kindof UIAction *action){[self createFile];}],[UIAction actionWithTitle:@"إنشاء مجلد" image:[UIImage systemImageNamed:@"folder.badge.plus"] identifier:nil handler:^(__kindof UIAction *action){[self createFolder];}],[UIAction actionWithTitle:@"استيراد" image:[UIImage systemImageNamed:@"square.and.arrow.down"] identifier:nil handler:^(__kindof UIAction *action){[self importFile];}]]];self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc]initWithBarButtonSystemItem:UIBarButtonSystemItemAdd menu:menu];self.navigationItem.rightBarButtonItem.accessibilityLabel=@"إنشاء ملف أو مجلد أو استيراد";if(self.currentFolder.length)self.title=self.currentFolder.lastPathComponent;
+    UIMenu *menu=[UIMenu menuWithTitle:@"" children:@[[UIAction actionWithTitle:@"إنشاء ملف" image:[UIImage systemImageNamed:@"doc.badge.plus"] identifier:nil handler:^(__kindof UIAction *action){[self createFile];}],[UIAction actionWithTitle:@"إنشاء مجلد" image:[UIImage systemImageNamed:@"folder.badge.plus"] identifier:nil handler:^(__kindof UIAction *action){[self createFolder];}],[UIAction actionWithTitle:@"استيراد" image:[UIImage systemImageNamed:@"square.and.arrow.down"] identifier:nil handler:^(__kindof UIAction *action){[self importFile];}],[UIAction actionWithTitle:@"استيراد صورة" image:[UIImage systemImageNamed:@"photo"] identifier:nil handler:^(__kindof UIAction *action){[self importImage];}]]];self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc]initWithBarButtonSystemItem:UIBarButtonSystemItemAdd menu:menu];self.navigationItem.rightBarButtonItem.accessibilityLabel=@"إنشاء ملف أو مجلد أو استيراد";if(self.currentFolder.length)self.title=self.currentFolder.lastPathComponent;
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     [self reload];
 }
@@ -2288,11 +2364,14 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return _files.count; }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"file"] ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"file"];
-    cell.textLabel.text = _files[indexPath.row]; cell.textLabel.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight; cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator; return cell;
+    cell.textLabel.text = _files[indexPath.row]; cell.textLabel.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight; cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    cell.imageView.image = [self isImageFileName:_files[indexPath.row]] ? [UIImage imageWithContentsOfFile:[self pathForEntry:_files[indexPath.row]]] : nil;
+    return cell;
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSString *name=_files[indexPath.row];NSString *path=[self pathForEntry:name];BOOL isDir=NO;[NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir];if(isDir){IPAFileListViewController *next=[IPAFileListViewController new];next.projectPath=self.projectPath;next.currentFolder=self.currentFolder.length?[self.currentFolder stringByAppendingPathComponent:name]:name;[self.navigationController pushViewController:next animated:YES];return;}
+    if ([self isImageFileName:name]) { IPAImageViewController *viewer=[IPAImageViewController new]; viewer.filePath=path; [self.navigationController pushViewController:viewer animated:YES]; return; }
     if (![NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil]) { IPAShowAlert(self, @"ملف ثنائي", @"هذا الملف لا يمكن تحريره كنص."); return; }
     IPAProEditorViewController *editor = [[IPAProEditorViewController alloc] initWithFilePath:path projectPath:self.projectPath];
     [self.navigationController pushViewController:editor animated:YES];
@@ -2461,7 +2540,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 @end
 @implementation IPAProjectViewController {
     UITextField *_nameField; UITextField *_bundleField; UITextField *_versionField; UITextField *_buildField;
-    UITextField *_minimumField; UITextField *_frameworksField; UITextField *_librariesField; UISwitch *_keyboardSwitch; UISwitch *_keyboardOpenAccessSwitch; UITextField *_keyboardNameField;
+    UITextField *_minimumField; UITextField *_frameworksField; UITextField *_librariesField;
     UITextView *_logView; ZSBuildProgressView *_buildProgress; UIButton *_buildButton; UIButton *_shareButton; NSString *_lastIPA; UITextField *_ownerField; UITextField *_repoField; UITextField *_branchField; UITextField *_tokenField; UILabel *_githubStatus; UIImageView *_iconPreview; TFGitHubRepositories *_githubClient; NSString *_backgroundToken; BOOL _githubAuthRecovery; NSString *_githubResumeAction; NSString *_githubResumeOwner; NSString *_githubResumeRepo; NSString *_githubResumeBranch; NSMutableString *_logBuffer; BOOL _logFlushScheduled; NSString *_githubDeviceCode; NSString *_githubUserCode; BOOL _githubPolling; NSUInteger _githubPollGeneration; BOOL _githubPollInFlight; ASWebAuthenticationSession *_githubAuthSession; id _githubActiveObserver;
 }
 - (UITextField *)fieldWithTitle:(NSString *)title value:(NSString *)value stack:(UIStackView *)stack ltr:(BOOL)ltr {
@@ -2485,16 +2564,6 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
     UISwitch *toggle = [UISwitch new]; toggle.on = on;
     [row addArrangedSubview:label]; [row addArrangedSubview:toggle];
     [stack addArrangedSubview:row]; return toggle;
-}
-- (void)keyboardSwitchChanged:(UISwitch *)toggle {
-    if (!toggle.on) return;
-    NSString *errorMessage = nil;
-    if (!IPAEnsureKeyboardTemplate(self.projectPath, &errorMessage)) {
-        toggle.on = NO;
-        IPAShowAlert(self, @"تعذر تجهيز لوحة المفاتيح", errorMessage ?: @"خطأ غير معروف");
-        return;
-    }
-    IPAShowAlert(self, @"امتداد لوحة المفاتيح", @"ستُبنى لوحة المفاتيح من مجلد Keyboard داخل المشروع وتُضمّن في PlugIns. تنبيه: تستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع، لأن حزمتها هي حزمة التطبيق مضافاً إليها .keyboard. احفظ الإعدادات ثم ابنِ IPA.");
 }
 - (UIButton *)buttonWithTitle:(NSString *)title action:(SEL)action stack:(UIStackView *)stack {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem]; [button setTitle:title forState:UIControlStateNormal];
@@ -2522,12 +2591,6 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
     _minimumField = [self fieldWithTitle:@"أقل إصدار iOS" value:IPAConfigString(config, @"minimumIOS", @"15.0") stack:stack ltr:YES];
     _frameworksField = [self fieldWithTitle:@"إطارات إضافية" value:IPAConfigString(config, @"frameworks", @"") stack:stack ltr:YES];
     _librariesField = [self fieldWithTitle:@"مكتبات إضافية" value:IPAConfigString(config, @"libraries", @"") stack:stack ltr:YES];
-    [self addSectionHeader:@"امتداد لوحة المفاتيح" stack:stack];
-    _keyboardSwitch = [self switchRowWithTitle:@"تفعيل لوحة المفاتيح" on:[config[@"keyboardEnabled"] boolValue] stack:stack];
-    [_keyboardSwitch addTarget:self action:@selector(keyboardSwitchChanged:) forControlEvents:UIControlEventValueChanged];
-    _keyboardNameField = [self fieldWithTitle:@"اسم لوحة المفاتيح" value:IPAConfigString(config, @"keyboardName", IPAConfigString(config, @"displayName", self.projectPath.lastPathComponent)) stack:stack ltr:NO];
-    _keyboardOpenAccessSwitch = [self switchRowWithTitle:@"طلب الوصول الكامل (Open Access)" on:[config[@"keyboardRequestsOpenAccess"] boolValue] stack:stack];
-    UILabel *keyboardWarning = [UILabel new]; keyboardWarning.text = @"تنبيه: لوحة المفاتيح تستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع. شيفرتها في مجلد Keyboard داخل ملفات المشروع."; keyboardWarning.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote]; keyboardWarning.textColor = UIColor.secondaryLabelColor; keyboardWarning.numberOfLines = 0; keyboardWarning.textAlignment = NSTextAlignmentRight; keyboardWarning.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft; [stack addArrangedSubview:keyboardWarning];
     _ownerField = [self hiddenFieldWithValue:IPAConfigString(config, @"githubOwner", @"")];
     _repoField = [self hiddenFieldWithValue:IPAConfigString(config, @"githubRepo", @"")];
     _branchField = [self hiddenFieldWithValue:IPAConfigString(config, @"githubBranch", @"main")];
@@ -2557,12 +2620,12 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 - (void)closeGitHubOnly{[self dismissViewControllerAnimated:YES completion:nil];}
 - (void)setupGitHubOnlyWithConfig:(NSDictionary *)config{self.title=@"GitHub";self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc]initWithTitle:@"إغلاق" style:UIBarButtonItemStylePlain target:self action:@selector(closeGitHubOnly)];_ownerField=[UITextField new];_ownerField.text=IPAConfigString(config,@"githubOwner",@"");_repoField=[UITextField new];_repoField.text=IPAConfigString(config,@"githubRepo",@"");_branchField=[UITextField new];_branchField.text=IPAConfigString(config,@"githubBranch",@"main");_tokenField=[UITextField new];_tokenField.secureTextEntry=YES;_githubStatus=[UILabel new];_githubStatus.numberOfLines=0;_githubStatus.textAlignment=NSTextAlignmentCenter;_githubStatus.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];_githubStatus.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:_githubStatus];UIActivityIndicatorView *spinner=[[UIActivityIndicatorView alloc]initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];spinner.translatesAutoresizingMaskIntoConstraints=NO;[spinner startAnimating];[self.view addSubview:spinner];[NSLayoutConstraint activateConstraints:@[[_githubStatus.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:24],[_githubStatus.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-24],[_githubStatus.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],[spinner.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],[spinner.bottomAnchor constraintEqualToAnchor:_githubStatus.topAnchor constant:-18]]];[self refreshGitHubStatus];}
 - (BOOL)saveSettings { if(self.gitHubOnly){NSMutableDictionary *merged=[IPAReadConfig(self.projectPath) mutableCopy];merged[@"githubOwner"]=IPATrim(_ownerField.text)?:@"";merged[@"githubRepo"]=IPATrim(_repoField.text)?:@"";merged[@"githubBranch"]=IPATrim(_branchField.text).length?IPATrim(_branchField.text):@"main";NSError *writeError=nil;BOOL ok=IPAWriteConfig(self.projectPath,merged,&writeError);if(ok==NO)IPAShowAlert(self,@"GitHub",writeError.localizedDescription?:@"تعذر حفظ ربط GitHub.");return ok;} NSString *minimumRaw = IPATrim(_minimumField.text); double minimumValue = minimumRaw.doubleValue; NSString *minimumFixed = (!IPAValidVersion(minimumRaw) || minimumValue < 12.0) ? @"15.0" : (minimumValue > 26.0 ? @"26.0" : minimumRaw); if (![minimumFixed isEqual:minimumRaw]) { _minimumField.text = minimumFixed; [self appendLog:[NSString stringWithFormat:@"تم إصلاح الحد الأدنى لإصدار iOS تلقائياً إلى %@. النطاق المدعوم 12.0 إلى 26.0.", minimumFixed]]; }
-    NSDictionary *config = @{@"displayName": IPATrim(_nameField.text ?: @""), @"bundleID": IPATrim(_bundleField.text ?: @""), @"version": IPATrim(_versionField.text ?: @""), @"build": IPATrim(_buildField.text ?: @""), @"sdkVersion": @"16.4", @"minimumIOS": IPATrim(_minimumField.text ?: @""), @"frameworks": IPATrim(_frameworksField.text ?: @""), @"libraries": IPATrim(_librariesField.text ?: @""), @"githubOwner": IPATrim(_ownerField.text ?: @""), @"githubRepo": IPATrim(_repoField.text ?: @""), @"githubBranch": IPATrim(_branchField.text ?: @"main"), @"keyboardEnabled": @(_keyboardSwitch.on), @"keyboardName": IPATrim(_keyboardNameField.text ?: @""), @"keyboardRequestsOpenAccess": @(_keyboardOpenAccessSwitch.on)};
+    NSDictionary *config = @{@"displayName": IPATrim(_nameField.text ?: @""), @"bundleID": IPATrim(_bundleField.text ?: @""), @"version": IPATrim(_versionField.text ?: @""), @"build": IPATrim(_buildField.text ?: @""), @"sdkVersion": @"16.4", @"minimumIOS": IPATrim(_minimumField.text ?: @""), @"frameworks": IPATrim(_frameworksField.text ?: @""), @"libraries": IPATrim(_librariesField.text ?: @""), @"githubOwner": IPATrim(_ownerField.text ?: @""), @"githubRepo": IPATrim(_repoField.text ?: @""), @"githubBranch": IPATrim(_branchField.text ?: @"main")};
     if (![config[@"displayName"] length]) { IPAShowAlert(self, @"اسم التطبيق فارغ", @"أدخل اسماً للتطبيق."); return NO; }
     if (!IPAValidBundleID(config[@"bundleID"])) { IPAShowAlert(self, @"معرّف حزمة غير صحيح", @"استخدم صيغة مثل com.example.myapp"); return NO; }
     if (!IPAValidVersion(config[@"version"]) || !IPAValidVersion(config[@"build"]) || !IPAValidVersion(config[@"minimumIOS"])) { IPAShowAlert(self, @"قيم غير صحيحة", @"الإصدار ورقم البناء وأقل iOS يجب أن تكون أرقاماً ونقاطاً فقط."); return NO; }
     NSError *error = nil;
-    NSMutableDictionary *mergedConfig = [IPAReadConfig(self.projectPath) mutableCopy]; [mergedConfig addEntriesFromDictionary:config]; if (!IPAWriteConfig(self.projectPath, mergedConfig, &error)) { IPAShowAlert(self, @"تعذر الحفظ", error.localizedDescription ?: @"خطأ غير معروف"); return NO; }
+    NSMutableDictionary *mergedConfig = [IPAReadConfig(self.projectPath) mutableCopy]; [mergedConfig addEntriesFromDictionary:config]; [mergedConfig removeObjectForKey:@"keyboardEnabled"]; if (!IPAWriteConfig(self.projectPath, mergedConfig, &error)) { IPAShowAlert(self, @"تعذر الحفظ", error.localizedDescription ?: @"خطأ غير معروف"); return NO; }
     return YES;
 }
 - (void)openFiles { IPAFileListViewController *files = [IPAFileListViewController new]; files.projectPath = self.projectPath; [self.navigationController pushViewController:files animated:YES]; }
@@ -2944,7 +3007,7 @@ if (![authSession start]) { strongSelf->_githubAuthSession=nil; [strongSelf fini
  }];
 }
 
-- (void)uploadGitHub {if(![self saveSettings])return;self.pendingGitHubAction=@"upload";__weak typeof(self) weakSelf=self;[self ensureGitHubSessionForAction:@"upload" then:^(NSString *token){[weakSelf performUploadGitHubWithToken:token];}];} - (void)performUploadGitHubWithToken:(NSString *)token {if(![self saveSettings])return; _githubClient = [[TFGitHubRepositories alloc] initWithOrigin:@"https://github.com"]; _githubStatus.text = @"جارٍ الرفع إلى GitHub…"; __weak typeof(self) weakSelf = self; [_githubClient uploadIPAProjectAtPath:self.projectPath owner:_ownerField.text repository:_repoField.text branch:_branchField.text token:token progress:^(NSString *message) { { __strong typeof(weakSelf) strongSelf = weakSelf; if (strongSelf) strongSelf->_githubStatus.text = message; } } completion:^(BOOL ok, NSString *message) { __strong typeof(weakSelf) strongSelf = weakSelf; if (!strongSelf) return; strongSelf->_githubStatus.text = message; IPAShowAlert(strongSelf, ok ? @"رفع إلى GitHub" : @"فشل الرفع", message); }]; } - (void)downloadGitHub { UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"تنزيل التحديث" message:@"سيتم استبدال ملفات المشروع المحلية بنسخة GitHub بعد تنزيلها والتحقق منها، مع حفظ نسخة احتياطية في Documents/IPABackups." preferredStyle:UIAlertControllerStyleAlert]; [alert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]]; [alert addAction:[UIAlertAction actionWithTitle:@"تنزيل واستبدال" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { [self performDownloadGitHub]; }]]; [self presentViewController:alert animated:YES completion:nil]; } - (void)performDownloadGitHub {if(![self saveSettings])return;self.pendingGitHubAction=@"download";__weak typeof(self) weakSelf=self;[self ensureGitHubSessionForAction:@"download" then:^(NSString *token){[weakSelf performDownloadGitHubWithToken:token];}];} - (void)performDownloadGitHubWithToken:(NSString *)token {if(![self saveSettings])return; _githubClient = [[TFGitHubRepositories alloc] initWithOrigin:@"https://github.com"]; _githubStatus.text = @"جارٍ تنزيل التحديث…"; __weak typeof(self) weakSelf = self; [_githubClient downloadIPAProjectToPath:self.projectPath owner:_ownerField.text repository:_repoField.text branch:_branchField.text token:token progress:^(NSString *message) { { __strong typeof(weakSelf) strongSelf = weakSelf; if (strongSelf) strongSelf->_githubStatus.text = message; } } completion:^(BOOL ok, NSString *message) { __strong typeof(weakSelf) strongSelf = weakSelf; if (!strongSelf) return; strongSelf->_githubStatus.text = message; if (ok) { NSDictionary *config = IPAReadConfig(strongSelf.projectPath); strongSelf->_nameField.text = IPAConfigString(config, @"displayName", strongSelf.projectPath.lastPathComponent); strongSelf->_bundleField.text = IPAConfigString(config, @"bundleID", @""); strongSelf->_versionField.text = IPAConfigString(config, @"version", @"1.0"); strongSelf->_buildField.text = IPAConfigString(config, @"build", @"1"); strongSelf->_minimumField.text = IPAConfigString(config, @"minimumIOS", @"15.0"); strongSelf->_keyboardSwitch.on = [config[@"keyboardEnabled"] boolValue]; strongSelf->_keyboardNameField.text = IPAConfigString(config, @"keyboardName", IPAConfigString(config, @"displayName", strongSelf.projectPath.lastPathComponent)); strongSelf->_keyboardOpenAccessSwitch.on = [config[@"keyboardRequestsOpenAccess"] boolValue]; strongSelf->_ownerField.text = IPAConfigString(config, @"githubOwner", @""); strongSelf->_repoField.text = IPAConfigString(config, @"githubRepo", @""); strongSelf->_branchField.text = IPAConfigString(config, @"githubBranch", @"main"); [strongSelf refreshIconPreview]; } IPAShowAlert(strongSelf, ok ? @"تنزيل التحديث" : @"فشل التنزيل", message); }]; } - (void)clearGitHubToken { [TFGitHubRepositories clearIPAToken]; _tokenField.text = @""; _tokenField.placeholder = @"الصق التوكن هنا"; _githubStatus.text = @"تم مسح التوكن من Keychain."; } - (void)refreshIconPreview { _iconPreview.image = [UIImage imageWithContentsOfFile:[self.projectPath stringByAppendingPathComponent:@"AppIcon.png"]]; } - (void)chooseIconSource { UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"أيقونة التطبيق" message:@"اختر أي صورة؛ سيتم قصها مربعة وتحويلها داخلياً إلى PNG." preferredStyle:UIAlertControllerStyleActionSheet]; [sheet addAction:[UIAlertAction actionWithTitle:@"الاستوديو" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { PHPickerConfiguration *configuration = [PHPickerConfiguration new]; configuration.filter = [PHPickerFilter imagesFilter]; configuration.selectionLimit = 1; PHPickerViewController *picker = [[PHPickerViewController alloc] initWithConfiguration:configuration]; picker.delegate = self; [self presentViewController:picker animated:YES completion:nil]; }]]; [sheet addAction:[UIAlertAction actionWithTitle:@"الملفات" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { [self importIcon]; }]]; [sheet addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]]; sheet.popoverPresentationController.sourceView = self.view; [self presentViewController:sheet animated:YES completion:nil]; } - (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results { [picker dismissViewControllerAnimated:YES completion:nil]; PHPickerResult *result = results.firstObject; if (!result) return; if (![result.itemProvider canLoadObjectOfClass:UIImage.class]) { IPAShowAlert(self, @"صورة غير صالحة", @"تعذر قراءة الصورة المختارة من الاستوديو."); return; } __weak typeof(self) weakSelf = self; [result.itemProvider loadObjectOfClass:UIImage.class completionHandler:^(id<NSItemProviderReading> object, NSError *error) { dispatch_async(dispatch_get_main_queue(), ^{ __strong typeof(weakSelf) strongSelf = weakSelf; if (!strongSelf) return; if ([object isKindOfClass:UIImage.class]) [strongSelf saveIconImage:(UIImage *)object]; else IPAShowAlert(strongSelf, @"صورة غير صالحة", @"تعذر قراءة الصورة المختارة من الاستوديو."); }); }]; } - (void)saveIconImage:(UIImage *)image { if (!image) return; UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(1024, 1024)]; UIImage *square = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) { CGFloat scale = MAX(1024 / image.size.width, 1024 / image.size.height); CGSize size = CGSizeMake(image.size.width * scale, image.size.height * scale); [image drawInRect:CGRectMake((1024 - size.width) / 2, (1024 - size.height) / 2, size.width, size.height)]; }]; NSData *data = UIImagePNGRepresentation(square); NSError *error = nil; if (data && [data writeToFile:[self.projectPath stringByAppendingPathComponent:@"AppIcon.png"] options:NSDataWritingAtomic error:&error]) { [self refreshIconPreview]; IPAShowAlert(self, @"الأيقونة", @"تم حفظ الأيقونة بعد قصها مربعة وتحويلها إلى PNG."); } else IPAShowAlert(self, @"تعذر حفظ الأيقونة", error.localizedDescription ?: @"حدث خطأ أثناء حفظ الأيقونة."); } - (void)shareIPA {
+- (void)uploadGitHub {if(![self saveSettings])return;self.pendingGitHubAction=@"upload";__weak typeof(self) weakSelf=self;[self ensureGitHubSessionForAction:@"upload" then:^(NSString *token){[weakSelf performUploadGitHubWithToken:token];}];} - (void)performUploadGitHubWithToken:(NSString *)token {if(![self saveSettings])return; _githubClient = [[TFGitHubRepositories alloc] initWithOrigin:@"https://github.com"]; _githubStatus.text = @"جارٍ الرفع إلى GitHub…"; __weak typeof(self) weakSelf = self; [_githubClient uploadIPAProjectAtPath:self.projectPath owner:_ownerField.text repository:_repoField.text branch:_branchField.text token:token progress:^(NSString *message) { { __strong typeof(weakSelf) strongSelf = weakSelf; if (strongSelf) strongSelf->_githubStatus.text = message; } } completion:^(BOOL ok, NSString *message) { __strong typeof(weakSelf) strongSelf = weakSelf; if (!strongSelf) return; strongSelf->_githubStatus.text = message; IPAShowAlert(strongSelf, ok ? @"رفع إلى GitHub" : @"فشل الرفع", message); }]; } - (void)downloadGitHub { UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"تنزيل التحديث" message:@"سيتم استبدال ملفات المشروع المحلية بنسخة GitHub بعد تنزيلها والتحقق منها، مع حفظ نسخة احتياطية في Documents/IPABackups." preferredStyle:UIAlertControllerStyleAlert]; [alert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]]; [alert addAction:[UIAlertAction actionWithTitle:@"تنزيل واستبدال" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { [self performDownloadGitHub]; }]]; [self presentViewController:alert animated:YES completion:nil]; } - (void)performDownloadGitHub {if(![self saveSettings])return;self.pendingGitHubAction=@"download";__weak typeof(self) weakSelf=self;[self ensureGitHubSessionForAction:@"download" then:^(NSString *token){[weakSelf performDownloadGitHubWithToken:token];}];} - (void)performDownloadGitHubWithToken:(NSString *)token {if(![self saveSettings])return; _githubClient = [[TFGitHubRepositories alloc] initWithOrigin:@"https://github.com"]; _githubStatus.text = @"جارٍ تنزيل التحديث…"; __weak typeof(self) weakSelf = self; [_githubClient downloadIPAProjectToPath:self.projectPath owner:_ownerField.text repository:_repoField.text branch:_branchField.text token:token progress:^(NSString *message) { { __strong typeof(weakSelf) strongSelf = weakSelf; if (strongSelf) strongSelf->_githubStatus.text = message; } } completion:^(BOOL ok, NSString *message) { __strong typeof(weakSelf) strongSelf = weakSelf; if (!strongSelf) return; strongSelf->_githubStatus.text = message; if (ok) { NSDictionary *config = IPAReadConfig(strongSelf.projectPath); strongSelf->_nameField.text = IPAConfigString(config, @"displayName", strongSelf.projectPath.lastPathComponent); strongSelf->_bundleField.text = IPAConfigString(config, @"bundleID", @""); strongSelf->_versionField.text = IPAConfigString(config, @"version", @"1.0"); strongSelf->_buildField.text = IPAConfigString(config, @"build", @"1"); strongSelf->_minimumField.text = IPAConfigString(config, @"minimumIOS", @"15.0"); strongSelf->_ownerField.text = IPAConfigString(config, @"githubOwner", @""); strongSelf->_repoField.text = IPAConfigString(config, @"githubRepo", @""); strongSelf->_branchField.text = IPAConfigString(config, @"githubBranch", @"main"); [strongSelf refreshIconPreview]; } IPAShowAlert(strongSelf, ok ? @"تنزيل التحديث" : @"فشل التنزيل", message); }]; } - (void)clearGitHubToken { [TFGitHubRepositories clearIPAToken]; _tokenField.text = @""; _tokenField.placeholder = @"الصق التوكن هنا"; _githubStatus.text = @"تم مسح التوكن من Keychain."; } - (void)refreshIconPreview { _iconPreview.image = [UIImage imageWithContentsOfFile:[self.projectPath stringByAppendingPathComponent:@"AppIcon.png"]]; } - (void)chooseIconSource { UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"أيقونة التطبيق" message:@"اختر أي صورة؛ سيتم قصها مربعة وتحويلها داخلياً إلى PNG." preferredStyle:UIAlertControllerStyleActionSheet]; [sheet addAction:[UIAlertAction actionWithTitle:@"الاستوديو" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { PHPickerConfiguration *configuration = [PHPickerConfiguration new]; configuration.filter = [PHPickerFilter imagesFilter]; configuration.selectionLimit = 1; PHPickerViewController *picker = [[PHPickerViewController alloc] initWithConfiguration:configuration]; picker.delegate = self; [self presentViewController:picker animated:YES completion:nil]; }]]; [sheet addAction:[UIAlertAction actionWithTitle:@"الملفات" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { [self importIcon]; }]]; [sheet addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]]; sheet.popoverPresentationController.sourceView = self.view; [self presentViewController:sheet animated:YES completion:nil]; } - (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results { [picker dismissViewControllerAnimated:YES completion:nil]; PHPickerResult *result = results.firstObject; if (!result) return; if (![result.itemProvider canLoadObjectOfClass:UIImage.class]) { IPAShowAlert(self, @"صورة غير صالحة", @"تعذر قراءة الصورة المختارة من الاستوديو."); return; } __weak typeof(self) weakSelf = self; [result.itemProvider loadObjectOfClass:UIImage.class completionHandler:^(id<NSItemProviderReading> object, NSError *error) { dispatch_async(dispatch_get_main_queue(), ^{ __strong typeof(weakSelf) strongSelf = weakSelf; if (!strongSelf) return; if ([object isKindOfClass:UIImage.class]) [strongSelf saveIconImage:(UIImage *)object]; else IPAShowAlert(strongSelf, @"صورة غير صالحة", @"تعذر قراءة الصورة المختارة من الاستوديو."); }); }]; } - (void)saveIconImage:(UIImage *)image { if (!image) return; UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(1024, 1024)]; UIImage *square = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) { CGFloat scale = MAX(1024 / image.size.width, 1024 / image.size.height); CGSize size = CGSizeMake(image.size.width * scale, image.size.height * scale); [image drawInRect:CGRectMake((1024 - size.width) / 2, (1024 - size.height) / 2, size.width, size.height)]; }]; NSData *data = UIImagePNGRepresentation(square); NSError *error = nil; if (data && [data writeToFile:[self.projectPath stringByAppendingPathComponent:@"AppIcon.png"] options:NSDataWritingAtomic error:&error]) { [self refreshIconPreview]; IPAShowAlert(self, @"الأيقونة", @"تم حفظ الأيقونة بعد قصها مربعة وتحويلها إلى PNG."); } else IPAShowAlert(self, @"تعذر حفظ الأيقونة", error.localizedDescription ?: @"حدث خطأ أثناء حفظ الأيقونة."); } - (void)shareIPA {
     if (!_lastIPA.length || ![NSFileManager.defaultManager fileExistsAtPath:_lastIPA]) { IPAShowAlert(self, @"لا يوجد IPA", @"ابنِ المشروع أولاً ثم شارك الملف الناتج."); return; }
     UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:_lastIPA]] applicationActivities:nil];
     share.popoverPresentationController.sourceView = _shareButton; share.popoverPresentationController.sourceRect = _shareButton.bounds;

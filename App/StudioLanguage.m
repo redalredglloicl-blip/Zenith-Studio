@@ -39,6 +39,8 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"حذف المكتبة؟":@"Delete Library?",
 @"بناء dylib":@"Build dylib",
 @"حول":@"About",
+@"استيراد صورة":@"Import Image",
+@"وُجدت شيفرة لوحة مفاتيح في مجلد Keyboard: %@.keyboard — تنبيه: يستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع.":@"Keyboard code found in the Keyboard folder: %@.keyboard — Note: it uses an extra App ID when signing.",
 @"امتداد لوحة المفاتيح":@"Keyboard Extension",
 @"تفعيل لوحة المفاتيح":@"Enable Keyboard",
 @"اسم لوحة المفاتيح":@"Keyboard Name",
