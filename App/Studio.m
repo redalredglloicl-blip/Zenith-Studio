@@ -209,7 +209,7 @@ static NSString *StudioDisplayLogTail(NSString *text){NSUInteger cap=120000;if(t
  NSMutableArray *fields=[NSMutableArray new],*previews=[NSMutableArray new];for(NSString *ext in @[@"deb",@"dylib"]){UITextField *field=[UITextField new];NSString *key=[@"outputPattern-" stringByAppendingString:ext];field.accessibilityLabel=[ext stringByAppendingString:@"لقب الإنتاج أو نموذج لإسم الملف"];field.text=self.root?self.original[key]:effective[key];if([ext isEqual:@"deb"]&&[field.text isEqual:@"{name}_{version}_{architecture}"])field.text=TMCDefaultOutputPattern(ext);field.placeholder=self.root?[@"المتابعة العالمية:" stringByAppendingString:TMCEffectiveBuildOptions(@{},NSUserDefaults.standardUserDefaults)[key]]:TMCDefaultOutputPattern(ext);field.font=[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];field.autocapitalizationType=UITextAutocapitalizationTypeNone;field.autocorrectionType=UITextAutocorrectionTypeNo;field.clearButtonMode=UITextFieldViewModeWhileEditing;[field addTarget:self action:@selector(updatePreviews) forControlEvents:UIControlEventEditingChanged];[fields addObject:field];UILabel *preview=Label(@"",11,NO);preview.numberOfLines=0;[previews addObject:preview];}self.patterns=fields;self.previews=previews;[self updatePreviews];self.acceptedState=[self preferenceState];}
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table{return 4;}
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section{return section==0?2:section==1?(self.root?3:2):section==2?(self.root?4:3):section==3?2:2;}
-- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section{return @[@"إعدادات البناء",@"ناتج البناء",@"نوع الحزمة",@"أسماء النواتج"][section];}
+- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section{return ZSStudioLocalized(@[@"إعدادات البناء",@"ناتج البناء",@"نوع الحزمة",@"أسماء النواتج"][section]);}
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section{return nil;}
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index{UITableViewCell *cached=self.settingCells[index];if(cached)return cached;UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];self.settingCells[index]=cell;cell.textLabel.font=[UIFont systemFontOfSize:13];cell.detailTextLabel.numberOfLines=0;
  if(index.section==0){NSString *key=index.row==0?@"deploymentTarget":@"cxxStandard";NSDictionary *config=self.root?Config(self.root):@{};NSError *error=nil;NSDictionary *effective=TMCSDKBuildSettings(config,NSUserDefaults.standardUserDefaults,&error);NSString *value=index.row==1?TMCEffectiveBuildOptions(config,NSUserDefaults.standardUserDefaults)[key]:effective[key];BOOL inherit=self.root&&!config[key];cell.textLabel.text=[NSString stringWithFormat:@"%@：%@%@",@[@"أقل إصدار iOS",@"معيار C++"][index.row],inherit?@"اتبع الإعداد العام":@"",value?:@"غير محدد"];cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;}
@@ -296,9 +296,9 @@ static NSString *OptimizationName(NSString *value){return @{@"release-speed":@"�
 - (void)viewDidLoad{[super viewDidLoad];ApplyTheme(self);self.title=@"تحقيق الاستخدام الأمثل للبرامج";self.advancedExpanded=[OptimizationAdvanced() containsObject:self.selected];self.tableView.rowHeight=UITableViewAutomaticDimension;self.tableView.estimatedRowHeight=76;}
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table{return self.project?4:3;}
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section{if(self.project&&section==0)return 1;NSInteger group=section-(self.project?1:0);return group==0?OptimizationPresets().count:group==2?(self.project?3:2):1+(self.advancedExpanded?OptimizationAdvanced().count:0);}
-- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section{if(self.project&&section==0)return @"المصدر";NSInteger group=section-(self.project?1:0);return group==0?@"البرامج المشتركة":group==2?@"عملية الرمز":nil;}
+- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section{if(self.project&&section==0)return ZSStudioLocalized(@"المصدر");NSInteger group=section-(self.project?1:0);return group==0?ZSStudioLocalized(@"البرامج المشتركة"):group==2?ZSStudioLocalized(@"عملية الرمز"):nil;}
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section{
- if(self.project&&section==0)return @"برامج المتابعة في أماكن البرمجيات عندما لا يحدد كل منها على حدة.";
+ if(self.project&&section==0)return ZSStudioLocalized(@"برامج المتابعة في أماكن البرمجيات عندما لا يحدد كل منها على حدة.");
  if(section-(self.project?1:0)==2)return @"تحمل رمزاً كاملاً في خطأ تطهير السيارات؛ نُسخ أخرى من سيناريوهات إطلاق المحاصيل مع الاحتفاظ بنسخ وأرقام قياسية كاملة.";
  if(section-(self.project?1:0)==0)return self.project?@"يحفظ تلقائيا البند الحالي بعد الاختيار.":@"الاستخدام الافتراضي؛ الأولويات البرنامجية المحددة للمشاريع.";
  return self.advancedExpanded?@"اختيار البارامترات المتقدمة حسب قياس المشاريع. يبدأ نفاذ التجميع على الوجه الأمثل بشكل منفصل عن التجهيز الرمزي الوارد أدناه.":nil;
@@ -341,7 +341,8 @@ static NSArray *StudioSettingSections(void){return @[
  @{@"title":@"البناء",@"rows":@[@[@"build",@"إعدادات البناء الافتراضية",@"hammer",@""],@[@"optimization",@"تحسين البناء",@"speedometer",@""],@[@"git",@"Git",@"point.3.connected.trianglepath.dotted",@""]]},
  @{@"title":@"الطرفية",@"rows":@[@[@"terminal",@"الطرفية",@"terminal",@""],@[@"tools",@"تثبيت الأدوات",@"shippingbox",@""]]},
  @{@"title":@"التقارير",@"rows":@[@[@"headers",@"ملفات ترويسة IPA",@"doc.text.magnifyingglass",@""],@[@"crash",@"تحليل الأعطال",@"waveform.path.ecg",@""]]},
- @{@"title":@"اللغة",@"rows":@[@[@"language",@"اللغة",@"globe",@""],@[@"developer",@"المطور",@"person.crop.circle",@"@Rosia1Q"],@[@"remotePatch",@"التحديثات الداخلية وإصلاحات للأخطاء",@"arrow.triangle.2.circlepath",@""]]},
+ @{@"title":@"اللغة",@"rows":@[@[@"language",@"اللغة",@"globe",@""],@[@"remotePatch",@"التحديثات الداخلية وإصلاحات للأخطاء",@"arrow.triangle.2.circlepath",@""]]},
+ @{@"title":@"حول",@"rows":@[@[@"developer",@"المطور",@"person.crop.circle",@"@Rosia1Q"]]},
  ];}
 @implementation StudioSettings
 - (NSArray *)rowAt:(NSIndexPath *)i{return StudioSettingSections()[i.section][@"rows"][i.row];}
@@ -349,7 +350,7 @@ static NSArray *StudioSettingSections(void){return @[
 - (void)viewWillAppear:(BOOL)animated{[super viewWillAppear:animated];[self.tableView reloadData];}
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)t{return StudioSettingSections().count;}
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s{return [StudioSettingSections()[s][@"rows"] count];}
-- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s{return StudioSettingSections()[s][@"title"];}
+- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s{return ZSStudioLocalized(StudioSettingSections()[s][@"title"]);} 
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s{return nil;}
  
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)i{
@@ -428,8 +429,8 @@ static NSString *BuildDate(NSDate *date){if(!date)return @"لا يوجد سجل"
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView{return 2;}
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section{return section==0?self.summary.count:self.files.count;}
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section{return section==0?@"هذا البناء":@"سجلات الإنتاج والتشييد";}
-- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section{return section==1?(self.files.count?@"منتجات العرض، السجل، الإبلاغ عن التنقيح وتوقيته. يمكن فتح النص للقراءة وتبادل الملفات الطويلة؛ بناء التنظيف يزيل هذه النتائج في نفس الوقت.":@"وبمجرد الانتهاء من البناء، سيدرج المنتج هنا.، القروض والتقارير."):nil;}
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section{return ZSStudioLocalized(section==0?@"هذا البناء":@"سجلات الإنتاج والتشييد");}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section{return section==1?ZSStudioLocalized(self.files.count?@"منتجات العرض، السجل، الإبلاغ عن التنقيح وتوقيته. يمكن فتح النص للقراءة وتبادل الملفات الطويلة؛ بناء التنظيف يزيل هذه النتائج في نفس الوقت.":@"وبمجرد الانتهاء من البناء، سيدرج المنتج هنا.، القروض والتقارير."):nil;}
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath{
  UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];cell.textLabel.font=[UIFont systemFontOfSize:14 weight:UIFontWeightMedium];cell.detailTextLabel.font=[UIFont systemFontOfSize:12];cell.detailTextLabel.numberOfLines=0;
  if(indexPath.section==0){cell.textLabel.text=self.summary[indexPath.row][0];cell.detailTextLabel.text=self.summary[indexPath.row][1];cell.selectionStyle=UITableViewCellSelectionStyleNone;return cell;}
@@ -621,8 +622,8 @@ static BOOL ChangeProjectFile(NSString *root,NSString *old,NSString *replacement
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)t{return 3;}
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s{return s==0?2:s==1?6:6;}
-- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s{return @[@"الهندسة والمنتجات",@"&quot; هدف الطرد &quot;",@"الخيارات التجميعية"][s];}
-- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s{return s==0?@"اسم عرض المشروع؛ اسم الإنتاج بالإنكليزية، الأرقام، النقاط، العنوان، يضاف علامة أو خط قصير.":s==1?@"عدد من الأهداف؛ مفاتيح التصفية الأخرى تحتفظ الأصلية. Build Switches، نوع الحزمة واللقب للدخول إلى مشاريع البناء؛ الخيارات غير المكتشفة.":@"List separated by a commas. SDK، الحد الأدنى للنظام version and package type selected in the project build settings. يمكن للتشكيل المتقدم أن يحرر MobileCompiler.js على.";}
+- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s{return ZSStudioLocalized(@[@"الهندسة والمنتجات",@"&quot; هدف الطرد &quot;",@"الخيارات التجميعية"][s]);}
+- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s{return ZSStudioLocalized(s==0?@"اسم عرض المشروع؛ اسم الإنتاج بالإنكليزية، الأرقام، النقاط، العنوان، يضاف علامة أو خط قصير.":s==1?@"عدد من الأهداف؛ مفاتيح التصفية الأخرى تحتفظ الأصلية. Build Switches، نوع الحزمة واللقب للدخول إلى مشاريع البناء؛ الخيارات غير المكتشفة.":@"List separated by a commas. SDK، الحد الأدنى للنظام version and package type selected in the project build settings. يمكن للتشكيل المتقدم أن يحرر MobileCompiler.js على.");}
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)i{UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];if(i.section==1&&i.row==5){cell.textLabel.text=@"نوع واسم المنتج";cell.textLabel.font=[UIFont systemFontOfSize:13];cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return cell;}NSInteger index=i.section==0?i.row:i.section==1?i.row+2:i.row+7;NSArray *captions=@[@"اسم المشروع",@"اسم المنتج",@"تحديد الحزمة",@"الفصل",@"صاحب البلاغ",@"الوصف",@"الهوية المستهدفة",@"تحقيق الاستخدام الأمثل للبرامج",@"الأطر",@"المكتبات",@"دليل",@"ماكروز",@"Prefix Header"];
  {cell.textLabel.text=captions[index];cell.textLabel.font=[UIFont systemFontOfSize:13 weight:UIFontWeightMedium];UILabel *summary=Label([self.fields[index].text length]?(index==7?OptimizationName(self.fields[index].text):self.fields[index].text):index==7?[@"اتبع العالم" stringByAppendingString:OptimizationName(GlobalOptimization())]:@"غير محدد",12,NO);summary.textColor=UIColor.secondaryLabelColor;summary.numberOfLines=2;summary.lineBreakMode=NSLineBreakByTruncatingTail;UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[Label(captions[index],11,YES),summary]];cell.textLabel.text=nil;stack.axis=UILayoutConstraintAxisVertical;stack.spacing=7;stack.translatesAutoresizingMaskIntoConstraints=NO;[cell.contentView addSubview:stack];[NSLayoutConstraint activateConstraints:@[[stack.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],[stack.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],[stack.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:12],[stack.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-12]]];cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return cell;}
 }
@@ -1059,7 +1060,7 @@ static void OpenLinuxProjectTerminal(UIViewController *host,NSString *root){
 - (void)viewDidLoad{[super viewDidLoad];ApplyTheme(self);self.title=@"مشروع جديد";self.fields=[NSMutableArray new];NSArray *values=@[@"HelloPocket",@"com.example.hellopocket",@"المطور",@"1.0.0",@"com.example.target"];NSArray *labels=@[@"اسم المشروع",@"معرّف الحزمة",@"المؤلف",@"الإصدار",@"معرّف التطبيق المستهدف"];for(NSUInteger i=0;i<values.count;i++){UITextField *f=[UITextField new];f.text=values[i];f.placeholder=labels[i];f.accessibilityLabel=labels[i];f.autocorrectionType=UITextAutocorrectionTypeNo;f.autocapitalizationType=UITextAutocapitalizationTypeNone;f.font=[UIFont systemFontOfSize:14];[self.fields addObject:f];}self.kind=[[UISegmentedControl alloc] initWithItems:@[@"Objective-C",@"Logos",@"مكتبة ديناميكية"]];self.kind.selectedSegmentIndex=0;self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"إنشاء" style:UIBarButtonItemStyleDone target:self action:@selector(createProject)];}
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)t{return 2;}
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s{return s==0?1:5;}
-- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s{return s==0?@"نوع المشروع":@"معلومات المشروع";}
+- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s{return ZSStudioLocalized(s==0?@"نوع المشروع":@"معلومات المشروع");}
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s{return nil;}
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)i{UITableViewCell *c=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];UIView *v=nil;if(i.section==0)v=self.kind;else{UILabel *caption=Label(@[@"اسم المشروع",@"معرّف الحزمة",@"المؤلف",@"الإصدار",@"معرّف التطبيق المستهدف"][i.row],10,NO);caption.textColor=UIColor.secondaryLabelColor;UIStackView *fieldStack=[[UIStackView alloc] initWithArrangedSubviews:@[caption,self.fields[i.row]]];fieldStack.axis=UILayoutConstraintAxisVertical;fieldStack.spacing=6;v=fieldStack;}v.translatesAutoresizingMaskIntoConstraints=NO;[c.contentView addSubview:v];[NSLayoutConstraint activateConstraints:@[[v.leadingAnchor constraintEqualToAnchor:c.contentView.leadingAnchor constant:16],[v.trailingAnchor constraintEqualToAnchor:c.contentView.trailingAnchor constant:-16],[v.topAnchor constraintEqualToAnchor:c.contentView.topAnchor constant:12],[v.bottomAnchor constraintEqualToAnchor:c.contentView.bottomAnchor constant:-12],[v.heightAnchor constraintGreaterThanOrEqualToConstant:32]]];return c;}
 - (void)createProject{[self.view endEditing:YES];NSString *name=[self.fields[0].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];NSString *package=self.fields[1].text,*author=self.fields[2].text,*version=self.fields[3].text,*target=self.fields[4].text;if(!NameOK(name)){Message(self,@"اسم مشروع غير صالح",@"أدخل اسم المشروع.");return;}NSRegularExpression *idRegex=[NSRegularExpression regularExpressionWithPattern:@"^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$" options:0 error:nil];if(![idRegex numberOfMatchesInString:package options:0 range:NSMakeRange(0,package.length)]||!author.length||!version.length||[version rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location!=NSNotFound||[author containsString:@"\n"]||![idRegex numberOfMatchesInString:target options:0 range:NSMakeRange(0,target.length)]){Message(self,@"معلومات المشروع غير صالحة",@"أدخل معرّف حزمة ومعرّف تطبيق مستهدف صالحين، واسم مؤلف وإصداراً.");return;}NSString *root=[Projects() stringByAppendingPathComponent:name];if([NSFileManager.defaultManager fileExistsAtPath:root]){Message(self,@"المشروع موجود بالفعل",@"اختر اسماً آخر.");return;}NSString *temp=[Projects() stringByAppendingPathComponent:[@".creating-" stringByAppendingString:NSUUID.UUID.UUIDString]];NSError *e=nil;BOOL ok=[NSFileManager.defaultManager createDirectoryAtPath:temp withIntermediateDirectories:YES attributes:nil error:&e];BOOL logos=self.kind.selectedSegmentIndex==1,lib=self.kind.selectedSegmentIndex==2;NSString *source=logos?@"Tweak.xm":@"Tweak.m";
@@ -1069,31 +1070,40 @@ static void OpenLinuxProjectTerminal(UIViewController *host,NSString *root){
  if(ok&&!lib){NSDictionary *filter=@{@"Filter":@{@"Bundles":@[target]}};NSData *data=[NSPropertyListSerialization dataWithPropertyList:filter format:NSPropertyListXMLFormat_v1_0 options:0 error:&e];ok=data&&[data writeToFile:[temp stringByAppendingPathComponent:[name stringByAppendingString:@".plist"]] options:NSDataWritingAtomic error:&e];NSString *control=[NSString stringWithFormat:@"Package: %@\nName: %@\nVersion: %@\nArchitecture: iphoneos-arm64\nDescription: Built with Pocket Studio\nMaintainer: %@\nAuthor: %@\nSection: Tweaks\n",package,name,version,author,author];if(ok)ok=[control writeToFile:[temp stringByAppendingPathComponent:@"control"] atomically:YES encoding:NSUTF8StringEncoding error:&e];}if(ok)ok=[NSFileManager.defaultManager moveItemAtPath:temp toPath:root error:&e];if(!ok){Message(self,@"فشل في خلق",e.localizedDescription?:@"يرجى التحقق من مساحة التخزين");return;}MarkSaved(root);StudioEditor *v=[StudioEditor new];v.root=root;NSMutableArray *controllers=[self.navigationController.viewControllers mutableCopy];[controllers removeLastObject];[controllers addObject:v];[self.navigationController setViewControllers:controllers animated:YES];}
 @end
 
-@interface StudioDylibAnalysis : UIViewController <UIDocumentPickerDelegate,UISearchBarDelegate,UITableViewDataSource>
+@interface StudioDylibAnalysis : UIViewController <UIDocumentPickerDelegate,UISearchBarDelegate,UITableViewDataSource,UITableViewDelegate>
 @property NSData *binaryData;
 @property NSString *fileName;
 @property NSString *output;
 @property NSString *action;
-@property NSArray<NSString *> *rows;
+@property NSMutableArray<NSMutableDictionary *> *sections;
+@property NSArray<NSDictionary *> *visibleSections;
 @property UISearchBar *search;
+@property UISegmentedControl *filter;
 @property UILabel *status;
 @property UITableView *table;
 @property NSUInteger generation;
+@property NSNumber *nextOffset;
+@property BOOL loadingMore;
 @end
 @implementation StudioDylibAnalysis
 - (void)viewDidLoad {
  [super viewDidLoad];ApplyTheme(self);self.title=@"تحليل dylib";self.view.backgroundColor=UIColor.systemBackgroundColor;
+ self.sections=[NSMutableArray new];self.visibleSections=@[];
  self.navigationItem.rightBarButtonItems=@[
   [[UIBarButtonItem alloc]initWithTitle:@"استيراد" style:UIBarButtonItemStylePlain target:self action:@selector(importBinary)],
   [[UIBarButtonItem alloc]initWithTitle:@"تحليل" style:UIBarButtonItemStylePlain target:self action:@selector(chooseAnalysis)]
  ];
  self.navigationItem.leftItemsSupplementBackButton=YES;
  self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc]initWithTitle:@"مشاركة" style:UIBarButtonItemStylePlain target:self action:@selector(share)];
- self.search=[UISearchBar new];self.search.delegate=self;self.search.placeholder=@"بحث";self.search.searchBarStyle=UISearchBarStyleMinimal;
+ self.search=[UISearchBar new];self.search.delegate=self;self.search.placeholder=@"بحث وتصفية";self.search.searchBarStyle=UISearchBarStyleMinimal;self.search.autocapitalizationType=UITextAutocapitalizationTypeNone;
+ self.filter=[[UISegmentedControl alloc]initWithItems:@[@"الكل",@"مهم",@"الرموز",@"السلاسل النصية",@"الدوال"]];
+ self.filter.selectedSegmentIndex=0;[self.filter addTarget:self action:@selector(refreshVisible) forControlEvents:UIControlEventValueChanged];
  self.status=Label(@"استورد ملف dylib أو Mach-O للتحليل الساكن.",13,NO);self.status.numberOfLines=0;self.status.textColor=UIColor.secondaryLabelColor;
- self.table=[[UITableView alloc]initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];self.table.dataSource=self;
- UIStackView *stack=[[UIStackView alloc]initWithArrangedSubviews:@[self.search,self.status,self.table]];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=8;stack.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:stack];
- [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],[stack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],[stack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],[stack.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor],[self.search.heightAnchor constraintEqualToConstant:48],[self.table.heightAnchor constraintGreaterThanOrEqualToConstant:200]]];
+ self.status.userInteractionEnabled=YES;
+ [self.status addGestureRecognizer:[[UILongPressGestureRecognizer alloc]initWithTarget:self action:@selector(copyAllFromGesture:)]];
+ self.table=[[UITableView alloc]initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];self.table.dataSource=self;self.table.delegate=self;
+ UIStackView *stack=[[UIStackView alloc]initWithArrangedSubviews:@[self.search,self.filter,self.status,self.table]];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=8;stack.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:stack];
+ [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],[stack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12],[stack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-12],[stack.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor],[self.search.heightAnchor constraintEqualToConstant:48],[self.table.heightAnchor constraintGreaterThanOrEqualToConstant:200]]];
  self.navigationItem.leftBarButtonItem.enabled=NO;self.navigationItem.rightBarButtonItems.lastObject.enabled=NO;
 }
 - (void)importBinary {
@@ -1103,34 +1113,271 @@ static void OpenLinuxProjectTerminal(UIViewController *host,NSString *root){
  NSURL *url=urls.firstObject;if(!url)return;BOOL scoped=[url startAccessingSecurityScopedResource];NSError *error=nil;NSDictionary *attributes=[NSFileManager.defaultManager attributesOfItemAtPath:url.path error:&error];unsigned long long size=[attributes[NSFileSize] unsignedLongLongValue];
  NSData *data=size<=64ULL*1024*1024?[NSData dataWithContentsOfURL:url options:0 error:&error]:nil;if(scoped)[url stopAccessingSecurityScopedResource];
  if(!data){Message(self,@"تعذر استيراد الملف",size>64ULL*1024*1024?@"الحد الأقصى لحجم الملف 64 MB.":error.localizedDescription?:@"تعذر قراءة الملف.");return;}
- self.binaryData=data;self.fileName=url.lastPathComponent;self.rows=@[];self.output=nil;self.status.text=[NSString stringWithFormat:@"الملف: %@ · %@ · التحليل ساكن ولا يفك التشفير.",self.fileName,[NSByteCountFormatter stringFromByteCount:(long long)data.length countStyle:NSByteCountFormatterCountStyleFile]];self.navigationItem.leftBarButtonItem.enabled=NO;self.navigationItem.rightBarButtonItems.lastObject.enabled=YES;[self.table reloadData];
- [self runAnalysis:@"overview"];
+ self.binaryData=data;self.fileName=url.lastPathComponent;self.sections=[NSMutableArray new];self.output=nil;self.nextOffset=nil;
+ self.status.text=[NSString stringWithFormat:ZSStudioLocalized(@"الملف: %@ · %@ · التحليل ساكن ولا يفك التشفير."),self.fileName,[NSByteCountFormatter stringFromByteCount:(long long)data.length countStyle:NSByteCountFormatterCountStyleFile]];
+ self.navigationItem.leftBarButtonItem.enabled=NO;self.navigationItem.rightBarButtonItems.lastObject.enabled=YES;[self refreshVisible];
+ [self runAnalysis:@"smart"];
 }
 - (void)chooseAnalysis {
  if(!self.binaryData)return;
  UIAlertController *sheet=[UIAlertController alertControllerWithTitle:@"نوع التحليل" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
- NSDictionary *actions=@{@"ملخص Mach-O":@"overview",@"الرموز":@"symbols",@"السلاسل النصية":@"strings",@"الدوال":@"functions",@"تفكيك ARM64":@"disassemble"};
- for(NSString *title in actions)[sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *item){[self runAnalysis:actions[title]];}]];
- [sheet addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];sheet.popoverPresentationController.barButtonItem=self.navigationItem.rightBarButtonItems.lastObject;[self presentViewController:sheet animated:YES completion:nil];
+ NSArray *actions=@[@[@"تحليل شامل",@"smart"],@[@"ملخص Mach-O",@"overview"],@[@"الرموز",@"symbols"],@[@"السلاسل النصية",@"strings"],@[@"الدوال",@"functions"],@[@"تفكيك ARM64",@"disassemble"]];
+ __weak typeof(self) weakSelf=self;
+ for(NSArray *pair in actions)[sheet addAction:[UIAlertAction actionWithTitle:pair[0] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *item){[weakSelf runAnalysis:pair[1]];}]];
+ [sheet addAction:[UIAlertAction actionWithTitle:@"نسخ الكل" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *item){[weakSelf copyAll];}]];
+ [sheet addAction:[UIAlertAction actionWithTitle:@"مشاركة التقرير" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *item){[weakSelf share];}]];
+ [sheet addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
+ sheet.popoverPresentationController.barButtonItem=self.navigationItem.rightBarButtonItems.lastObject;[self presentViewController:sheet animated:YES completion:nil];
 }
-- (void)runAnalysis:(NSString *)action {
- if(!self.binaryData)return;self.action=action;self.status.text=@"جارٍ التحليل…";NSUInteger generation=++self.generation;NSData *data=self.binaryData;NSString *query=self.search.text?:@"";__weak typeof(self) weakSelf=self;
- dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{NSError *error=nil;NSDictionary *result=ZSTerminalBinaryParse(data,@{@"action":action,@"limit":@200,@"query":query},&error);NSMutableArray<NSString *> *rows=[NSMutableArray new];NSString *summary=nil;
-  if(result&&[action isEqual:@"overview"]){NSMutableArray *parts=[NSMutableArray new];[parts addObject:[NSString stringWithFormat:@"المعمارية: %@",result[@"cpu"]?:@"غير معروفة"]];[parts addObject:[NSString stringWithFormat:@"الحجم: %@ بايت",[result[@"bytes"]?:@0 description]]];[parts addObject:[NSString stringWithFormat:@"UUID: %@",result[@"uuid"]?:@"غير متاح"]];NSArray *dependencies=[result[@"dependencies"] isKindOfClass:NSArray.class]?result[@"dependencies"]:@[];[parts addObject:[NSString stringWithFormat:@"المكتبات المرتبطة: %@",dependencies.count?[dependencies componentsJoinedByString:@"، "]:@"لا توجد"]];for(NSDictionary *section in [result[@"sections"] isKindOfClass:NSArray.class]?result[@"sections"]:@[])if([section isKindOfClass:NSDictionary.class])[rows addObject:[NSString stringWithFormat:@"%@ · %@ · %@ بايت",section[@"segment"]?:@"",section[@"name"]?:@"",[section[@"size"]?:@0 description]]];summary=[parts componentsJoinedByString:@"\n"];if([result[@"encrypted"] boolValue])summary=[summary stringByAppendingString:@"\nيحتوي الملف على نطاق مشفّر؛ لا يمكن استعادة محتواه ساكناً."];}
-  else if(result){NSArray *items=[result[@"items"] isKindOfClass:NSArray.class]?result[@"items"]:@[];for(NSDictionary *item in items){if(![item isKindOfClass:NSDictionary.class])continue;NSString *line=nil;if([action isEqual:@"symbols"])line=[NSString stringWithFormat:@"%@ · %@",item[@"name"]?:@"",item[@"address"]?:@""];else if([action isEqual:@"strings"])line=[NSString stringWithFormat:@"%@ · %@",item[@"text"]?:@"",item[@"address"]?:@""];else if([action isEqual:@"functions"])line=[NSString stringWithFormat:@"%@ · %@",item[@"name"]?:@"",item[@"address"]?:@""];else line=[NSString stringWithFormat:@"%@  %@",item[@"address"]?:@"",item[@"instruction"]?:@""];if(line.length)[rows addObject:line];}summary=rows.count?[NSString stringWithFormat:@"عُرضت %lu نتيجة. قد تكون الرموز أو البيانات الوصفية مجرّدة.",(unsigned long)rows.count]:@"لا توجد نتائج مطابقة؛ لا يعني ذلك غياب البيانات عن الملف.";}
-  dispatch_async(dispatch_get_main_queue(),^{StudioDylibAnalysis *self=weakSelf;if(!self||generation!=self.generation)return;if(!result){Message(self,@"تعذر تحليل الملف",error.localizedDescription?:@"صيغة Mach-O غير مدعومة أو الملف تالف.");return;}self.rows=rows;self.output=summary.length?[summary stringByAppendingFormat:@"\n\n%@",[rows componentsJoinedByString:@"\n"]]:[rows componentsJoinedByString:@"\n"];self.status.text=summary?:@"اكتمل التحليل.";self.navigationItem.leftBarButtonItem.enabled=self.output.length>0;[self.table reloadData];});
++ (NSMutableDictionary *)sectionWithKey:(NSString *)key title:(NSString *)title rows:(NSArray<NSString *> *)rows {
+ return [@{@"key":key,@"title":title,@"rows":[[rows mutableCopy]?:[NSMutableArray new] mutableCopy]} mutableCopy];
+}
++ (NSString *)rowForItem:(NSDictionary *)item action:(NSString *)action {
+ if([action isEqual:@"symbols"])return [NSString stringWithFormat:@"%@ · %@%@",item[@"name"]?:@"",item[@"address"]?:@"",[item[@"external"] boolValue]?@" · external":@""];
+ if([action isEqual:@"strings"])return [NSString stringWithFormat:@"%@ · %@ · %@",item[@"text"]?:@"",item[@"address"]?:@"",item[@"section"]?:@""];
+ if([action isEqual:@"functions"])return [NSString stringWithFormat:@"%@ · %@%@",item[@"name"]?:@"",item[@"address"]?:@"",item[@"source"]?[NSString stringWithFormat:@" · %@",item[@"source"]]:@""];
+ return [NSString stringWithFormat:@"%@  %@",item[@"address"]?:@"",item[@"instruction"]?:@""];
+}
+// Pages through one parse action (200 per call) up to cap items.
++ (NSDictionary *)collectAction:(NSString *)action data:(NSData *)data query:(NSString *)query cap:(NSUInteger)cap {
+ NSMutableArray<NSString *> *rows=[NSMutableArray new];NSMutableArray<NSString *> *texts=[NSMutableArray new];
+ NSUInteger offset=0;BOOL hasMore=NO;NSNumber *total=nil;NSString *failure=nil;
+ while(rows.count<cap){
+  NSError *error=nil;
+  NSDictionary *result=ZSTerminalBinaryParse(data,@{@"action":action,@"limit":@200,@"offset":@(offset),@"query":query?:@""},&error);
+  if(!result){failure=error.localizedDescription?:@"صيغة Mach-O غير مدعومة أو الملف تالف.";break;}
+  if([result[@"totalEntries"] isKindOfClass:NSNumber.class])total=result[@"totalEntries"];
+  NSArray *items=[result[@"items"] isKindOfClass:NSArray.class]?result[@"items"]:@[];
+  for(NSDictionary *item in items){if(![item isKindOfClass:NSDictionary.class])continue;
+   NSString *row=[self rowForItem:item action:action];if(!row.length)continue;
+   [rows addObject:row];
+   NSString *text=item[@"name"]?:item[@"text"];if([text isKindOfClass:NSString.class]&&text.length)[texts addObject:text];
+   if(rows.count>=cap)break;}
+  hasMore=[result[@"hasMore"] boolValue]&&[result[@"next_offset"] isKindOfClass:NSNumber.class];
+  if(!hasMore||!items.count)break;
+  offset=[result[@"next_offset"] unsignedIntegerValue];
+ }
+ return @{@"rows":rows,@"texts":texts,@"hasMore":@(hasMore),@"total":total?:NSNull.null,@"failure":failure?:NSNull.null};
+}
++ (NSArray<NSString *> *)notableRowsFromTexts:(NSArray<NSString *> *)texts {
+ NSArray *categories=@[
+  @[@"شبكة",@[@"nsurlsession",@"nsurlconnection",@"cfnetwork",@"getaddrinfo",@"websocket",@"socket",@"http://",@"https://"]],
+  @[@"تشفير وأمان",@[@"cccrypt",@"commoncrypto",@"seckey",@"secitem",@"keychain",@"openssl",@"aes",@"sha256",@"md5"]],
+  @[@"تحميل ديناميكي",@[@"dlopen",@"dlsym",@"nsclassfromstring",@"method_exchangeimplementations",@"objc_msgsend",@"performselector",@"ptrace",@"task_for_pid",@"mach_vm"]],
+  @[@"ملفات ومسارات",@[@"nsfilemanager",@"fopen",@"unlink",@"/var/mobile",@"/private/var",@".plist"]],
+ ];
+ NSRegularExpression *link=[NSRegularExpression regularExpressionWithPattern:@"(https?://[^\\s\"']+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}|\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b)" options:0 error:nil];
+ NSMutableArray<NSString *> *rows=[NSMutableArray new];NSMutableSet<NSString *> *seen=[NSMutableSet new];
+ for(NSString *text in texts){
+  if(rows.count>=200)break;
+  NSString *lower=text.lowercaseString;
+  NSString *shown=text.length>300?[text substringToIndex:300]:text;
+  for(NSArray *category in categories){
+   for(NSString *keyword in category[1])if([lower containsString:keyword]){
+    NSString *row=[NSString stringWithFormat:@"%@: %@",ZSStudioLocalized(category[0]),shown];
+    if(![seen containsObject:row]){[seen addObject:row];[rows addObject:row];}
+    break;}
+  }
+  if(link&&[link firstMatchInString:text options:0 range:NSMakeRange(0,text.length)]){
+   NSString *row=[NSString stringWithFormat:@"%@: %@",ZSStudioLocalized(@"روابط وعناوين"),shown];
+   if(![seen containsObject:row]){[seen addObject:row];[rows addObject:row];}
+  }
+ }
+ return rows;
+}
++ (NSString *)fileTypeName:(NSNumber *)type {
+ NSDictionary *names=@{@1:@"ملف كائن (Object)",@2:@"ملف تنفيذي",@6:@"مكتبة ديناميكية (dylib)",@7:@"محمّل ديناميكي",@8:@"حزمة (Bundle)",@10:@"رموز تصحيح (dSYM)",@11:@"إضافة نواة (Kext)"};
+ NSString *name=names[type];return name?ZSStudioLocalized(name):[NSString stringWithFormat:@"Mach-O (%@)",type?:@0];
+}
+- (void)runAnalysis:(NSString *)action { [self runAnalysis:action append:NO]; }
+- (void)runAnalysis:(NSString *)action append:(BOOL)append {
+ if(!self.binaryData||self.loadingMore)return;
+ if(!append){self.action=action;self.nextOffset=nil;}
+ self.loadingMore=append;self.status.text=@"جارٍ التحليل…";
+ NSUInteger generation=++self.generation;NSData *data=self.binaryData;NSString *fileName=self.fileName;
+ NSString *query=self.search.text?:@"";NSUInteger offset=append?[self.nextOffset unsignedIntegerValue]:0;
+ __weak typeof(self) weakSelf=self;
+ dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+  NSMutableArray<NSMutableDictionary *> *sections=[NSMutableArray new];
+  NSString *failure=nil;NSNumber *nextOffset=nil;
+  if([action isEqual:@"smart"]||[action isEqual:@"overview"]){
+   NSError *error=nil;NSDictionary *result=ZSTerminalBinaryParse(data,@{@"action":@"overview"},&error);
+   if(!result)failure=error.localizedDescription?:@"صيغة Mach-O غير مدعومة أو الملف تالف.";
+   else{
+    NSArray *dependencies=[result[@"dependencies"] isKindOfClass:NSArray.class]?result[@"dependencies"]:@[];
+    NSArray *rpaths=[result[@"rpaths"] isKindOfClass:NSArray.class]?result[@"rpaths"]:@[];
+    NSArray *rawSections=[result[@"sections"] isKindOfClass:NSArray.class]?result[@"sections"]:@[];
+    NSMutableArray<NSString *> *summary=[NSMutableArray new];
+    [summary addObject:[NSString stringWithFormat:ZSStudioLocalized(@"الملف: %@"),fileName?:@""]];
+    [summary addObject:[NSString stringWithFormat:ZSStudioLocalized(@"النوع: %@"),[StudioDylibAnalysis fileTypeName:result[@"fileType"]]]];
+    [summary addObject:[NSString stringWithFormat:ZSStudioLocalized(@"المعمارية: %@"),result[@"cpu"]?:ZSStudioLocalized(@"غير معروفة")]];
+    [summary addObject:[NSString stringWithFormat:ZSStudioLocalized(@"الحجم: %@ (%@ بايت)"),[NSByteCountFormatter stringFromByteCount:[result[@"bytes"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile],[result[@"bytes"]?:@0 description]]];
+    [summary addObject:[NSString stringWithFormat:@"UUID: %@",[result[@"uuid"] length]?result[@"uuid"]:ZSStudioLocalized(@"غير متاح")]];
+    if([result[@"installName"] length])[summary addObject:[NSString stringWithFormat:ZSStudioLocalized(@"اسم التثبيت: %@"),result[@"installName"]]];
+    BOOL encrypted=[result[@"encrypted"] boolValue];
+    [summary addObject:encrypted?[NSString stringWithFormat:ZSStudioLocalized(@"التشفير: موجود (%lu نطاقاً) — لا يمكن استعادة المحتوى المشفّر ساكناً"),(unsigned long)[result[@"encryptionRanges"] count]]:ZSStudioLocalized(@"التشفير: غير موجود")];
+    [summary addObject:[NSString stringWithFormat:ZSStudioLocalized(@"المكتبات المرتبطة: %lu · الأقسام: %lu"),(unsigned long)dependencies.count,(unsigned long)rawSections.count]];
+    NSMutableArray<NSString *> *sectionRows=[NSMutableArray new];
+    for(NSDictionary *section in rawSections)if([section isKindOfClass:NSDictionary.class])
+     [sectionRows addObject:[NSString stringWithFormat:ZSStudioLocalized(@"%@ · %@ · %@ بايت"),section[@"segment"]?:@"",section[@"name"]?:@"",[section[@"size"]?:@0 description]]];
+    if([action isEqual:@"smart"]){
+     NSDictionary *symbols=[StudioDylibAnalysis collectAction:@"symbols" data:data query:@"" cap:1000];
+     NSDictionary *functions=[StudioDylibAnalysis collectAction:@"functions" data:data query:@"" cap:1000];
+     NSDictionary *strings=[StudioDylibAnalysis collectAction:@"strings" data:data query:@"" cap:1000];
+     NSMutableArray<NSString *> *texts=[NSMutableArray new];
+     [texts addObjectsFromArray:symbols[@"texts"]];[texts addObjectsFromArray:strings[@"texts"]];[texts addObjectsFromArray:dependencies];
+     NSArray<NSString *> *notable=[StudioDylibAnalysis notableRowsFromTexts:texts];
+     [summary addObject:[NSString stringWithFormat:ZSStudioLocalized(@"الرموز: %lu%@ · الدوال: %lu%@ · السلاسل النصية: %lu%@"),
+      (unsigned long)[symbols[@"rows"] count],[symbols[@"hasMore"] boolValue]?ZSStudioLocalized(@" فأكثر"):@"",
+      (unsigned long)([functions[@"total"] isKindOfClass:NSNumber.class]?[functions[@"total"] unsignedIntegerValue]:[functions[@"rows"] count]),[functions[@"hasMore"] boolValue]?ZSStudioLocalized(@" فأكثر"):@"",
+      (unsigned long)[strings[@"rows"] count],[strings[@"hasMore"] boolValue]?ZSStudioLocalized(@" فأكثر"):@""]];
+     [summary addObject:[NSString stringWithFormat:ZSStudioLocalized(@"عناصر مهمة تستحق المراجعة: %lu"),(unsigned long)notable.count]];
+     for(NSDictionary *part in @[symbols,functions,strings])
+      if([part[@"failure"] isKindOfClass:NSString.class])
+       [summary addObject:[NSString stringWithFormat:ZSStudioLocalized(@"تعذر جزء من التحليل: %@"),part[@"failure"]]];
+     [sections addObject:[StudioDylibAnalysis sectionWithKey:@"summary" title:@"الملخص" rows:summary]];
+     [sections addObject:[StudioDylibAnalysis sectionWithKey:@"notable" title:@"عناصر مهمة" rows:notable.count?notable:@[ZSStudioLocalized(@"لا عناصر مهمة ضمن النتائج المعروضة.")]]];
+     if(dependencies.count)[sections addObject:[StudioDylibAnalysis sectionWithKey:@"dependencies" title:@"المكتبات المرتبطة" rows:dependencies]];
+     if(rpaths.count)[sections addObject:[StudioDylibAnalysis sectionWithKey:@"rpaths" title:@"مسارات البحث" rows:rpaths]];
+     [sections addObject:[StudioDylibAnalysis sectionWithKey:@"sections" title:@"الأقسام" rows:sectionRows]];
+     [sections addObject:[StudioDylibAnalysis sectionWithKey:@"symbols" title:@"الرموز" rows:symbols[@"rows"]]];
+     [sections addObject:[StudioDylibAnalysis sectionWithKey:@"functions" title:@"الدوال" rows:functions[@"rows"]]];
+     [sections addObject:[StudioDylibAnalysis sectionWithKey:@"strings" title:@"السلاسل النصية" rows:strings[@"rows"]]];
+    }else{
+     [sections addObject:[StudioDylibAnalysis sectionWithKey:@"summary" title:@"الملخص" rows:summary]];
+     if(dependencies.count)[sections addObject:[StudioDylibAnalysis sectionWithKey:@"dependencies" title:@"المكتبات المرتبطة" rows:dependencies]];
+     if(rpaths.count)[sections addObject:[StudioDylibAnalysis sectionWithKey:@"rpaths" title:@"مسارات البحث" rows:rpaths]];
+     [sections addObject:[StudioDylibAnalysis sectionWithKey:@"sections" title:@"الأقسام" rows:sectionRows]];
+    }
+   }
+  }else{
+   NSError *error=nil;
+   NSDictionary *result=ZSTerminalBinaryParse(data,@{@"action":action,@"limit":@200,@"offset":@(offset),@"query":query},&error);
+   if(!result)failure=error.localizedDescription?:@"صيغة Mach-O غير مدعومة أو الملف تالف.";
+   else{
+    NSMutableArray<NSString *> *rows=[NSMutableArray new];
+    for(NSDictionary *item in [result[@"items"] isKindOfClass:NSArray.class]?result[@"items"]:@[])
+     if([item isKindOfClass:NSDictionary.class]){NSString *row=[StudioDylibAnalysis rowForItem:item action:action];if(row.length)[rows addObject:row];}
+    if([result[@"next_offset"] isKindOfClass:NSNumber.class])nextOffset=result[@"next_offset"];
+    NSDictionary *titles=@{@"symbols":@"الرموز",@"strings":@"السلاسل النصية",@"functions":@"الدوال",@"disassemble":@"تفكيك ARM64"};
+    [sections addObject:[StudioDylibAnalysis sectionWithKey:action title:titles[action]?:action rows:rows]];
+   }
+  }
+  dispatch_async(dispatch_get_main_queue(),^{
+   StudioDylibAnalysis *self=weakSelf;if(!self||generation!=self.generation)return;
+   self.loadingMore=NO;
+   if(failure){Message(self,@"تعذر تحليل الملف",failure);[self updateStatus];return;}
+   if(append&&self.sections.count&&sections.count)[self.sections[0][@"rows"] addObjectsFromArray:sections[0][@"rows"]];
+   else self.sections=sections;
+   self.nextOffset=nextOffset;
+   [self rebuildOutput];[self refreshVisible];[self updateStatus];
+   self.navigationItem.leftBarButtonItem.enabled=self.output.length>0;
+  });
  });
 }
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section{return self.rows.count;}
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:@"analysis"]?:[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"analysis"];cell.textLabel.text=self.rows[indexPath.row];cell.textLabel.font=[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];cell.textLabel.numberOfLines=0;cell.textLabel.textColor=UIColor.secondaryLabelColor;return cell;}
-- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {[searchBar resignFirstResponder];if(self.binaryData&&self.action)[self runAnalysis:self.action];}
+- (void)rebuildOutput {
+ NSMutableArray<NSString *> *parts=[NSMutableArray new];
+ for(NSDictionary *section in self.sections){
+  [parts addObject:[NSString stringWithFormat:@"== %@ (%lu) ==",ZSStudioLocalized(section[@"title"]),(unsigned long)[section[@"rows"] count]]];
+  [parts addObjectsFromArray:section[@"rows"]];
+ }
+ self.output=[parts componentsJoinedByString:@"\n"];
+}
+- (void)updateStatus {
+ NSUInteger rows=0;for(NSDictionary *section in self.sections)rows+=[section[@"rows"] count];
+ if(!rows&&!self.sections.count){self.status.text=@"استورد ملف dylib أو Mach-O للتحليل الساكن.";return;}
+ self.status.text=[NSString stringWithFormat:ZSStudioLocalized(@"%@ · %lu قسماً · %lu سطراً · النقر أو الضغط المطوّل على أي سطر للنسخ"),self.fileName?:@"",(unsigned long)self.sections.count,(unsigned long)rows];
+}
+- (void)refreshVisible {
+ NSArray *keys=@[@"",@"notable",@"symbols",@"strings",@"functions"];
+ NSString *key=self.filter.selectedSegmentIndex<keys.count?keys[self.filter.selectedSegmentIndex]:@"";
+ NSString *query=[self.search.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]?:@"";
+ NSMutableArray<NSDictionary *> *visible=[NSMutableArray new];
+ for(NSDictionary *section in self.sections){
+  if(key.length&&![section[@"key"] isEqual:key])continue;
+  NSArray<NSString *> *rows=section[@"rows"];
+  if(query.length){
+   NSMutableArray<NSString *> *matched=[NSMutableArray new];
+   for(NSString *row in rows)if([row rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound)[matched addObject:row];
+   if(!matched.count)continue;
+   rows=matched;
+  }
+  [visible addObject:@{@"key":section[@"key"],@"title":section[@"title"],@"rows":rows}];
+ }
+ self.visibleSections=visible;[self.table reloadData];
+}
+- (BOOL)showsLoadMoreInSection:(NSInteger)section {
+ return self.nextOffset&&section==(NSInteger)self.visibleSections.count-1&&self.visibleSections.count==1;
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.visibleSections.count; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+ return [self.visibleSections[section][@"rows"] count]+([self showsLoadMoreInSection:section]?1:0);
+}
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+ NSDictionary *item=self.visibleSections[section];
+ return [NSString stringWithFormat:@"%@ (%lu)",ZSStudioLocalized(item[@"title"]),(unsigned long)[item[@"rows"] count]];
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+ UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:@"analysis"]?:[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"analysis"];
+ NSArray<NSString *> *rows=self.visibleSections[indexPath.section][@"rows"];
+ BOOL loadMore=indexPath.row>=(NSInteger)rows.count;
+ // Attributed text keeps binary strings/symbols exact (no fragment
+ // localization); summary rows were localized when built.
+ NSString *text=loadMore?ZSStudioLocalized(@"تحميل المزيد"):rows[indexPath.row];
+ cell.textLabel.attributedText=[[NSAttributedString alloc]initWithString:text attributes:@{
+  NSFontAttributeName:[UIFont monospacedSystemFontOfSize:12 weight:loadMore?UIFontWeightSemibold:UIFontWeightRegular],
+  NSForegroundColorAttributeName:loadMore?UIColor.labelColor:UIColor.secondaryLabelColor}];
+ cell.textLabel.numberOfLines=0;cell.selectionStyle=UITableViewCellSelectionStyleDefault;
+ return cell;
+}
+- (void)copyText:(NSString *)text {
+ if(!text.length)return;
+ UIPasteboard.generalPasteboard.string=text;
+ NSString *previous=self.status.text;self.status.text=@"نُسخ إلى الحافظة.";
+ __weak typeof(self) weakSelf=self;
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(1.2*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+  StudioDylibAnalysis *self=weakSelf;if(self&&[self.status.text isEqual:ZSStudioLocalized(@"نُسخ إلى الحافظة.")])self.status.text=previous;});
+}
+- (void)copyAll { [self copyText:self.output]; }
+- (void)copyAllFromGesture:(UILongPressGestureRecognizer *)gesture {
+ if(gesture.state==UIGestureRecognizerStateBegan)[self copyAll];
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+ [tableView deselectRowAtIndexPath:indexPath animated:YES];
+ NSArray<NSString *> *rows=self.visibleSections[indexPath.section][@"rows"];
+ if(indexPath.row>=(NSInteger)rows.count){[self runAnalysis:self.action append:YES];return;}
+ [self copyText:rows[indexPath.row]];
+}
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath point:(CGPoint)point {
+ NSDictionary *section=self.visibleSections[indexPath.section];
+ NSArray<NSString *> *rows=section[@"rows"];
+ if(indexPath.row>=(NSInteger)rows.count)return nil;
+ NSString *row=rows[indexPath.row];
+ NSString *sectionText=[NSString stringWithFormat:@"%@ (%lu)\n%@",ZSStudioLocalized(section[@"title"]),(unsigned long)rows.count,[rows componentsJoinedByString:@"\n"]];
+ __weak typeof(self) weakSelf=self;
+ return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggested){
+  return [UIMenu menuWithTitle:@"" children:@[
+   [UIAction actionWithTitle:@"نسخ" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(__unused UIAction *action){[weakSelf copyText:row];}],
+   [UIAction actionWithTitle:@"نسخ القسم" image:[UIImage systemImageNamed:@"list.bullet.rectangle"] identifier:nil handler:^(__unused UIAction *action){[weakSelf copyText:sectionText];}],
+   [UIAction actionWithTitle:@"نسخ الكل" image:[UIImage systemImageNamed:@"doc.on.doc.fill"] identifier:nil handler:^(__unused UIAction *action){[weakSelf copyAll];}],
+   [UIAction actionWithTitle:@"مشاركة التقرير" image:[UIImage systemImageNamed:@"square.and.arrow.up"] identifier:nil handler:^(__unused UIAction *action){[weakSelf share];}],
+  ]];}];
+}
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText { [self refreshVisible]; }
+- (void)searchBarCancelButtonClicked:(UISearchBar *)searchBar { searchBar.text=@"";[searchBar resignFirstResponder];[self refreshVisible]; }
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+ [searchBar resignFirstResponder];
+ // Single-category lists re-query the parser so matches beyond the loaded
+ // page are found; the comprehensive view filters what is already loaded.
+ if(self.binaryData&&[@[@"symbols",@"strings",@"functions",@"disassemble"] containsObject:self.action])[self runAnalysis:self.action];
+ else [self refreshVisible];
+}
 - (void)share {
  if(!self.output.length)return;NSString *directory=[NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"DylibAnalysis"];NSError *error=nil;if(![NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:&error]){Message(self,@"تعذر حفظ التقرير",error.localizedDescription);return;}
- NSString *name=[NSString stringWithFormat:@"%@-%@.txt",self.fileName.stringByDeletingPathExtension,self.action?:@"overview"];NSString *path=[directory stringByAppendingPathComponent:name];if(![self.output writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&error]){Message(self,@"تعذر حفظ التقرير",error.localizedDescription);return;}
+ NSString *name=[NSString stringWithFormat:@"%@-%@.txt",self.fileName.stringByDeletingPathExtension,self.action?:@"smart"];NSString *path=[directory stringByAppendingPathComponent:name];if(![self.output writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&error]){Message(self,@"تعذر حفظ التقرير",error.localizedDescription);return;}
  UIActivityViewController *activity=[[UIActivityViewController alloc]initWithActivityItems:@[[NSURL fileURLWithPath:path]] applicationActivities:nil];activity.popoverPresentationController.sourceView=self.view;activity.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(self.view.bounds),CGRectGetMidY(self.view.bounds),1,1);[self presentViewController:activity animated:YES completion:nil];
 }
 @end
-
 @interface StudioHome : UITableViewController <UISearchResultsUpdating,UISearchControllerDelegate>
 @property NSUInteger reloadGeneration;
 @property NSDictionary *projectFileCounts;
@@ -1260,7 +1507,7 @@ static void OpenLinuxProjectTerminal(UIViewController *host,NSString *root){
  UIView *header=[UIView new];UILabel *label=Label(self.trashMode?@"مشروع استعادة السلالم اليسرى":@"المشاريع الأخيرة",12,YES);label.textColor=UIColor.secondaryLabelColor;label.translatesAutoresizingMaskIntoConstraints=NO;[header addSubview:label];[NSLayoutConstraint activateConstraints:@[[label.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:22],[label.centerYAnchor constraintEqualToAnchor:header.centerYAnchor]]];
  if(!self.allProjects&&!self.trashMode){UIButton *all=[UIButton buttonWithType:UIButtonTypeSystem];[all setTitle:@"جميع المشاريع" forState:UIControlStateNormal];all.accessibilityLabel=@"جميع المشاريع";all.titleLabel.font=[UIFont systemFontOfSize:12 weight:UIFontWeightMedium];all.tintColor=PrimaryTint();all.translatesAutoresizingMaskIntoConstraints=NO;[all addTarget:self action:@selector(showAllProjects) forControlEvents:UIControlEventTouchUpInside];[header addSubview:all];[NSLayoutConstraint activateConstraints:@[[all.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-22],[all.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],[all.heightAnchor constraintEqualToConstant:44],[label.trailingAnchor constraintLessThanOrEqualToAnchor:all.leadingAnchor constant:-12]]];}return header;
 }
-- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)section{return self.trashMode?@"تُحذف المشاريع من المهملات نهائياً بعد سبعة أيام.":nil;}
+- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)section{return self.trashMode?ZSStudioLocalized(@"تُحذف المشاريع من المهملات نهائياً بعد سبعة أيام."):nil;}
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)i{UITableViewCell *c=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];if(!self.recent.count){c.textLabel.text=self.trashMode?@"المهملات فارغة":@"لا توجد مشاريع";c.textLabel.font=[UIFont systemFontOfSize:13];c.textLabel.textColor=UIColor.secondaryLabelColor;return c;}NSArray *rows=self.allProjects&&!self.trashMode?self.visibleProjects:self.recent;if(i.row>=rows.count){c.textLabel.text=self.projectSearch.searchBar.text.length?@"لا توجد مشاريع":@"لا توجد مشاريع";c.textLabel.textColor=UIColor.secondaryLabelColor;return c;}NSString *p=rows[i.row];c.textLabel.text=ProjectName(p);c.textLabel.font=[UIFont systemFontOfSize:16 weight:UIFontWeightMedium];NSDate *date=self.saveDates[p];NSString *saved=SavedTimeLabel(date,NSDate.date);NSUInteger files=[self.projectFileCounts[p] unsignedIntegerValue];c.detailTextLabel.text=[NSString stringWithFormat:@"%@ · %lu ملفاً · آخر حفظ %@",[Config(p)[@"package"] isEqual:@NO]?@"مكتبة ديناميكية":@"مشروع Logos",(unsigned long)files,saved];c.detailTextLabel.numberOfLines=2;c.detailTextLabel.font=[UIFont systemFontOfSize:11];if(date){NSDateFormatter *exact=[NSDateFormatter new];exact.dateFormat=@"yyyy-MM-dd HH:mm";c.accessibilityValue=[@"آخر حفظ " stringByAppendingString:[exact stringFromDate:date]];}c.detailTextLabel.textColor=UIColor.secondaryLabelColor;c.imageView.image=[UIImage systemImageNamed:@"curlybraces.square"];c.imageView.tintColor=UIColor.secondaryLabelColor;if(self.selectionMode){c.accessoryView=[[UIImageView alloc] initWithImage:[UIImage systemImageNamed:[self.selectedProjects containsObject:p]?@"checkmark.circle.fill":@"circle"]];((UIImageView *)c.accessoryView).tintColor=UIColor.secondaryLabelColor;}c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
 - (CGFloat)tableView:(UITableView *)t heightForRowAtIndexPath:(NSIndexPath *)i{return 76;}
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)i{[t deselectRowAtIndexPath:i animated:YES];NSArray *rows=self.allProjects&&!self.trashMode?self.visibleProjects:self.recent;if(i.row>=rows.count)return;NSString *path=rows[i.row];if(self.selectionMode){[self toggleProject:path];return;}if(self.trashMode){[self restoreProject:path];return;}if(self.projectSearch.active){self.pendingProject=path;self.projectSearch.active=NO;}else[self openSelectedProject:path];}

@@ -1120,7 +1120,29 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
 @implementation ZSIPAToolsViewController
 
 - (instancetype)init {
-    return [super initWithStyle:UITableViewStyleInsetGrouped];
+    self = [super initWithStyle:UITableViewStyleInsetGrouped];
+    if (self) {
+        // The root controller is created when the app starts, so this also
+        // cleans up unedited imports left behind by a previous session
+        // that was closed/killed before any edit was made.
+        [self cleanupUnmodifiedEntries];
+        [NSNotificationCenter.defaultCenter addObserver:self
+                                               selector:@selector(handleWillTerminate)
+                                                   name:UIApplicationWillTerminateNotification
+                                                 object:nil];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)handleWillTerminate {
+    [self cleanupUnmodifiedEntries];
+    // An import that was never edited is only a hidden copy; do not leave
+    // it eating storage after the app closes. Edited entries are kept.
+    if (!self.currentModified) [self discardUnmodifiedEntry:self.currentEntryID];
 }
 
 - (void)viewDidLoad {
@@ -1346,6 +1368,71 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
     return [directory stringByAppendingPathComponent:fileName];
 }
 
+// Marker file present while the extracted tree has changes the saved
+// .ipa does not (an edit whose auto-save packaging failed, or a mutation
+// that failed part-way). It survives closing the app, unlike the
+// in-memory currentNeedsPackage flag, so sharing after a restart — or
+// from the saved list after switching to another app — can never
+// silently send the older saved .ipa: it must repackage first, and a
+// packaging failure surfaces as an error instead of sharing stale data.
+- (NSString *)needsPackageMarkerPathForDirectory:(NSString *)directory {
+    return directory ? [directory stringByAppendingPathComponent:@".needs-package"] : nil;
+}
+
+// The saved .ipa file name inside an entry directory, ignoring the
+// temporary packaging file. Newest wins if several are left behind.
+- (NSString *)savedIPAFileNameInDirectory:(NSString *)directory {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *best = nil;
+    NSDate *bestDate = nil;
+    for (NSString *item in [fm contentsOfDirectoryAtPath:directory error:nil]) {
+        if (![item hasSuffix:@".ipa"] || [item isEqualToString:@".autosave-tmp.ipa"]) continue;
+        NSDate *date = [fm attributesOfItemAtPath:[directory stringByAppendingPathComponent:item]
+                                            error:nil].fileModificationDate;
+        if (!best || (date && (!bestDate || [date compare:bestDate] == NSOrderedDescending))) {
+            best = item;
+            bestDate = date;
+        }
+    }
+    return best;
+}
+
+- (BOOL)entryDirectoryNeedsPackage:(NSString *)directory
+                              meta:(NSDictionary *)meta
+                           ipaPath:(NSString *)ipaPath {
+    if (!directory) return YES;
+    if ([meta[@"needsPackage"] boolValue]) return YES;
+    if ([NSFileManager.defaultManager
+            fileExistsAtPath:[self needsPackageMarkerPathForDirectory:directory]])
+        return YES;
+    // Entries saved before the marker existed: a failed auto-save rewrote
+    // meta (updatedAt) after the failure, while a successful one writes
+    // meta immediately after moving the new .ipa into place. A meta much
+    // newer than the saved .ipa therefore means the .ipa is stale.
+    NSDate *updatedAt = [meta[@"updatedAt"] isKindOfClass:NSDate.class] ? meta[@"updatedAt"] : nil;
+    NSDate *ipaDate = ipaPath ? [NSFileManager.defaultManager
+        attributesOfItemAtPath:ipaPath error:nil].fileModificationDate : nil;
+    if (updatedAt && ipaDate && [updatedAt timeIntervalSinceDate:ipaDate] > 3.0) return YES;
+    return NO;
+}
+
+// Mark the current entry as having changes the saved .ipa does not, and
+// persist that before mutating anything, so a failure part-way through
+// an edit (or while packaging it) can never make share send the old
+// saved .ipa as if it contained the edit.
+- (void)markCurrentEntryNeedsPackage {
+    self.currentModified = YES;
+    self.currentNeedsPackage = YES;
+    NSString *directory = [self entryDirectoryForID:self.currentEntryID];
+    if (directory) {
+        [NSFileManager.defaultManager createDirectoryAtPath:directory
+                                withIntermediateDirectories:YES attributes:nil error:nil];
+        [[NSData data] writeToFile:[self needsPackageMarkerPathForDirectory:directory]
+                           options:0 error:nil];
+    }
+    [self writeMetaForCurrentEntry:nil];
+}
+
 - (BOOL)writeMetaForCurrentEntry:(NSError **)error {
     NSString *directory = [self entryDirectoryForID:self.currentEntryID];
     if (!directory) return YES;
@@ -1360,6 +1447,7 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
     meta[@"build"] = self.info[@"CFBundleVersion"] ?: @"";
     meta[@"originalIPAName"] = self.originalIPAName ?: @"";
     meta[@"modified"] = @(self.currentModified);
+    meta[@"needsPackage"] = @(self.currentNeedsPackage);
     meta[@"updatedAt"] = [NSDate date];
     NSString *ipaPath = [self savedIPAPathForEntry:meta];
     if (ipaPath && [fm fileExistsAtPath:ipaPath]) {
@@ -1375,17 +1463,45 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
 }
 
 - (void)reloadSavedEntries {
+    [self cleanupUnmodifiedEntries];
     NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
     for (NSString *name in [fm contentsOfDirectoryAtPath:[self savedRoot] error:nil]) {
         NSString *directory = [[self savedRoot] stringByAppendingPathComponent:name];
         NSDictionary *meta = [self metaForEntryDirectory:directory];
-        if (!meta || ![meta[@"modified"] boolValue]) continue;
+        NSString *ipaFileName = [self savedIPAFileNameInDirectory:directory];
+        BOOL hasMarker = [fm fileExistsAtPath:
+                          [self needsPackageMarkerPathForDirectory:directory]];
+        if (!meta) {
+            // No meta but a saved .ipa exists (meta write failed or was
+            // lost): surface it instead of leaving a hidden copy eating
+            // storage with no way to share or delete it.
+            if (!ipaFileName) continue;
+            NSString *ipaPath = [directory stringByAppendingPathComponent:ipaFileName];
+            NSString *displayName = ipaFileName.stringByDeletingPathExtension;
+            if ([displayName hasSuffix:@"-modified"])
+                displayName = [displayName substringToIndex:displayName.length - @"-modified".length];
+            meta = @{@"displayName": displayName ?: @"",
+                     @"ipaFileName": ipaFileName,
+                     @"modified": @YES,
+                     @"updatedAt": [fm attributesOfItemAtPath:ipaPath error:nil]
+                                       .fileModificationDate ?: [NSDate distantPast]};
+        } else if (![meta[@"modified"] boolValue] && !hasMarker && !ipaFileName) {
+            continue; // plain unedited import; cleanup removes it
+        }
         NSMutableDictionary *entry = [meta mutableCopy];
         entry[@"id"] = name;
+        // An entry with a saved .ipa or a needs-package marker was edited
+        // even if its meta still says otherwise (meta write failed).
+        entry[@"modified"] = @YES;
+        if (![entry[@"ipaFileName"] length] && ipaFileName)
+            entry[@"ipaFileName"] = ipaFileName;
         NSString *ipaPath = [self savedIPAPathForEntry:entry];
         BOOL ipaExists = ipaPath && [fm fileExistsAtPath:ipaPath];
         entry[@"ipaExists"] = @(ipaExists);
+        entry[@"needsPackage"] = @([self entryDirectoryNeedsPackage:directory
+                                                                meta:entry
+                                                             ipaPath:ipaPath]);
         if (ipaExists) {
             entry[@"size"] = @([[fm attributesOfItemAtPath:ipaPath error:nil][NSFileSize]
                                 unsignedLongLongValue]);
@@ -1403,13 +1519,34 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
 }
 
 // Discard a previous import that was never modified, so unedited copies do
-// not pile up. Modified entries are always kept.
+// not pile up. Anything edited — modified meta, a needs-package marker,
+// or a saved .ipa — is always kept.
 - (void)discardUnmodifiedEntry:(NSString *)entryID {
     if (!entryID.length) return;
     NSString *directory = [self entryDirectoryForID:entryID];
     NSDictionary *meta = [self metaForEntryDirectory:directory];
-    if (meta && [meta[@"modified"] boolValue]) return;
-    [NSFileManager.defaultManager removeItemAtPath:directory error:nil];
+    if ([meta[@"modified"] boolValue]) return;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if ([fm fileExistsAtPath:[self needsPackageMarkerPathForDirectory:directory]]) return;
+    if ([self savedIPAFileNameInDirectory:directory]) return;
+    [fm removeItemAtPath:directory error:nil];
+}
+
+// Remove unedited imports left behind by a previous session (imported,
+// never edited, app closed) plus stale temporary packaging files. The
+// entry currently open is kept; while work is running nothing is
+// touched, because an import in progress has no meta yet and is not yet
+// the current entry.
+- (void)cleanupUnmodifiedEntries {
+    if (self.busy) return;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *name in [fm contentsOfDirectoryAtPath:[self savedRoot] error:nil]) {
+        NSString *directory = [[self savedRoot] stringByAppendingPathComponent:name];
+        [fm removeItemAtPath:[directory stringByAppendingPathComponent:@".autosave-tmp.ipa"]
+                       error:nil];
+        if ([name isEqualToString:self.currentEntryID]) continue;
+        [self discardUnmodifiedEntry:name];
+    }
 }
 
 - (NSString *)sanitizedIPAFileName {
@@ -1487,16 +1624,22 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
                                                                   options:0 error:nil];
     [metaData writeToFile:[directory stringByAppendingPathComponent:@"meta.plist"]
                   options:NSDataWritingAtomic error:nil];
-    return [self writeMetaForCurrentEntry:error];
+    if (![self writeMetaForCurrentEntry:error]) {
+        // The new .ipa is in place but its state could not be recorded;
+        // keep the needs-package marker so share repackages (or errors)
+        // instead of trusting a file whose state is unrecorded.
+        self.currentNeedsPackage = YES;
+        return NO;
+    }
+    [fm removeItemAtPath:[self needsPackageMarkerPathForDirectory:directory] error:nil];
+    return YES;
 }
 
 // Auto-save after a modification. A packaging failure does not undo the
 // modification: the entry is still marked modified (so it stays listed and
 // reopenable) and export will retry packaging, but the user is warned.
 - (void)autoSaveWithProgress:(ZSIPProgressBlock)progress {
-    self.currentModified = YES;
-    self.currentNeedsPackage = YES;
-    [self writeMetaForCurrentEntry:nil];
+    [self markCurrentEntryNeedsPackage];
     [self setBusyStage:ZSIPLoc(@"جارٍ الحفظ التلقائي", @"Auto-saving…")];
     NSError *saveError = nil;
     if (![self packageCurrentIPAWithProgress:progress error:&saveError]) {
@@ -1504,7 +1647,9 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
             ZSIPLoc(@"تم تطبيق التعديل وحفظه داخل التطبيق، لكن تعذر تجهيز ملف IPA المعدّل: %@",
                     @"The change was applied and saved in the app, but the modified IPA could not be packaged: %@"),
             saveError.localizedDescription ?: ZSIPLoc(@"خطأ غير معروف", @"Unknown error")];
-        [self writeMetaForCurrentEntry:nil];
+        // Persist the stale state again: the saved .ipa (if any) is the
+        // previous version and must not be shared as the new edit.
+        [self markCurrentEntryNeedsPackage];
     }
 }
 
@@ -1668,6 +1813,105 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
         [self confirmDeleteSavedEntry:self.savedEntries[indexPath.row]];
 }
 
+// Swipe/long-press menus are not covered by the global label/alert
+// translation, so their titles go through ZSIPLoc like every other
+// string in this file; otherwise they stayed in the device language
+// (Arabic) while the app was in English mode.
+- (NSString *)tableView:(UITableView *)tableView
+    titleForDeleteConfirmationButtonForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return ZSIPLoc(@"حذف", @"Delete");
+}
+
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
+    trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if ([self sectionKindAtIndex:indexPath.section] != ZSIPSectionSaved ||
+        indexPath.row >= (NSInteger)self.savedEntries.count)
+        return nil;
+    NSDictionary *entry = self.savedEntries[indexPath.row];
+    __weak typeof(self) weakSelf = self;
+    UIContextualAction *delete = [UIContextualAction
+        contextualActionWithStyle:UIContextualActionStyleDestructive
+                            title:ZSIPLoc(@"حذف", @"Delete")
+                          handler:^(UIContextualAction *action, UIView *sourceView,
+                                    void (^completionHandler)(BOOL)) {
+        completionHandler(NO); // confirmation alert decides
+        [weakSelf confirmDeleteSavedEntry:entry];
+    }];
+    UISwipeActionsConfiguration *configuration =
+        [UISwipeActionsConfiguration configurationWithActions:@[delete]];
+    configuration.performsFirstActionWithFullSwipe = NO;
+    return configuration;
+}
+
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView
+    contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath
+                                        point:(CGPoint)point {
+    if (self.busy) return nil;
+    ZSIPSectionKind kind = [self sectionKindAtIndex:indexPath.section];
+    __weak typeof(self) weakSelf = self;
+    NSMutableArray<UIMenuElement *> *actions = [NSMutableArray array];
+    NSString *menuTitle = nil;
+    if (kind == ZSIPSectionSaved && indexPath.row < (NSInteger)self.savedEntries.count) {
+        NSDictionary *entry = self.savedEntries[indexPath.row];
+        menuTitle = [entry[@"displayName"] length] ? entry[@"displayName"]
+                                                   : entry[@"originalIPAName"];
+        [actions addObject:[UIAction actionWithTitle:ZSIPLoc(@"فتح وتعديل", @"Open & Edit")
+                                                image:[UIImage systemImageNamed:@"folder"]
+                                           identifier:nil
+                                              handler:^(__unused UIAction *action) {
+            [weakSelf openSavedEntry:entry shareAfter:NO];
+        }]];
+        [actions addObject:[UIAction actionWithTitle:ZSIPLoc(@"مشاركة IPA المعدّل", @"Share Modified IPA")
+                                                image:[UIImage systemImageNamed:@"square.and.arrow.up"]
+                                           identifier:nil
+                                              handler:^(__unused UIAction *action) {
+            [weakSelf shareSavedEntry:entry];
+        }]];
+        UIAction *delete = [UIAction actionWithTitle:ZSIPLoc(@"حذف من المحفوظة", @"Delete Saved App")
+                                                image:[UIImage systemImageNamed:@"trash"]
+                                           identifier:nil
+                                              handler:^(__unused UIAction *action) {
+            [weakSelf confirmDeleteSavedEntry:entry];
+        }];
+        delete.attributes = UIMenuElementAttributesDestructive;
+        [actions addObject:delete];
+    } else if (kind == ZSIPSectionLibraries &&
+               indexPath.row < (NSInteger)self.libraries.count) {
+        NSDictionary *library = self.libraries[indexPath.row];
+        menuTitle = library[@"name"];
+        if (![library[@"injected"] boolValue]) {
+            [actions addObject:[UIAction actionWithTitle:ZSIPLoc(@"حقن في التطبيق", @"Inject into App")
+                                                    image:[UIImage systemImageNamed:@"syringe.fill"]
+                                               identifier:nil
+                                                  handler:^(__unused UIAction *action) {
+                [weakSelf injectExistingLibrary:library];
+            }]];
+        }
+        [actions addObject:[UIAction actionWithTitle:ZSIPLoc(@"استخراج", @"Extract")
+                                                image:[UIImage systemImageNamed:@"square.and.arrow.up"]
+                                           identifier:nil
+                                              handler:^(__unused UIAction *action) {
+            [weakSelf extractLibrary:library];
+        }]];
+        UIAction *delete = [UIAction actionWithTitle:ZSIPLoc(@"حذف", @"Delete")
+                                                image:[UIImage systemImageNamed:@"trash"]
+                                           identifier:nil
+                                              handler:^(__unused UIAction *action) {
+            [weakSelf confirmDeleteLibrary:library];
+        }];
+        delete.attributes = UIMenuElementAttributesDestructive;
+        [actions addObject:delete];
+    } else {
+        return nil;
+    }
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil
+                                                   previewProvider:nil
+                                                    actionProvider:^UIMenu *(
+                                                        NSArray<UIMenuElement *> *suggestedActions) {
+        return [UIMenu menuWithTitle:menuTitle ?: @"" children:actions];
+    }];
+}
+
 - (UITableViewCell *)cellWithTitle:(NSString *)title subtitle:(NSString *)subtitle
                               icon:(NSString *)icon accessory:(BOOL)accessory {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
@@ -1707,7 +1951,7 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
         formatter.timeStyle = NSDateFormatterShortStyle;
         [details addObject:[formatter stringFromDate:entry[@"updatedAt"]]];
     }
-    if (![entry[@"ipaExists"] boolValue])
+    if (![entry[@"ipaExists"] boolValue] || [entry[@"needsPackage"] boolValue])
         [details addObject:ZSIPLoc(@"سيُجهَّز عند المشاركة", @"Packaged when shared")];
     UITableViewCell *cell = [self cellWithTitle:title
                                        subtitle:[details componentsJoinedByString:@" · "]
@@ -1942,11 +2186,33 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
         self.originalIPAName = entry[@"originalIPAName"];
         self.currentEntryID = entryID;
         self.currentModified = [entry[@"modified"] boolValue];
-        // The saved .ipa already contains every auto-saved change.
-        self.currentNeedsPackage = !(savedIPA &&
-            [NSFileManager.defaultManager fileExistsAtPath:savedIPA]);
+        // The saved .ipa contains every auto-saved change only when no
+        // later edit failed to package; that state is persisted in the
+        // marker/meta, so a stale .ipa is repackaged (or errors) here
+        // instead of being shared as the latest edit.
+        self.currentNeedsPackage = [entry[@"needsPackage"] boolValue] ||
+            [self entryDirectoryNeedsPackage:work meta:entry ipaPath:savedIPA] ||
+            !(savedIPA && [NSFileManager.defaultManager fileExistsAtPath:savedIPA]);
         if (shareAfter) [self exportIPA];
     }];
+}
+
+// Share a saved entry. Direct sharing is only for a saved .ipa known to
+// contain every edit; a stale one (a later edit failed to package) goes
+// through open+export, which repackages first and surfaces an error
+// rather than silently sending the previous version.
+- (void)shareSavedEntry:(NSDictionary *)entry {
+    NSString *savedIPA = [self savedIPAPathForEntry:entry];
+    BOOL isCurrent = [entry[@"id"] isEqualToString:self.currentEntryID];
+    BOOL needsPackage = [entry[@"needsPackage"] boolValue] ||
+        [self entryDirectoryNeedsPackage:[self entryDirectoryForID:entry[@"id"]]
+                                    meta:entry ipaPath:savedIPA];
+    if (!isCurrent && !needsPackage && savedIPA &&
+        [NSFileManager.defaultManager fileExistsAtPath:savedIPA]) {
+        [self shareFile:savedIPA];
+    } else {
+        [self openSavedEntry:entry shareAfter:YES];
+    }
 }
 
 - (void)savedEntryActions:(NSDictionary *)entry {
@@ -1963,14 +2229,7 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
     [sheet addAction:[UIAlertAction actionWithTitle:ZSIPLoc(@"مشاركة IPA المعدّل", @"Share Modified IPA")
                                                style:UIAlertActionStyleDefault
                                              handler:^(UIAlertAction *action) {
-        NSString *savedIPA = [self savedIPAPathForEntry:entry];
-        BOOL isCurrent = [entry[@"id"] isEqualToString:self.currentEntryID];
-        if (!isCurrent && savedIPA &&
-            [NSFileManager.defaultManager fileExistsAtPath:savedIPA]) {
-            [self shareFile:savedIPA];
-        } else {
-            [self openSavedEntry:entry shareAfter:YES];
-        }
+        [self shareSavedEntry:entry];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:ZSIPLoc(@"حذف من المحفوظة", @"Delete Saved App")
                                                style:UIAlertActionStyleDestructive
@@ -2066,6 +2325,7 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
     NSString *oldBundle = self.info[@"CFBundleIdentifier"];
     [self runBusy:ZSIPLoc(@"جارٍ الحفظ", @"Saving…") progress:YES
              work:^BOOL(ZSIPProgressBlock progress, NSError **error) {
+        [self markCurrentEntryNeedsPackage];
         NSFileManager *fm = NSFileManager.defaultManager;
         if ([key isEqualToString:@"name"]) {
             self.info[@"CFBundleDisplayName"] = value;
@@ -2182,6 +2442,7 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
     };
     [self runBusy:ZSIPLoc(@"جارٍ تغيير الصورة", @"Changing icon…") progress:YES
              work:^BOOL(ZSIPProgressBlock progress, NSError **error) {
+        [self markCurrentEntryNeedsPackage];
         for (NSString *name in icons) {
             NSData *data = [self pngDataForImage:image size:icons[name].doubleValue];
             if (!data || ![data writeToFile:[self.appPath stringByAppendingPathComponent:name]
@@ -2237,6 +2498,7 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
             if (ZSIPIsARM64Slice(sliceData, &filetype) && filetype == MH_DYLIB) valid = YES;
         }
         if (!valid) return ZSIPFail(error, ZSIPLoc(@"الملف المختار ليس مكتبة dylib ‏arm64 صالحة", @"The selected file is not a valid arm64 dylib"));
+        [self markCurrentEntryNeedsPackage];
         NSFileManager *fm = NSFileManager.defaultManager;
         if (![fm createDirectoryAtPath:frameworks withIntermediateDirectories:YES attributes:nil error:error])
             return NO;
@@ -2287,6 +2549,7 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
     NSString *executable = self.executablePath;
     [self runBusy:ZSIPLoc(@"جارٍ حقن المكتبة", @"Injecting library…") progress:YES
              work:^BOOL(ZSIPProgressBlock progress, NSError **error) {
+        [self markCurrentEntryNeedsPackage];
         BOOL transformed = ZSIPTransformMachO(executable, ^BOOL(NSMutableData *slice, NSError **sliceError) {
             ZSIPRemoveDuplicateRPaths(slice);
             if (!ZSIPAddLoadCommand(slice, LC_RPATH, @"@executable_path/Frameworks", sliceError)) {
@@ -2457,6 +2720,7 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
             return ZSIPFail(error, ZSIPLoc(@"هذه مكتبة أصلية تعتمد عليها ملفات أخرى في التطبيق، وحذفها سيكسر التطبيق المصدَّر",
                                            @"This is an original library other files in the app depend on; deleting it would break the exported app"));
         }
+        [self markCurrentEntryNeedsPackage];
         NSMutableSet<NSString *> *mainLoadNames = [NSMutableSet set];
         for (NSDictionary *reference in references) {
             if ([reference[@"binary"] isEqualToString:executableName])
@@ -2512,11 +2776,18 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
     NSDictionary *entry = @{@"id": self.currentEntryID ?: @"",
                             @"ipaFileName": [self sanitizedIPAFileName]};
     NSString *savedIPA = [self savedIPAPathForEntry:entry];
-    if (!self.currentNeedsPackage && savedIPA &&
+    NSString *directory = [self entryDirectoryForID:self.currentEntryID];
+    BOOL needsPackage = self.currentNeedsPackage ||
+        [self entryDirectoryNeedsPackage:directory
+                                    meta:[self metaForEntryDirectory:directory]
+                                 ipaPath:savedIPA];
+    if (!needsPackage && savedIPA &&
         [NSFileManager.defaultManager fileExistsAtPath:savedIPA]) {
         [self shareFile:savedIPA];
         return;
     }
+    // Packaging is owed: if it fails, runBusy shows the error and nothing
+    // is shared, so the previous saved version is never sent silently.
     __block NSString *output = nil;
     [self runBusy:ZSIPLoc(@"جارٍ تصدير IPA", @"Exporting IPA…") progress:YES
              work:^BOOL(ZSIPProgressBlock progress, NSError **error) {

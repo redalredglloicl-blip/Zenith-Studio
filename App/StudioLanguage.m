@@ -38,6 +38,68 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"استخراج":@"Extract",
 @"حذف المكتبة؟":@"Delete Library?",
 @"بناء dylib":@"Build dylib",
+@"حول":@"About",
+@"امتداد لوحة المفاتيح":@"Keyboard Extension",
+@"تفعيل لوحة المفاتيح":@"Enable Keyboard",
+@"اسم لوحة المفاتيح":@"Keyboard Name",
+@"طلب الوصول الكامل (Open Access)":@"Request Full Access (Open Access)",
+@"لوحة مفاتيح — Objective-C":@"Keyboard — Objective-C",
+@"أدخل اسم التطبيق. تنبيه: لوحة المفاتيح تستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع.":@"Enter the app name. Note: the keyboard uses an extra App ID when signing.",
+@"تنبيه: لوحة المفاتيح تستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع. شيفرتها في مجلد Keyboard داخل ملفات المشروع.":@"Note: the keyboard uses an extra App ID when signing. Its code is in the Keyboard folder in the project files.",
+@"تنبيه: لوحة المفاتيح تستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع، لأن حزمتها منفصلة عن التطبيق المضيف.":@"Note: the keyboard uses an extra App ID when signing because its bundle is separate from the host app.",
+@"ستُبنى لوحة المفاتيح من مجلد Keyboard داخل المشروع وتُضمّن في PlugIns. تنبيه: تستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع، لأن حزمتها هي حزمة التطبيق مضافاً إليها .keyboard. احفظ الإعدادات ثم ابنِ IPA.":@"The keyboard will be built from the Keyboard folder in the project and embedded in PlugIns. Note: it uses an extra App ID when signing because its bundle is the app bundle plus .keyboard. Save the settings, then build the IPA.",
+@"امتداد لوحة المفاتيح مفعّل: %@.keyboard — تنبيه: يستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع.":@"Keyboard extension enabled: %@.keyboard — Note: it uses an extra App ID when signing.",
+@"بناء امتداد لوحة المفاتيح: %@ (%@) — الكلاس الرئيسي: %@":@"Building keyboard extension: %@ (%@) — Principal class: %@",
+@"اكتمل امتداد لوحة المفاتيح: PlugIns/%@.appex (الوصول الكامل: %@)":@"Keyboard extension complete: PlugIns/%@.appex (Full Access: %@)",
+@"مطلوب":@"Requested",
+@"غير مطلوب":@"Not requested",
+@"يوجد مجلد Keyboard لكن امتداد لوحة المفاتيح غير مفعّل في إعدادات المشروع، فلن يُبنى ولن يُضمّن.":@"A Keyboard folder exists but the keyboard extension is not enabled in project settings, so it will not be built or embedded.",
+@"لوحة المفاتيح مفعّلة لكن لا توجد ملفات مصدر (.m أو .mm أو .c أو .cpp) في مجلد Keyboard.":@"The keyboard is enabled but there are no source files (.m, .mm, .c or .cpp) in the Keyboard folder.",
+@"لم يُعثر على كلاس يرث من UIInputViewController في مجلد Keyboard. أضف كلاساً رئيسياً للوحة المفاتيح هناك.":@"No class inheriting from UIInputViewController was found in the Keyboard folder. Add a principal keyboard class there.",
+@"تعذر تجهيز لوحة المفاتيح":@"Could not prepare the keyboard",
+@"اكتملت لوحة المفاتيح":@"Keyboard complete",
+@"ربط لوحة المفاتيح":@"Linking keyboard",
+@"ربط امتداد لوحة المفاتيح arm64...":@"Linking keyboard extension arm64...",
+@"مشاركة الملف الحالي":@"Share Current File",
+@"بحث وتصفية":@"Search and Filter",
+@"مهم":@"Notable",
+@"تحليل شامل":@"Full Analysis",
+@"نسخ الكل":@"Copy All",
+@"حذف الكل":@"Delete All",
+@"لا توجد إعادة":@"Nothing to Redo",
+@"مشاركة التقرير":@"Share Report",
+@"شبكة":@"Network",
+@"تشفير وأمان":@"Crypto & Security",
+@"تحميل ديناميكي":@"Dynamic Loading",
+@"ملفات ومسارات":@"Files & Paths",
+@"روابط وعناوين":@"Links & Addresses",
+@"ملف كائن (Object)":@"Object File",
+@"ملف تنفيذي":@"Executable",
+@"مكتبة ديناميكية (dylib)":@"Dynamic Library (dylib)",
+@"محمّل ديناميكي":@"Dynamic Linker",
+@"حزمة (Bundle)":@"Bundle",
+@"رموز تصحيح (dSYM)":@"Debug Symbols (dSYM)",
+@"إضافة نواة (Kext)":@"Kernel Extension (Kext)",
+@"الملف: %@":@"File: %@",
+@"النوع: %@":@"Type: %@",
+@"الحجم: %@ (%@ بايت)":@"Size: %@ (%@ bytes)",
+@"اسم التثبيت: %@":@"Install Name: %@",
+@"التشفير: موجود (%lu نطاقاً) — لا يمكن استعادة المحتوى المشفّر ساكناً":@"Encryption: present (%lu ranges) — encrypted content cannot be recovered statically",
+@"التشفير: غير موجود":@"Encryption: not present",
+@"المكتبات المرتبطة: %lu · الأقسام: %lu":@"Linked libraries: %lu · Sections: %lu",
+@"الرموز: %lu%@ · الدوال: %lu%@ · السلاسل النصية: %lu%@":@"Symbols: %lu%@ · Functions: %lu%@ · Strings: %lu%@",
+@" فأكثر":@" or more",
+@"عناصر مهمة تستحق المراجعة: %lu":@"Notable items worth reviewing: %lu",
+@"تعذر جزء من التحليل: %@":@"Part of the analysis failed: %@",
+@"الملخص":@"Summary",
+@"عناصر مهمة":@"Notable Items",
+@"لا عناصر مهمة ضمن النتائج المعروضة.":@"No notable items in the shown results.",
+@"المكتبات المرتبطة":@"Linked Libraries",
+@"مسارات البحث":@"Search Paths (rpath)",
+@"الأقسام":@"Sections",
+@"%@ · %lu قسماً · %lu سطراً · النقر أو الضغط المطوّل على أي سطر للنسخ":@"%@ · %lu sections · %lu lines · Tap or long-press any line to copy",
+@"نُسخ إلى الحافظة.":@"Copied to clipboard.",
+@"نسخ القسم":@"Copy Section",
 @"تجميع %lu/%lu: %@":@"Compiling %lu/%lu: %@",
 @"تجهيز ملفات المشروع":@"Preparing project files",
 @"تجهيز SDK":@"Preparing SDK",
@@ -2498,6 +2560,12 @@ static void ZSSwizzleClass(Class c,SEL orig,SEL repl){
 @interface UIButton (ZS) @end
 @implementation UIButton (ZS)
 - (void)zs_buttonSetTitle:(NSString *)t forState:(UIControlState)s{[self zs_buttonSetTitle:ZSStudioLocalized(t) forState:s];}
+// UIButtonConfiguration titles never pass through setTitle:forState:, so the
+// dylib tab header buttons stayed Arabic in English mode. Localize the plain
+// title/subtitle only; attributedTitle carries file names and is left alone.
+- (void)zs_buttonSetConfiguration:(UIButtonConfiguration *)c{
+ if(c&&(c.title.length||c.subtitle.length)){UIButtonConfiguration *copy=[c copy];copy.title=ZSStudioLocalized(c.title);copy.subtitle=ZSStudioLocalized(c.subtitle);[self zs_buttonSetConfiguration:copy];return;}
+ [self zs_buttonSetConfiguration:c];}
 @end
 @interface UITextField (ZS) @end
 @implementation UITextField (ZS)
@@ -2563,12 +2631,58 @@ static void ZSSwizzleClass(Class c,SEL orig,SEL repl){
 @implementation UIBarItem (ZS)
 - (void)zs_barItemSetAccessibilityLabel:(NSString *)t{[self zs_barItemSetAccessibilityLabel:ZSStudioLocalized(t)];}
 @end
+// Long-press context menus and swipe actions are built from UIAction/UIMenu/
+// UIContextualAction titles, none of which passed through any localized
+// setter, so they stayed Arabic in English mode.
+@interface UIAction (ZS) @end
+@implementation UIAction (ZS)
++ (instancetype)zs_actionWithTitle:(NSString *)t image:(UIImage *)i identifier:(UIActionIdentifier)ident handler:(UIActionHandler)h{
+ return [self zs_actionWithTitle:ZSStudioLocalized(t) image:i identifier:ident handler:h];}
++ (instancetype)zs_actionWithTitle:(NSString *)t image:(UIImage *)i identifier:(UIActionIdentifier)ident discoverabilityTitle:(NSString *)d attributes:(UIMenuElementAttributes)a state:(UIMenuElementState)st handler:(UIActionHandler)h{
+ return [self zs_actionWithTitle:ZSStudioLocalized(t) image:i identifier:ident discoverabilityTitle:ZSStudioLocalized(d) attributes:a state:st handler:h];}
+@end
+@interface UIMenu (ZS) @end
+@implementation UIMenu (ZS)
++ (instancetype)zs_menuWithTitle:(NSString *)t children:(NSArray<UIMenuElement *> *)c{
+ return [self zs_menuWithTitle:ZSStudioLocalized(t) children:c];}
++ (instancetype)zs_menuWithTitle:(NSString *)t image:(UIImage *)i identifier:(UIMenuIdentifier)ident options:(UIMenuOptions)o children:(NSArray<UIMenuElement *> *)c{
+ return [self zs_menuWithTitle:ZSStudioLocalized(t) image:i identifier:ident options:o children:c];}
+@end
+@interface UIContextualAction (ZS) @end
+@implementation UIContextualAction (ZS)
++ (instancetype)zs_contextualActionWithStyle:(UIContextualActionStyle)st title:(NSString *)t handler:(UIContextualActionHandler)h{
+ return [self zs_contextualActionWithStyle:st title:ZSStudioLocalized(t) handler:h];}
+@end
+@interface UIBarButtonItem (ZSInit) @end
+@implementation UIBarButtonItem (ZSInit)
+// initWithTitle:... does not reliably route through setTitle:.
+- (instancetype)zs_initWithTitle:(NSString *)t style:(UIBarButtonItemStyle)st target:(id)target action:(SEL)a{
+ return [self zs_initWithTitle:ZSStudioLocalized(t) style:st target:target action:a];}
+- (instancetype)zs_initWithTitle:(NSString *)t image:(UIImage *)i target:(id)target action:(SEL)a{
+ return [self zs_initWithTitle:ZSStudioLocalized(t) image:i target:target action:a];}
+- (instancetype)zs_initWithTitle:(NSString *)t image:(UIImage *)i primaryAction:(UIAction *)a menu:(UIMenu *)m{
+ return [self zs_initWithTitle:ZSStudioLocalized(t) image:i primaryAction:a menu:m];}
+@end
+@interface UINavigationItem (ZSBack) @end
+@implementation UINavigationItem (ZSBack)
+- (void)zs_navItemSetBackButtonTitle:(NSString *)t{[self zs_navItemSetBackButtonTitle:ZSStudioLocalized(t)];}
+@end
 static void ZSRefreshView(UIView *v);
 @interface ZSStudioLanguageInstaller : NSObject @end
 @implementation ZSStudioLanguageInstaller
 + (void)load{
  ZSSwizzle(UILabel.class,@selector(setText:),@selector(zs_labelSetText:));
  ZSSwizzle(UIButton.class,@selector(setTitle:forState:),@selector(zs_buttonSetTitle:forState:));
+ ZSSwizzle(UIButton.class,@selector(setConfiguration:),@selector(zs_buttonSetConfiguration:));
+ ZSSwizzleClass(UIAction.class,@selector(actionWithTitle:image:identifier:handler:),@selector(zs_actionWithTitle:image:identifier:handler:));
+ ZSSwizzleClass(UIAction.class,@selector(actionWithTitle:image:identifier:discoverabilityTitle:attributes:state:handler:),@selector(zs_actionWithTitle:image:identifier:discoverabilityTitle:attributes:state:handler:));
+ ZSSwizzleClass(UIMenu.class,@selector(menuWithTitle:children:),@selector(zs_menuWithTitle:children:));
+ ZSSwizzleClass(UIMenu.class,@selector(menuWithTitle:image:identifier:options:children:),@selector(zs_menuWithTitle:image:identifier:options:children:));
+ ZSSwizzleClass(UIContextualAction.class,@selector(contextualActionWithStyle:title:handler:),@selector(zs_contextualActionWithStyle:title:handler:));
+ ZSSwizzle(UIBarButtonItem.class,@selector(initWithTitle:style:target:action:),@selector(zs_initWithTitle:style:target:action:));
+ ZSSwizzle(UIBarButtonItem.class,@selector(initWithTitle:image:target:action:),@selector(zs_initWithTitle:image:target:action:));
+ ZSSwizzle(UIBarButtonItem.class,@selector(initWithTitle:image:primaryAction:menu:),@selector(zs_initWithTitle:image:primaryAction:menu:));
+ ZSSwizzle(UINavigationItem.class,@selector(setBackButtonTitle:),@selector(zs_navItemSetBackButtonTitle:));
  ZSSwizzle(UITextField.class,@selector(setPlaceholder:),@selector(zs_textFieldSetPlaceholder:));
  ZSSwizzle(UISearchBar.class,@selector(setPlaceholder:),@selector(zs_searchBarSetPlaceholder:));
  ZSSwizzle(UITextView.class,@selector(setText:),@selector(zs_textViewSetText:));
@@ -2593,12 +2707,31 @@ static void ZSRefreshView(UIView *v);
 @end
 static void ZSRefreshView(UIView *v){
  if([v isKindOfClass:UILabel.class]){UILabel *l=(id)v;l.text=l.text;}
- if([v isKindOfClass:UIButton.class]){UIButton *b=(id)v;[b setTitle:[b titleForState:UIControlStateNormal] forState:UIControlStateNormal];}
+ if([v isKindOfClass:UIButton.class]){UIButton *b=(id)v;if(b.configuration)b.configuration=b.configuration;else [b setTitle:[b titleForState:UIControlStateNormal] forState:UIControlStateNormal];}
  if([v isKindOfClass:UITextField.class]){UITextField *f=(id)v;f.placeholder=f.placeholder;}
  if([v isKindOfClass:UISearchBar.class]){UISearchBar *b=(id)v;b.placeholder=b.placeholder;}
  if([v isKindOfClass:UITextView.class]&&!((UITextView *)v).editable){UITextView *t=(id)v;t.text=t.text;}
  if([v isKindOfClass:UISegmentedControl.class]){UISegmentedControl *c=(id)v;for(NSUInteger i=0;i<c.numberOfSegments;i++)[c setTitle:[c titleForSegmentAtIndex:i] forSegmentAtIndex:i];}
  for(UIView *s in v.subviews)ZSRefreshView(s);
+}
+static void ZSRefreshController(UIViewController *vc){
+ if(!vc)return;
+ if(vc.title.length)vc.title=vc.title;
+ UINavigationItem *item=vc.navigationItem;
+ if(item.title.length)item.title=item.title;
+ if(item.backButtonTitle.length)item.backButtonTitle=item.backButtonTitle;
+ if(item.prompt.length)item.prompt=item.prompt;
+ NSMutableArray<UIBarButtonItem *> *bars=[NSMutableArray new];
+ if(item.leftBarButtonItem)[bars addObject:item.leftBarButtonItem];
+ if(item.rightBarButtonItem)[bars addObject:item.rightBarButtonItem];
+ [bars addObjectsFromArray:item.leftBarButtonItems?:@[]];
+ [bars addObjectsFromArray:item.rightBarButtonItems?:@[]];
+ [bars addObjectsFromArray:vc.toolbarItems?:@[]];
+ for(UIBarButtonItem *bar in bars)if(bar.title.length)bar.title=bar.title;
+ if(vc.tabBarItem.title.length)vc.tabBarItem.title=vc.tabBarItem.title;
+ if([vc isKindOfClass:UITableViewController.class])[((UITableViewController *)vc).tableView reloadData];
+ for(UIViewController *child in vc.childViewControllers)ZSRefreshController(child);
+ if(vc.presentedViewController)ZSRefreshController(vc.presentedViewController);
 }
 @interface ZSStudioLanguagePicker : UITableViewController @end
 @implementation ZSStudioLanguagePicker
@@ -2612,7 +2745,7 @@ static void ZSRefreshView(UIView *v){
  [t deselectRowAtIndexPath:i animated:YES];
  [NSUserDefaults.standardUserDefaults setObject:i.row==1?@"en":@"ar" forKey:@"StudioLanguage"];
  [UIView appearance].semanticContentAttribute=i.row==1?UISemanticContentAttributeForceLeftToRight:UISemanticContentAttributeForceRightToLeft;
- for(UIWindow *w in UIApplication.sharedApplication.windows){w.semanticContentAttribute=[UIView appearance].semanticContentAttribute;ZSRefreshView(w);}
+ for(UIWindow *w in UIApplication.sharedApplication.windows){w.semanticContentAttribute=[UIView appearance].semanticContentAttribute;ZSRefreshView(w);ZSRefreshController(w.rootViewController);}
  self.title=@"اللغة";[t reloadData];
  if(self.navigationController.viewControllers.count>1){UIViewController *prev=self.navigationController.viewControllers[self.navigationController.viewControllers.count-2];prev.title=prev.title;if([prev isKindOfClass:UITableViewController.class])[((UITableViewController *)prev).tableView reloadData];}
 }
