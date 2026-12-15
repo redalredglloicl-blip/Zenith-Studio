@@ -1,0 +1,99 @@
+name: Publish build63 release
+
+on:
+  push:
+    branches:
+      - publish/build-63-ddfe946
+    paths:
+      - .github/workflows/publish-build-63.yml
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: publish-build-63-ddfe946
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish exact build63 IPA
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET_COMMIT: ddfe94685d125af4ffca486856d24cea86fa024b
+      BUILD_RUN_ID: "49557655376"
+      RELEASE_TAG: build-63-ddfe946
+      IPA_NAME: Zenith-Studio-build63-ddfe946.ipa
+      EXPECTED_SIZE: "96279812"
+      EXPECTED_SHA256: cef21544cd3b8a739081db4a064e730d3ffaa3088737f1ba512d9c8056f20053
+    steps:
+      - name: Verify source run and publish exact IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID")"
+          test "$(jq -r '.head_sha' <<<"$run_json")" = "$TARGET_COMMIT"
+          test "$(jq -r '.status' <<<"$run_json")" = "completed"
+          test "$(jq -r '.conclusion' <<<"$run_json")" = "success"
+          test "$(jq -r '.name' <<<"$run_json")" = "Build Zenith Studio IPA"
+
+          mkdir -p artifact release
+          gh run download "$BUILD_RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --name Zenith-Studio-build63-IPA \
+            --dir artifact
+
+          mapfile -t ipas < <(find artifact -type f -name '*.ipa' -print)
+          test "${#ipas[@]}" -eq 1
+          cp "${ipas[0]}" "release/$IPA_NAME"
+
+          actual_size="$(stat -c%s "release/$IPA_NAME")"
+          actual_sha256="$(sha256sum "release/$IPA_NAME" | awk '{print $1}')"
+          test "$actual_size" = "$EXPECTED_SIZE"
+          test "$actual_sha256" = "$EXPECTED_SHA256"
+
+          direct_url="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/$IPA_NAME"
+          printf '%s\n' \
+            'Zenith Studio build63 (ddfe946)' \
+            '' \
+            "Commit: $TARGET_COMMIT" \
+            "Build run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" \
+            "IPA size: $actual_size bytes" \
+            "SHA-256: $actual_sha256" \
+            "Direct IPA: $direct_url" \
+            > release-notes.md
+
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "release/$IPA_NAME" \
+              --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title 'Zenith Studio build63 (ddfe946)' \
+              --notes-file release-notes.md \
+              --target "$TARGET_COMMIT" \
+              --latest=false
+          else
+            gh release create "$RELEASE_TAG" "release/$IPA_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title 'Zenith Studio build63 (ddfe946)' \
+              --notes-file release-notes.md \
+              --target "$TARGET_COMMIT" \
+              --latest=false
+          fi
+
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq '.visibility')" = "public"
+          test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')" = "false"
+          test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq '.isPrerelease')" = "false"
+
+          {
+            echo "### Zenith Studio build63 published"
+            echo "- Release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
+            echo "- Direct IPA: $direct_url"
+            echo "- Size: $actual_size bytes"
+            echo "- SHA-256: $actual_sha256"
+            echo "- Repository visibility: public"
+          } >> "$GITHUB_STEP_SUMMARY"
