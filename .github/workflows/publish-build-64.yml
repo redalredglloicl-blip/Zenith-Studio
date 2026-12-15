@@ -1,0 +1,64 @@
+name: Publish build64 release
+
+on:
+  push:
+    branches: [publish/build-64-ce36dfb]
+    paths: ['.github/workflows/publish-build-64.yml']
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET_COMMIT: ce36dfbcc9d346edc43103baf2bf91aec6dc027b
+      BUILD_RUN_ID: '49570082276'
+      EXPECTED_SIZE: '96284627'
+      EXPECTED_SHA256: ff599e3656a122d16fe7cd52f15a132b203fd6d0e231c37393f4aecc0a6a0159
+      TAG: build-64-ce36dfb
+    steps:
+      - name: Publish exact verified build64 IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" = public
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" --jq .head_sha)" = "$TARGET_COMMIT"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" --jq .conclusion)" = success
+          rm -rf artifact publish verify
+          mkdir artifact publish verify
+          gh run download "$BUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" -n Zenith-Studio-ipa -D artifact
+          test "$(find artifact -type f | wc -l)" -eq 1
+          test -f artifact/Zenith-Studio.ipa
+          cp artifact/Zenith-Studio.ipa publish/Zenith-Studio.ipa
+          test "$(stat -c%s publish/Zenith-Studio.ipa)" = "$EXPECTED_SIZE"
+          echo "$EXPECTED_SHA256  publish/Zenith-Studio.ipa" | sha256sum -c -
+          printf '%s  %s\n' "$EXPECTED_SHA256" Zenith-Studio.ipa > publish/Zenith-Studio.ipa.sha256
+          cat > notes.md <<EOF
+          Zenith Studio build64 from commit $TARGET_COMMIT.
+
+          Source build run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID
+
+          Direct IPA: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/Zenith-Studio.ipa
+
+          Size: $EXPECTED_SIZE bytes
+
+          SHA-256: $EXPECTED_SHA256
+          EOF
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" publish/Zenith-Studio.ipa publish/Zenith-Studio.ipa.sha256 --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title 'Zenith Studio build64 (ce36dfb)' --notes-file notes.md --latest
+          else
+            gh release create "$TAG" publish/Zenith-Studio.ipa publish/Zenith-Studio.ipa.sha256 --repo "$GITHUB_REPOSITORY" --target "$TARGET_COMMIT" --title 'Zenith Studio build64 (ce36dfb)' --notes-file notes.md --latest
+          fi
+          test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false
+          curl --fail --location --retry 5 --output verify/Zenith-Studio.ipa "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/Zenith-Studio.ipa"
+          test "$(stat -c%s verify/Zenith-Studio.ipa)" = "$EXPECTED_SIZE"
+          echo "$EXPECTED_SHA256  verify/Zenith-Studio.ipa" | sha256sum -c -
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" = public
+          echo "Published https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "Direct IPA https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/Zenith-Studio.ipa" >> "$GITHUB_STEP_SUMMARY"
+          echo "Verified size $EXPECTED_SIZE and SHA-256 $EXPECTED_SHA256" >> "$GITHUB_STEP_SUMMARY"
