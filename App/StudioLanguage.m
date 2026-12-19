@@ -1280,7 +1280,6 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"لم يُستورد ملف إعداد الحزمة؛ راجعه قبل البناء.":@"The package configuration file was not imported; review it before building.",
 @"لم يُعثر على ملفات مصدر قابلة للبناء. تحقّق من إعدادات المشروع ثم أعد المحاولة.":@"No buildable source files found. Check the project settings and try again.",
 @"لم يُفك ضغط %@ لأن هذه العناصر موجودة أو غير صالحة: %@":@"%@ was not extracted because these items already exist or are invalid: %@",
-@"لوحة مفاتيح":@"Keyboard",
 @"ليس بعد":@"Not Yet",
 @"ليس حزمة ديبيانار صالحة":@"Not a valid Debian package",
 @"ليس مؤقتاً وفّر جميع التغييرات بعد التأكيد":@"Nothing staged; stage changes before committing",

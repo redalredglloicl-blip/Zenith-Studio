@@ -49,6 +49,51 @@ static NSString *IPAConfigString(NSDictionary *config, NSString *key, NSString *
     id value = config[key];
     return [value isKindOfClass:NSString.class] && [IPATrim(value) length] ? IPATrim(value) : fallback;
 }
+// Generated apps get standard permission purpose strings automatically.
+// Without e.g. NSCameraUsageDescription iOS kills the app at the first
+// camera request, and a project Info.plist is not copied into the bundle,
+// so the defaults must live here. A project may override any of these (or
+// add other Info.plist keys) through an optional "infoPlist" dictionary in
+// IPAProject.json; Firebase generatedPlistOverrides still apply on top.
+static NSDictionary<NSString *,NSString *> *IPADefaultUsageDescriptions(void) {
+    return @{
+        @"NSCameraUsageDescription": @"يستخدم التطبيق الكاميرا لعرض أو التقاط الصور داخل التطبيق.",
+        @"NSMicrophoneUsageDescription": @"يستخدم التطبيق الميكروفون لتسجيل الصوت داخل التطبيق.",
+        @"NSPhotoLibraryUsageDescription": @"يستخدم التطبيق مكتبة الصور لاختيار الصور داخل التطبيق.",
+        @"NSPhotoLibraryAddUsageDescription": @"يستخدم التطبيق مكتبة الصور لحفظ الصور داخل التطبيق.",
+        @"NSLocationWhenInUseUsageDescription": @"يستخدم التطبيق موقعك أثناء الاستخدام لعرض محتوى قريب منك.",
+        @"NSLocationAlwaysAndWhenInUseUsageDescription": @"يستخدم التطبيق موقعك لعرض محتوى قريب منك.",
+        @"NSContactsUsageDescription": @"يستخدم التطبيق جهات الاتصال داخل التطبيق.",
+        @"NSCalendarsUsageDescription": @"يستخدم التطبيق التقويم داخل التطبيق.",
+        @"NSCalendarsFullAccessUsageDescription": @"يستخدم التطبيق التقويم داخل التطبيق.",
+        @"NSRemindersUsageDescription": @"يستخدم التطبيق التذكيرات داخل التطبيق.",
+        @"NSRemindersFullAccessUsageDescription": @"يستخدم التطبيق التذكيرات داخل التطبيق.",
+        @"NSBluetoothAlwaysUsageDescription": @"يستخدم التطبيق البلوتوث للاتصال بالأجهزة القريبة.",
+        @"NSBluetoothPeripheralUsageDescription": @"يستخدم التطبيق البلوتوث للاتصال بالأجهزة القريبة.",
+        @"NSUserTrackingUsageDescription": @"يستخدم التطبيق معرف الإعلانات لتحسين التجربة داخل التطبيق.",
+        @"NSFaceIDUsageDescription": @"يستخدم التطبيق بصمة الوجه للتحقق من هويتك داخل التطبيق.",
+        @"NSSpeechRecognitionUsageDescription": @"يستخدم التطبيق التعرف على الكلام لتحويل صوتك إلى نص.",
+        @"NSMotionUsageDescription": @"يستخدم التطبيق حساسات الحركة داخل التطبيق.",
+        @"NSLocalNetworkUsageDescription": @"يستخدم التطبيق الشبكة المحلية للاتصال بالأجهزة القريبة.",
+        @"NSAppleMusicUsageDescription": @"يستخدم التطبيق مكتبة الموسيقى داخل التطبيق.",
+        @"NSHealthShareUsageDescription": @"يستخدم التطبيق بيانات الصحة داخل التطبيق.",
+        @"NSHealthUpdateUsageDescription": @"يستخدم التطبيق بيانات الصحة داخل التطبيق.",
+        @"NSHomeKitUsageDescription": @"يستخدم التطبيق HomeKit للتحكم بأجهزة المنزل.",
+    };
+}
+static BOOL IPAIsPlistValue(id value) {
+    if ([value isKindOfClass:NSString.class] || [value isKindOfClass:NSNumber.class]) return YES;
+    if ([value isKindOfClass:NSArray.class]) {
+        for (id item in (NSArray *)value) if (!IPAIsPlistValue(item)) return NO;
+        return YES;
+    }
+    if ([value isKindOfClass:NSDictionary.class]) {
+        for (id key in (NSDictionary *)value)
+            if (![key isKindOfClass:NSString.class] || !IPAIsPlistValue(((NSDictionary *)value)[key])) return NO;
+        return YES;
+    }
+    return NO;
+}
 static BOOL IPAIsNativeSourceExtension(NSString *extension) {
     return [@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"cp", @"c++"] containsObject:extension.lowercaseString];
 }
@@ -172,7 +217,7 @@ static BOOL IPACopyTree(NSString *sourceRoot, NSString *destinationRoot, BOOL pr
     NSSet *sourceExtensions = [NSSet setWithArray:@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"h", @"hh", @"hpp", @"swift", @"dart"]];
     while ((relative = [enumerator nextObject])) {
         NSString *first = relative.pathComponents.firstObject.lowercaseString;
-        if (projectRoot && ([@[@"output", @".ipa-build", @".git", @"resources", @"keyboard"] containsObject:first] || [first hasPrefix:@"."])) {
+        if (projectRoot && (([@[@"output", @".ipa-build", @".git", @"resources", @"keyboard"] containsObject:first] || [relative.pathComponents.firstObject isEqual:@"لوحة مفاتيح"]) || [first hasPrefix:@"."])) {
             [enumerator skipDescendants];
             continue;
         }
@@ -1257,14 +1302,18 @@ static NSDictionary<NSString *,NSString *> *IPAKeyboardTemplateFiles(void) {
         @"- (void)rebuildKeyboard {",
         @"    for (UIView *subview in [self.view.subviews copy]) [subview removeFromSuperview];",
         @"    NSArray<NSString *> *letterRows = self.arabic",
-        @"        ? @[@\"ض ص ث ق ف غ ع ه خ ح ج د\", @\"ش س ي ب ل ا ت ن م ك ط\", @\"ئ ء ؤ ر لا ى ة و ز ظ\"]",
+        @"        ? @[@\"ض ص ث ق ف غ ع ه خ ح ج\", @\"ش س ي ب ل ا ت ن م ك ة\", @\"ء ظ ط ذ د ز ر و ى\"]",
         @"        : @[@\"q w e r t y u i o p\", @\"a s d f g h j k l\", @\"z x c v b n m\"];",
         @"    NSMutableArray<UIStackView *> *rows = [NSMutableArray array];",
-        @"    for (NSString *letters in letterRows) {",
+        @"    for (NSUInteger rowIndex = 0; rowIndex < letterRows.count; rowIndex++) {",
         @"        NSMutableArray<UIButton *> *buttons = [NSMutableArray array];",
-        @"        for (NSString *letter in [letters componentsSeparatedByString:@\" \"])",
+        @"        for (NSString *letter in [letterRows[rowIndex] componentsSeparatedByString:@\" \"])",
         @"            [buttons addObject:[self keyButtonWithTitle:letter action:@selector(insertKey:)]];",
-        @"        [rows addObject:[self rowWithButtons:buttons]];",
+        @"        if (rowIndex == 2)",
+        @"            [buttons addObject:[self keyButtonWithTitle:@\"⌫\" action:@selector(deleteBackward)]];",
+        @"        UIStackView *row = [self rowWithButtons:buttons];",
+        @"        if (self.arabic) row.semanticContentAttribute = UISemanticContentAttributeForceRightToLeft;",
+        @"        [rows addObject:row];",
         @"    }",
         @"    NSMutableArray<UIButton *> *bottom = [NSMutableArray array];",
         @"    if (self.needsInputModeSwitchKey)",
@@ -1273,7 +1322,6 @@ static NSDictionary<NSString *,NSString *> *IPAKeyboardTemplateFiles(void) {
         @"    UIButton *space = [self keyButtonWithTitle:self.arabic ? @\"مسافة\" : @\"space\" action:@selector(insertSpace)];",
         @"    [space setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];",
         @"    [bottom addObject:space];",
-        @"    [bottom addObject:[self keyButtonWithTitle:@\"⌫\" action:@selector(deleteBackward)]];",
         @"    [bottom addObject:[self keyButtonWithTitle:self.arabic ? @\"إدخال\" : @\"return\" action:@selector(insertReturn)]];",
         @"    UIStackView *bottomRow = [[UIStackView alloc] initWithArrangedSubviews:bottom];",
         @"    bottomRow.axis = UILayoutConstraintAxisHorizontal;",
@@ -1320,21 +1368,43 @@ static NSDictionary<NSString *,NSString *> *IPAKeyboardTemplateFiles(void) {
              @"Keyboard/KeyboardViewController.m": implementation,
              @"Keyboard/README.md": readme};
 }
+// The keyboard folder is Keyboard/; the Arabic name is accepted too because
+// the file browser used to display Keyboard translated as لوحة مفاتيح, so a
+// user may have created the folder under that literal name.
+static NSString *IPAKeyboardDirectoryName(NSString *projectPath) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    BOOL isDir = NO;
+    if ([fm fileExistsAtPath:[projectPath stringByAppendingPathComponent:@"Keyboard"] isDirectory:&isDir] && isDir) return @"Keyboard";
+    isDir = NO;
+    if ([fm fileExistsAtPath:[projectPath stringByAppendingPathComponent:@"لوحة مفاتيح"] isDirectory:&isDir] && isDir) return @"لوحة مفاتيح";
+    return @"Keyboard";
+}
+static BOOL IPAIsKeyboardFolderName(NSString *name) {
+    return [name.lowercaseString isEqual:@"keyboard"] || [name isEqual:@"لوحة مفاتيح"];
+}
 // Writes the default keyboard sources only when Keyboard/ has no native
 // source yet, so a user's own keyboard code is never overwritten or mixed
 // with the template class.
 static BOOL IPAEnsureKeyboardTemplate(NSString *projectPath, NSString **errorMessage) {
-    NSString *keyboardDir = [projectPath stringByAppendingPathComponent:@"Keyboard"];
+    NSString *keyboardDir = [projectPath stringByAppendingPathComponent:IPAKeyboardDirectoryName(projectPath)];
     NSDirectoryEnumerator *enumerator = [NSFileManager.defaultManager enumeratorAtPath:keyboardDir];
     NSString *relative = nil;
     while ((relative = [enumerator nextObject]))
         if (IPAIsNativeSourceExtension(relative.pathExtension.lowercaseString)) return YES;
-    return IPAWriteTemplateFiles(projectPath, IPAKeyboardTemplateFiles(), errorMessage);
+    NSString *dirName = IPAKeyboardDirectoryName(projectPath);
+    if ([dirName isEqual:@"Keyboard"]) return IPAWriteTemplateFiles(projectPath, IPAKeyboardTemplateFiles(), errorMessage);
+    // Keep the template inside the existing Arabic-named folder instead of
+    // creating a second Keyboard/ folder beside it.
+    NSMutableDictionary<NSString *,NSString *> *files = [NSMutableDictionary dictionary];
+    NSDictionary<NSString *,NSString *> *template = IPAKeyboardTemplateFiles();
+    for (NSString *path in template)
+        files[[dirName stringByAppendingString:[path substringFromIndex:[@"Keyboard" length]]]] = template[path];
+    return IPAWriteTemplateFiles(projectPath, files, errorMessage);
 }
 // Keyboard creation is by programming only: a Keyboard/ folder containing
 // native sources is the switch. No project-settings toggle exists.
 static BOOL IPAHasKeyboardSources(NSString *projectPath) {
-    NSString *keyboardDir = [projectPath stringByAppendingPathComponent:@"Keyboard"];
+    NSString *keyboardDir = [projectPath stringByAppendingPathComponent:IPAKeyboardDirectoryName(projectPath)];
     NSDirectoryEnumerator *enumerator = [NSFileManager.defaultManager enumeratorAtPath:keyboardDir];
     NSString *relative = nil;
     while ((relative = [enumerator nextObject]))
@@ -1391,7 +1461,7 @@ static BOOL IPABuildKeyboardExtension(NSString *projectPath, NSString *buildDir,
                                       void (^log)(NSString *), void (^progress)(NSString *, double),
                                       NSString **errorMessage) {
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *keyboardDir = [projectPath stringByAppendingPathComponent:@"Keyboard"];
+    NSString *keyboardDir = [projectPath stringByAppendingPathComponent:IPAKeyboardDirectoryName(projectPath)];
     NSString *templateError = nil;
     if (!IPAEnsureKeyboardTemplate(projectPath, &templateError)) {
         *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز ملفات لوحة المفاتيح في مجلد Keyboard: %@", templateError ?: @"خطأ غير معروف"];
@@ -1639,7 +1709,7 @@ static BOOL IPABuildKeyboardExtension(NSString *projectPath, NSString *buildDir,
     return YES;
 }
 
-static NSDictionary<NSString *,NSString *> *IPATemplateFiles(NSString *type, NSString *displayName){NSMutableDictionary *files=[NSMutableDictionary dictionary];files[@"README.md"]=[NSString stringWithFormat:@"# %@\n\nمشروع IPA بلغة %@ منظم مثل مشاريع GitHub.\n\n- `Sources/` شيفرة التطبيق\n- `Sources/Models/` النماذج\n- `Resources/` الموارد\n- `IPAProject.json` إعدادات المشروع\n",displayName,type];files[@"Resources/README.txt"]=@"ضع هنا الصور والملفات التي يحتاجها التطبيق.\n";
+static NSDictionary<NSString *,NSString *> *IPATemplateFiles(NSString *type, NSString *displayName){NSMutableDictionary *files=[NSMutableDictionary dictionary];files[@"README.md"]=[NSString stringWithFormat:@"# %@\n\nمشروع IPA بلغة %@ منظم مثل مشاريع GitHub.\n\n- `Sources/` شيفرة التطبيق\n- `Sources/Models/` النماذج\n- `Resources/` الموارد\n- `IPAProject.json` إعدادات المشروع\n- `infoPlist` داخل IPAProject.json (اختياري): مفاتيح Info.plist مخصصة، مثل نص إذن الكاميرا NSCameraUsageDescription. أذونات الكاميرا والمايك والصور والموقع وغيرها تُضاف تلقائياً بنصوص عربية.\n",displayName,type];files[@"Resources/README.txt"]=@"ضع هنا الصور والملفات التي يحتاجها التطبيق.\n";
 
 if([type isEqualToString:@"objc"]||[type isEqualToString:@"objcxx"]){BOOL xx=[type isEqualToString:@"objcxx"];NSString *ext=xx?@"mm":@"m";files[@"Sources/AppDelegate.h"]=@"#import <UIKit/UIKit.h>\n@interface AppDelegate : UIResponder <UIApplicationDelegate>\n@end\n";files[@"Sources/SceneDelegate.h"]=@"#import <UIKit/UIKit.h>\n@interface SceneDelegate : UIResponder <UIWindowSceneDelegate>\n@property(nonatomic,strong) UIWindow *window;\n@end\n";files[[@"Sources/SceneDelegate." stringByAppendingString:ext]]=@"#import \"SceneDelegate.h\"\n#import \"ViewController.h\"\n@implementation SceneDelegate\n- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions{if(![scene isKindOfClass:UIWindowScene.class])return;self.window=[[UIWindow alloc]initWithWindowScene:(UIWindowScene *)scene];self.window.rootViewController=[ViewController new];[self.window makeKeyAndVisible];}\n@end\n";files[[@"Sources/AppDelegate." stringByAppendingString:ext]]=@"#import \"AppDelegate.h\"\n#import \"SceneDelegate.h\"\n@implementation AppDelegate\n- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options{return YES;}\n- (UISceneConfiguration *)application:(UIApplication *)application configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession options:(UISceneConnectionOptions *)options{UISceneConfiguration *configuration=[[UISceneConfiguration alloc]initWithName:@\"Default Configuration\" sessionRole:connectingSceneSession.role];configuration.delegateClass=SceneDelegate.class;return configuration;}\n@end\n";files[@"Sources/ViewController.h"]=@"#import <UIKit/UIKit.h>\n@interface ViewController : UIViewController\n@end\n";files[@"Sources/Models/Greeting.h"]=@"#import <Foundation/Foundation.h>\n@interface Greeting : NSObject\n+ (NSString *)text;\n@end\n";
 
@@ -1691,6 +1761,30 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     if (!IPAValidVersion(version) || !IPAValidVersion(buildNumber) || !IPAValidVersion(minimum)) { *errorMessage = @"الإصدار أو رقم البناء أو أقل iOS غير صحيح. استخدم أرقاماً ونقاطاً فقط."; return NO; }
     NSString *executableName = IPAExecutableName(displayName);
     NSFileManager *fm = NSFileManager.defaultManager;
+    if (keyboardEnabled && !usesJavaScriptCoreHost && [@[@"objc", @"objcxx", @"c", @"cpp"] containsObject:projectType]) {
+        // A keyboard-only project (e.g. an imported Keyboard/ folder with no
+        // host app sources) used to fail with "no source files" because the
+        // host scan excludes Keyboard/. Generate the standard host app so
+        // programming the keyboard alone is enough to build.
+        BOOL hasHostSource = NO;
+        NSDirectoryEnumerator *hostEn = [fm enumeratorAtPath:projectPath];
+        NSString *hostRel = nil;
+        while ((hostRel = [hostEn nextObject])) {
+            NSArray<NSString *> *parts = hostRel.pathComponents;
+            if ([parts containsObject:@".ipa-build"] || [parts containsObject:@"Output"] || [parts containsObject:@".git"] || IPAIsKeyboardFolderName(parts.firstObject)) { [hostEn skipDescendants]; continue; }
+            if (IPAIsNativeSourceExtension(hostRel.pathExtension.lowercaseString)) { hasHostSource = YES; break; }
+        }
+        if (!hasHostSource) {
+            NSMutableDictionary<NSString *,NSString *> *hostFiles = [NSMutableDictionary dictionary];
+            NSDictionary<NSString *,NSString *> *template = IPATemplateFiles(@"objc", displayName);
+            for (NSString *relative in template)
+                if ([relative hasPrefix:@"Sources/"]) hostFiles[relative] = template[relative];
+            hostFiles[@"Sources/ViewController.m"] = IPAKeyboardHostViewControllerSource();
+            NSString *hostError = nil;
+            if (!IPAWriteTemplateFiles(projectPath, hostFiles, &hostError)) { *errorMessage = hostError ?: @"تعذر إنشاء التطبيق المضيف للوحة المفاتيح."; return NO; }
+            log(@"لا توجد شيفرة تطبيق مضيف؛ أُنشئ مضيف قياسي تلقائياً لبناء لوحة المفاتيح.");
+        }
+    }
     NSString *buildDir = [projectPath stringByAppendingPathComponent:@".ipa-build"];
     NSString *outputDir = [projectPath stringByAppendingPathComponent:@"Output"];
     [fm removeItemAtPath:buildDir error:nil];
@@ -1705,7 +1799,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:projectPath];
     NSString *relative = nil;
     while ((relative = [enumerator nextObject])) {
-        NSArray<NSString *> *relativeParts = relative.pathComponents; if ([relativeParts containsObject:@".ipa-build"] || [relativeParts containsObject:@"Output"] || [relativeParts containsObject:@".git"] || [relativeParts.firstObject.lowercaseString isEqual:@"keyboard"]) { [enumerator skipDescendants]; continue; }
+        NSArray<NSString *> *relativeParts = relative.pathComponents; if ([relativeParts containsObject:@".ipa-build"] || [relativeParts containsObject:@"Output"] || [relativeParts containsObject:@".git"] || IPAIsKeyboardFolderName(relativeParts.firstObject)) { [enumerator skipDescendants]; continue; }
         NSString *full = [projectPath stringByAppendingPathComponent:relative];
         NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
         if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
@@ -2076,7 +2170,19 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
     plist[@"UIApplicationSceneManifest"] = @{@"UIApplicationSupportsMultipleScenes": @NO, @"UISceneConfigurations": @{@"UIWindowSceneSessionRoleApplication": @[sceneConfiguration]}};
     plist[@"UILaunchScreen"] = @{};
     if (hasIcon) plist[@"CFBundleIcons"] = @{@"CFBundlePrimaryIcon": @{@"CFBundleIconFiles": @[@"AppIcon"], @"UIPrerenderedIcon": @NO}};
+    [plist addEntriesFromDictionary:IPADefaultUsageDescriptions()];
+    id customPlist = config[@"infoPlist"];
+    if ([customPlist isKindOfClass:NSDictionary.class]) {
+        for (id key in (NSDictionary *)customPlist) {
+            id value = ((NSDictionary *)customPlist)[key];
+            if ([key isKindOfClass:NSString.class] && IPAIsPlistValue(value)) plist[key] = value;
+            else log([NSString stringWithFormat:@"تجاهل مفتاح infoPlist غير صالح: %@", key]);
+        }
+    }
     [plist addEntriesFromDictionary:[ZSRemotePatch generatedPlistOverrides]];
+    plist[@"CFBundleExecutable"] = executableName;
+    plist[@"CFBundleIdentifier"] = bundleID;
+    plist[@"CFBundlePackageType"] = @"APPL";
     plist[@"MinimumOSVersion"] = minimum;
     plist[@"DTPlatformName"] = @"iphoneos";
     plist[@"DTPlatformVersion"] = sdkVersion;
