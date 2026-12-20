@@ -1,0 +1,73 @@
+name: Publish verified Zenith Studio Build 65 IPA
+on:
+  push:
+    branches:
+      - "publish/build-65-b4d374b"
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download and verify Build 65 IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh run download 50556472507 --repo "$GITHUB_REPOSITORY" --name "Zenith-Studio-ipa" --dir dist
+          test -f dist/Zenith-Studio.ipa
+          test "$(find dist -type f | wc -l | tr -d ' ')" = "1"
+          SIZE="$(stat -c %s dist/Zenith-Studio.ipa)"
+          SHA="$(sha256sum dist/Zenith-Studio.ipa | awk '{print $1}')"
+          echo "SIZE=$SIZE" >> "$GITHUB_ENV"
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
+          echo "IPA size: $SIZE bytes"
+          echo "IPA sha256: $SHA"
+          python3 - <<'PY'
+          import plistlib, zipfile
+          path = "dist/Zenith-Studio.ipa"
+          with zipfile.ZipFile(path) as z:
+              names = z.namelist()
+              assert not any((i.external_attr >> 16) & 0o170000 == 0o120000 for i in z.infolist()), "symlink found"
+              apps = sorted({n.split("/")[1] for n in names if n.startswith("Payload/") and len(n.split("/")) > 2 and n.split("/")[1].endswith(".app")})
+              assert apps == ["ZenithStudio.app"], apps
+              def bid(p):
+                  return plistlib.loads(z.read(p))["CFBundleIdentifier"]
+              assert bid("Payload/ZenithStudio.app/Info.plist") == "com.zenith.studio"
+              exts = {
+                  "Payload/ZenithStudio.app/PlugIns/ZenithStudioLiveActivity.appex/Info.plist": "com.zenith.studio.activity",
+                  "Payload/ZenithStudio.app/PlugIns/ZenithStudioShare.appex/Info.plist": "com.zenith.studio.share",
+              }
+              for p, expected in exts.items():
+                  assert bid(p) == expected, (p, bid(p))
+          print("Verified IPA structure and bundle identifiers")
+          PY
+      - name: Create verified GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "build-65-b4d374b" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release build-65-b4d374b already exists"
+            exit 1
+          fi
+          cat > release-notes.md <<EOF
+          Zenith Studio Build 65
+
+          - Source commit: b4d374b90430919c21df13e90e70a8f630bea78e
+          - Build run: https://github.com/redalredglloicl-blip/Zenith-Studio/actions/runs/50556472507
+          - Asset: Zenith-Studio.ipa (direct IPA, unsigned)
+          - Size: $SIZE bytes
+          - SHA-256: $SHA
+          - App bundle ID: com.zenith.studio
+          - LiveActivity bundle ID: com.zenith.studio.activity
+          - ShareExtension bundle ID: com.zenith.studio.share
+          - Generated apps now include automatic permission usage descriptions (camera, microphone, photos, location, contacts, calendar, reminders, Bluetooth, tracking, Face ID, speech, motion, local network, music, health, HomeKit) with Arabic text, so camera apps no longer crash at the first permission request
+          - Optional infoPlist dictionary in IPAProject.json for custom Info.plist keys; Firebase generatedPlistOverrides still apply on top
+          - Keyboard-only projects build with an auto-generated host app; Arabic Keyboard folder name accepted; file browser no longer translates the Keyboard folder name
+          - Built-in keyboard template: reference Arabic rows including the missing letter, right-to-left rows, delete key on the third row
+          EOF
+          gh release create "build-65-b4d374b" "dist/Zenith-Studio.ipa" --repo "$GITHUB_REPOSITORY" --target "b4d374b90430919c21df13e90e70a8f630bea78e" --title "Zenith Studio Build 65 (b4d374b)" --notes-file release-notes.md --latest
+          gh release view "build-65-b4d374b" --repo "$GITHUB_REPOSITORY" --json tagName,name,isDraft,isPrerelease,url,assets
