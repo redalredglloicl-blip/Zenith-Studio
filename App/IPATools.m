@@ -1115,6 +1115,8 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
 @property (nonatomic, strong) UILabel *busyProgressLabel;
 @property (nonatomic, assign) ZSIPPickerMode pickerMode;
 @property (nonatomic, assign) BOOL busy;
+@property (nonatomic, assign) BOOL librarySelectionMode;
+@property (nonatomic, strong) NSMutableSet<NSString *> *selectedLibraryPaths;
 @end
 
 @implementation ZSIPAToolsViewController
@@ -1153,8 +1155,10 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
     self.navigationController.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 52;
+    self.selectedLibraryPaths = [NSMutableSet set];
     [self reloadLibraries];
     [self reloadSavedEntries];
+    [self updateLibrarySelectionActions];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -1162,7 +1166,76 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
     // Pick up language changes and saved entries from a previous session.
     self.title = ZSIPLoc(@"أدوات IPA", @"IPA Tools");
     [self reloadSavedEntries];
+    [self updateLibrarySelectionActions];
     [self.tableView reloadData];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    if (self.librarySelectionMode)
+        [self.navigationController setToolbarHidden:YES animated:animated];
+}
+
+- (void)updateLibrarySelectionActions {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self updateLibrarySelectionActions]; });
+        return;
+    }
+    if (!self.selectedLibraryPaths) self.selectedLibraryPaths = [NSMutableSet set];
+    NSMutableSet<NSString *> *valid = [NSMutableSet set];
+    for (NSDictionary *library in self.libraries ?: @[]) [valid addObject:library[@"path"]];
+    [self.selectedLibraryPaths intersectSet:valid];
+    if (!self.libraries.count) self.librarySelectionMode = NO;
+    UIBarButtonItem *select = [[UIBarButtonItem alloc]
+        initWithTitle:self.librarySelectionMode ? ZSIPLoc(@"إلغاء", @"Cancel")
+                                                : ZSIPLoc(@"تحديد متعدد", @"Multi-Select")
+                style:UIBarButtonItemStylePlain target:self
+               action:@selector(toggleLibrarySelectionMode)];
+    self.navigationItem.rightBarButtonItem = self.libraries.count ? select : nil;
+    if (self.librarySelectionMode) {
+        UIBarButtonItem *all = [[UIBarButtonItem alloc]
+            initWithTitle:ZSIPLoc(@"تحديد الكل", @"Select All") style:UIBarButtonItemStylePlain
+                   target:self action:@selector(selectAllLibraries)];
+        UIBarButtonItem *deleteAll = [[UIBarButtonItem alloc]
+            initWithTitle:ZSIPLoc(@"حذف الكل", @"Delete All") style:UIBarButtonItemStylePlain
+                   target:self action:@selector(confirmDeleteAllLibraries)];
+        deleteAll.tintColor = UIColor.secondaryLabelColor;
+        UIBarButtonItem *space = [[UIBarButtonItem alloc]
+            initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
+        UIBarButtonItem *remove = [[UIBarButtonItem alloc]
+            initWithTitle:[NSString stringWithFormat:ZSIPLoc(@"حذف (%lu)", @"Delete (%lu)"),
+                           (unsigned long)self.selectedLibraryPaths.count]
+                    style:UIBarButtonItemStylePlain target:self
+                   action:@selector(confirmDeleteSelectedLibraries)];
+        remove.enabled = self.selectedLibraryPaths.count > 0;
+        remove.tintColor = UIColor.secondaryLabelColor;
+        self.toolbarItems = @[all, space, deleteAll, space, remove];
+    } else {
+        self.toolbarItems = @[];
+    }
+    [self.navigationController setToolbarHidden:!self.librarySelectionMode animated:YES];
+}
+
+- (void)toggleLibrarySelectionMode {
+    self.librarySelectionMode = !self.librarySelectionMode;
+    [self.selectedLibraryPaths removeAllObjects];
+    [self updateLibrarySelectionActions];
+    [self.tableView reloadData];
+}
+
+- (void)selectAllLibraries {
+    for (NSDictionary *library in self.libraries ?: @[])
+        [self.selectedLibraryPaths addObject:library[@"path"]];
+    [self updateLibrarySelectionActions];
+    [self.tableView reloadData];
+}
+
+- (NSArray<NSDictionary *> *)selectedLibraries {
+    NSMutableArray<NSDictionary *> *result = [NSMutableArray array];
+    for (NSDictionary *library in self.libraries ?: @[])
+        if ([self.selectedLibraryPaths containsObject:library[@"path"]])
+            [result addObject:library];
+    return result;
 }
 
 - (void)showBusy:(NSString *)title {
@@ -1320,6 +1393,7 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
             }
             [self reloadLibraries];
             [self reloadSavedEntries];
+            [self updateLibrarySelectionActions];
             [self.tableView reloadData];
         });
     });
@@ -1875,7 +1949,7 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
         }];
         delete.attributes = UIMenuElementAttributesDestructive;
         [actions addObject:delete];
-    } else if (kind == ZSIPSectionLibraries &&
+    } else if (kind == ZSIPSectionLibraries && !self.librarySelectionMode &&
                indexPath.row < (NSInteger)self.libraries.count) {
         NSDictionary *library = self.libraries[indexPath.row];
         menuTitle = library[@"name"];
@@ -2020,9 +2094,13 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
                               [library[@"framework"] boolValue] ? ZSIPLoc(@"إطار", @"Framework") : ZSIPLoc(@"مكتبة", @"Library"),
                               [self sizeText:[library[@"size"] unsignedLongLongValue]]];
         if ([library[@"injected"] boolValue]) subtitle = [subtitle stringByAppendingString:ZSIPLoc(@" · محقونة", @" · Injected")];
-        return [self cellWithTitle:library[@"name"] subtitle:subtitle
+        UITableViewCell *cell = [self cellWithTitle:library[@"name"] subtitle:subtitle
                               icon:[library[@"framework"] boolValue] ? @"cube.box" : @"books.vertical"
                          accessory:YES];
+        if (self.librarySelectionMode)
+            cell.accessoryType = [self.selectedLibraryPaths containsObject:library[@"path"]]
+                ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+        return cell;
     }
     return [self cellWithTitle:ZSIPLoc(@"تصدير IPA المعدّل", @"Export Modified IPA")
                       subtitle:ZSIPLoc(@"توقيع ad-hoc ثم مشاركة الملف لتوقيعه بشهادتك", @"Ad-hoc sign, then share the file to re-sign with your certificate")
@@ -2048,7 +2126,18 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
             case 4: [self pickIcon]; break;
         }
     } else if (kind == ZSIPSectionLibraries) {
-        if (indexPath.row == (NSInteger)self.libraries.count) [self pickDylib];
+        if (self.librarySelectionMode) {
+            if (indexPath.row < (NSInteger)self.libraries.count) {
+                NSString *path = self.libraries[indexPath.row][@"path"];
+                if ([self.selectedLibraryPaths containsObject:path])
+                    [self.selectedLibraryPaths removeObject:path];
+                else
+                    [self.selectedLibraryPaths addObject:path];
+                [self updateLibrarySelectionActions];
+                [tableView reloadRowsAtIndexPaths:@[indexPath]
+                                  withRowAnimation:UITableViewRowAnimationNone];
+            }
+        } else if (indexPath.row == (NSInteger)self.libraries.count) [self pickDylib];
         else [self libraryActions:self.libraries[indexPath.row]];
     } else if (kind == ZSIPSectionExport) {
         [self exportIPA];
@@ -2632,9 +2721,17 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
 // loads anywhere. Weak loads are tolerated by dyld when missing, and the
 // main executable's own commands can be removed exactly.
 - (NSArray<NSDictionary *> *)blockingReferences:(NSArray<NSDictionary *> *)references {
+    return [self blockingReferences:references excludingBinaries:[NSSet set]];
+}
+
+// References from binaries that are themselves being deleted in the same
+// batch do not block: both files go away together, so nothing dangles.
+- (NSArray<NSDictionary *> *)blockingReferences:(NSArray<NSDictionary *> *)references
+                            excludingBinaries:(NSSet<NSString *> *)excludedBinaries {
     NSString *executableName = self.info[@"CFBundleExecutable"] ?: @"";
     NSMutableArray<NSDictionary *> *blocking = [NSMutableArray array];
     for (NSDictionary *reference in references) {
+        if ([excludedBinaries containsObject:reference[@"binary"]]) continue;
         uint32_t cmd = [reference[@"cmd"] unsignedIntValue];
         BOOL fromMain = [reference[@"binary"] isEqualToString:executableName];
         if (cmd == LC_REEXPORT_DYLIB || cmd == LC_LOAD_UPWARD_DYLIB ||
@@ -2642,6 +2739,133 @@ typedef NS_ENUM(NSInteger, ZSIPSectionKind) {
             [blocking addObject:reference];
     }
     return blocking;
+}
+
+- (NSSet<NSString *> *)relativeBinaryPathsForLibraries:(NSArray<NSDictionary *> *)libraries {
+    NSMutableSet<NSString *> *paths = [NSMutableSet set];
+    NSString *prefix = [self.appPath stringByAppendingString:@"/"];
+    for (NSDictionary *library in libraries) {
+        NSString *binaryPath = library[@"binaryPath"];
+        if ([binaryPath hasPrefix:prefix])
+            [paths addObject:[binaryPath substringFromIndex:prefix.length]];
+    }
+    return paths;
+}
+
+- (void)confirmDeleteSelectedLibraries {
+    [self confirmDeleteLibraries:[self selectedLibraries] deleteAll:NO];
+}
+
+- (void)confirmDeleteAllLibraries {
+    [self confirmDeleteLibraries:self.libraries ?: @[] deleteAll:YES];
+}
+
+- (void)confirmDeleteLibraries:(NSArray<NSDictionary *> *)libraries deleteAll:(BOOL)deleteAll {
+    if (!libraries.count || self.busy) return;
+    NSString *appPath = self.appPath;
+    NSString *executable = self.executablePath;
+    NSSet<NSString *> *excluded = [self relativeBinaryPathsForLibraries:libraries];
+    __block NSMutableArray<NSDictionary *> *deletable = [NSMutableArray array];
+    __block NSMutableArray<NSString *> *blockedNames = [NSMutableArray array];
+    [self runBusy:ZSIPLoc(@"جارٍ فحص ارتباطات المكتبات", @"Checking library references…")
+             work:^BOOL(NSError **error) {
+        for (NSDictionary *library in libraries) {
+            NSArray<NSDictionary *> *references =
+                ZSIPLibraryReferences(appPath, executable, library[@"binaryPath"]);
+            if ([self blockingReferences:references excludingBinaries:excluded].count)
+                [blockedNames addObject:library[@"name"]];
+            else
+                [deletable addObject:library];
+        }
+        return YES;
+    } done:^{
+        if (!deletable.count) {
+            [self alert:ZSIPLoc(@"لا يمكن حذف هذه المكتبات", @"These Libraries Cannot Be Deleted")
+                  message:[NSString stringWithFormat:
+                           ZSIPLoc(@"هذه مكتبات أصلية تعتمد عليها ملفات أخرى في التطبيق، وحذفها سيكسر التطبيق المصدَّر عند التشغيل:\n%@",
+                                   @"These are original libraries other files in the app depend on; deleting them would break the exported app at launch:\n%@"),
+                           [blockedNames componentsJoinedByString:@"\n"]]];
+            return;
+        }
+        NSMutableString *message = [NSMutableString stringWithFormat:
+            deleteAll ? ZSIPLoc(@"سيُحذف كل ما يمكن حذفه من المكتبات والأطر (%lu عنصراً) نهائياً.",
+                                @"All deletable libraries and frameworks (%lu items) will be deleted permanently.")
+                      : ZSIPLoc(@"سيُحذف %lu عنصراً نهائياً.",
+                                @"%lu items will be deleted permanently."),
+            (unsigned long)deletable.count];
+        if (blockedNames.count)
+            [message appendFormat:ZSIPLoc(@"\nلن تُحذف هذه المكتبات الأصلية لأن ملفات أخرى تعتمد عليها:\n%@",
+                                          @"\nThese original libraries will not be deleted because other files depend on them:\n%@"),
+             [blockedNames componentsJoinedByString:@"\n"]];
+        UIAlertController *alert = [UIAlertController
+            alertControllerWithTitle:ZSIPLoc(@"حذف المكتبات؟", @"Delete Libraries?")
+                             message:message
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:ZSIPLoc(@"إلغاء", @"Cancel")
+                                                   style:UIAlertActionStyleCancel handler:nil]];
+        __weak typeof(self) weakSelf = self;
+        [alert addAction:[UIAlertAction actionWithTitle:ZSIPLoc(@"حذف", @"Delete")
+                                                   style:UIAlertActionStyleDestructive
+                                                 handler:^(UIAlertAction *action) {
+            [weakSelf deleteLibraries:deletable];
+        }]];
+        [self presentViewController:alert animated:YES completion:nil];
+    }];
+}
+
+- (void)deleteLibraries:(NSArray<NSDictionary *> *)libraries {
+    NSString *appPath = self.appPath;
+    NSString *executable = self.executablePath;
+    NSString *executableName = self.info[@"CFBundleExecutable"] ?: @"";
+    NSSet<NSString *> *excluded = [self relativeBinaryPathsForLibraries:libraries];
+    [self runBusy:ZSIPLoc(@"جارٍ حذف المكتبات", @"Deleting libraries…") progress:YES
+             work:^BOOL(ZSIPProgressBlock progress, NSError **error) {
+        // Re-check at deletion time, exactly like single-library delete.
+        NSMutableSet<NSString *> *mainLoadNames = [NSMutableSet set];
+        for (NSDictionary *library in libraries) {
+            NSArray<NSDictionary *> *references =
+                ZSIPLibraryReferences(appPath, executable, library[@"binaryPath"]);
+            if ([self blockingReferences:references excludingBinaries:excluded].count) {
+                return ZSIPFail(error, [NSString stringWithFormat:
+                    ZSIPLoc(@"%@ مكتبة أصلية تعتمد عليها ملفات أخرى في التطبيق، وحذفها سيكسر التطبيق المصدَّر",
+                            @"%@ is an original library other files in the app depend on; deleting it would break the exported app"),
+                    library[@"name"]]);
+            }
+            for (NSDictionary *reference in references)
+                if ([reference[@"binary"] isEqualToString:executableName])
+                    [mainLoadNames addObject:reference[@"name"]];
+        }
+        [self markCurrentEntryNeedsPackage];
+        if (mainLoadNames.count) {
+            BOOL transformed = ZSIPTransformMachO(executable,
+                ^BOOL(NSMutableData *slice, NSError **sliceError) {
+                    ZSIPRemoveLoadCommandsWithNames(slice, mainLoadNames);
+                    ZSIPRemoveDuplicateRPaths(slice);
+                    return ZSIPAdHocSignSlice(slice,
+                        self.info[@"CFBundleIdentifier"] ?: @"app", nil, nil, sliceError);
+                }, error);
+            if (!transformed) return NO;
+        }
+        NSMutableArray<NSString *> *failed = [NSMutableArray array];
+        for (NSDictionary *library in libraries) {
+            NSError *removeError = nil;
+            if (![NSFileManager.defaultManager removeItemAtPath:library[@"path"]
+                                                          error:&removeError])
+                [failed addObject:library[@"name"]];
+        }
+        [self autoSaveWithProgress:progress];
+        if (failed.count) {
+            return ZSIPFail(error, [NSString stringWithFormat:
+                ZSIPLoc(@"أُزيلت أوامر تحميل هذه المكتبات لكن تعذر حذف ملفاتها؛ ستبقى دون استخدام ولن يتعطل التطبيق:\n%@",
+                        @"The load commands for these libraries were removed but their files could not be deleted; they will remain unused and the app will still launch:\n%@"),
+                [failed componentsJoinedByString:@"\n"]]);
+        }
+        return YES;
+    } done:^{
+        self.librarySelectionMode = NO;
+        [self.selectedLibraryPaths removeAllObjects];
+        [self updateLibrarySelectionActions];
+    }];
 }
 
 - (void)confirmDeleteLibrary:(NSDictionary *)library {
