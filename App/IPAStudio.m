@@ -5,6 +5,10 @@
 #import "IPAProEditor.h"
 #import "Studio.h"
 #import "StudioLanguage.h"
+#import "ZSCertificate.h"
+#import "ZSSigner.h"
+#import "ZSPreview.h"
+#import "ZSInstall.h"
 #import "RemotePatch.h"
 #import "Build/ZSBuildBackground.h"
 #import <PhotosUI/PhotosUI.h>
@@ -1590,6 +1594,8 @@ static BOOL IPABuildKeyboardExtension(NSString *projectPath, NSString *buildDir,
     NSString *linkedPath = [buildDir stringByAppendingPathComponent:bundleID];
     [fm removeItemAtPath:linkedPath error:nil];
     NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-execute", @"-pie", @"-adhoc_codesign", @"-application_extension", @"-e", @"_NSExtensionMain", @"-headerpad", @"0x1000", @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", sdk, @"-L", [sdk stringByAppendingPathComponent:@"usr/lib"], @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit", @"-framework", @"CoreGraphics", @"-framework", @"QuartzCore", @"-framework", @"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks", @"-rpath", @"@executable_path/../../Frameworks"] mutableCopy];
+    if (mode == 1) [linkArguments insertObjects:@[@"-dylib", @"-install_name", @"@rpath/ZSPreview.dylib"] atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(3, 3)]];
+    else [linkArguments insertObjects:@[@"-execute", @"-pie"] atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(3, 2)]];
     NSArray<NSString *> *minimumParts = [minimum componentsSeparatedByString:@"."];
     NSInteger minimumMajor = minimumParts.count ? minimumParts[0].integerValue : 0;
     NSInteger minimumMinor = minimumParts.count > 1 ? minimumParts[1].integerValue : 0;
@@ -1749,9 +1755,64 @@ static BOOL IPACreateProject(NSString *name, NSString *projectType, BOOL keyboar
     if (!IPAWriteConfig(path, config, &error)) { *errorMessage = error.localizedDescription; return NO; }
     if(!IPATemplateFiles(projectType,name).count){*errorMessage=@"نوع مشروع غير مدعوم.";return NO;} if(!IPAWriteTemplateFiles(path,IPATemplateFiles(projectType,name),errorMessage))return NO; if(keyboardEnabled){ if(!IPAEnsureKeyboardTemplate(path,errorMessage))return NO; if(!IPAWriteTemplateFiles(path,@{@"Sources/ViewController.m":IPAKeyboardHostViewControllerSource()},errorMessage))return NO; } *createdPath = path; return YES;
 }
+
+// Preview entry point compiled into the preview dylib. It instantiates
+// the project's own delegates/root view controller so the preview shows
+// the project's real UI inside Studio's preview window.
+static NSString *IPAPreviewEntrySource(NSArray<NSString *> *sources, NSString *sceneDelegateClass) {
+    NSString *appDelegateClass = nil;
+    NSRegularExpression *appRegex = [NSRegularExpression
+        regularExpressionWithPattern:@"@interface\\s+([A-Za-z_]\\w*)\\s*:[^;{]*UIApplicationDelegate"
+                             options:0 error:nil];
+    for (NSString *source in sources) {
+        NSString *text = [NSString stringWithContentsOfFile:source encoding:NSUTF8StringEncoding error:nil] ?: @"";
+        NSTextCheckingResult *match = [appRegex firstMatchInString:text options:0 range:NSMakeRange(0, text.length)];
+        if (match) { appDelegateClass = [text substringWithRange:[match rangeAtIndex:1]]; break; }
+    }
+    return [NSString stringWithFormat:
+        @"#import <UIKit/UIKit.h>\n"
+        @"static id ZSPreviewRetainedDelegate;\n"
+        @"static UIWindow *ZSPreviewRetainedWindow;\n"
+        @"UIViewController *ZSPreviewCreateRootViewController(UIWindowScene *scene) {\n"
+        @"    Class sceneClass = NSClassFromString(@\"%@\");\n"
+        @"    if (sceneClass && scene) {\n"
+        @"        id delegate = [sceneClass new];\n"
+        @"        ZSPreviewRetainedDelegate = delegate;\n"
+        @"        UIWindow *window = [[UIWindow alloc] initWithWindowScene:scene];\n"
+        @"        ZSPreviewRetainedWindow = window;\n"
+        @"        if ([delegate respondsToSelector:@selector(setWindow:)]) [delegate setWindow:window];\n"
+        @"        if ([delegate respondsToSelector:@selector(scene:willConnectToSession:options:)])\n"
+        @"            [delegate scene:scene willConnectToSession:nil options:nil];\n"
+        @"        if (window.rootViewController) return window.rootViewController;\n"
+        @"        if ([delegate respondsToSelector:@selector(window)]) {\n"
+        @"            UIWindow *delegateWindow = [delegate window];\n"
+        @"            if (delegateWindow.rootViewController) return delegateWindow.rootViewController;\n"
+        @"        }\n"
+        @"    }\n"
+        @"    Class appClass = NSClassFromString(@\"%@\");\n"
+        @"    if (appClass) {\n"
+        @"        id delegate = [appClass new];\n"
+        @"        ZSPreviewRetainedDelegate = delegate;\n"
+        @"        if ([delegate respondsToSelector:@selector(application:didFinishLaunchingWithOptions:)])\n"
+        @"            [delegate application:UIApplication.sharedApplication didFinishLaunchingWithOptions:@{}];\n"
+        @"        if ([delegate respondsToSelector:@selector(window)]) {\n"
+        @"            UIWindow *window = [delegate window];\n"
+        @"            ZSPreviewRetainedWindow = window;\n"
+        @"            if (window.rootViewController) return window.rootViewController;\n"
+        @"        }\n"
+        @"    }\n"
+        @"    for (NSString *name in @[@\"ViewController\", @\"MainViewController\", @\"RootViewController\", @\"HomeViewController\"]) {\n"
+        @"        Class cls = NSClassFromString(name);\n"
+        @"        if (cls && [cls isSubclassOfClass:UIViewController.class]) return [cls new];\n"
+        @"    }\n"
+        @"    return nil;\n"
+        @"}\n",
+        sceneDelegateClass ?: @"", appDelegateClass ?: @""];
+}
+
 typedef void (^IPALogBlock)(NSString *line);
 typedef void (^IPAProgressBlock)(NSString *stage, double fraction);
-static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressBlock progress, NSString **outputIPA, NSString **errorMessage) {
+static BOOL IPABuildProjectMode(NSString *projectPath, IPALogBlock log, IPAProgressBlock progress, NSString **outputIPA, NSString **errorMessage, NSInteger mode) {
     if (progress) progress(@"تجهيز ملفات المشروع", 0.02);
     NSDictionary *config = IPAReadConfig(projectPath);
     NSString *projectType = IPAConfigString(config, @"projectType", @"objc");
@@ -1759,7 +1820,8 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     if (![@[@"objc", @"objcxx", @"c", @"cpp", @"javascript", @"swift", @"dart"] containsObject:projectType]) { *errorMessage = [NSString stringWithFormat:@"نوع مشروع IPA غير معروف: %@.", projectType]; return NO; }
     BOOL nativeSwiftToolchain = [projectType isEqual:@"swift"] && IPASwiftFrontendPath()!=nil;
     BOOL usesJavaScriptCoreHost = [@[@"javascript", @"dart"] containsObject:projectType] || ([projectType isEqual:@"swift"] && !nativeSwiftToolchain);
-    BOOL keyboardEnabled = IPAHasKeyboardSources(projectPath);
+    BOOL keyboardEnabled = mode != 1 && IPAHasKeyboardSources(projectPath);
+    if (mode == 1 && usesJavaScriptCoreHost) { *errorMessage = @"المعاينة غير مدعومة لمشاريع JavaScript وSwift وDart حالياً. ابنِ IPA ووقّعه وثبّته للتجربة."; return NO; }
     NSString *displayName = IPAConfigString(config, @"displayName", projectPath.lastPathComponent);
     NSString *bundleID = IPAConfigString(config, @"bundleID", @"");
     NSString *version = IPAConfigString(config, @"version", @"1.0");
@@ -1799,7 +1861,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     [fm removeItemAtPath:buildDir error:nil];
     NSError *error = nil;
     if (![fm createDirectoryAtPath:buildDir withIntermediateDirectories:YES attributes:nil error:&error] || ![fm createDirectoryAtPath:outputDir withIntermediateDirectories:YES attributes:nil error:&error]) { *errorMessage = error.localizedDescription; return NO; }
-    NSString *ipaName = [executableName stringByAppendingPathExtension:@"ipa"];
+    NSString *ipaName = mode == 2 ? [[executableName stringByAppendingString:@"-signed"] stringByAppendingPathExtension:@"ipa"] : [executableName stringByAppendingPathExtension:@"ipa"];
     NSString *finalIPA = [outputDir stringByAppendingPathComponent:ipaName];
     [fm removeItemAtPath:finalIPA error:nil];
     NSSet *extensions = [NSSet setWithArray:@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"cp", @"c++", @"swift", @"dart", @"js", @"mjs", @"json", @"html", @"css", @"txt", @"png", @"jpg", @"jpeg", @"gif", @"webp", @"svg"]];
@@ -1865,6 +1927,16 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
             sources = keptSources;
             log(@"تم استبعاد ملفات قالب البداية لأن المشروع المستورد يحتوي نقطة دخول main خاصة به.");
         }
+    }
+    if (mode == 1) {
+        NSRegularExpression *mainPattern = [NSRegularExpression regularExpressionWithPattern:@"(?m)^\\s*(?:int|void)\\s+main\\s*\\(" options:0 error:nil];
+        NSMutableArray<NSString *> *previewSources = [NSMutableArray array];
+        for (NSString *source in sources) {
+            NSString *text = [NSString stringWithContentsOfFile:source encoding:NSUTF8StringEncoding error:nil] ?: @"";
+            if ([mainPattern firstMatchInString:text options:0 range:NSMakeRange(0, text.length)]) continue;
+            [previewSources addObject:source];
+        }
+        sources = previewSources;
     }
     if (!usesJavaScriptCoreHost && !nativeSwiftToolchain && !sources.count) { *errorMessage = @"لا توجد ملفات مصدر (.m أو .mm أو .c أو .cpp) في المشروع."; return NO; }
     if (usesJavaScriptCoreHost && ![projectType isEqual:@"javascript"] && languageSources.count == 0) {
@@ -1958,6 +2030,16 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         if (![IPAFallbackSceneDelegateSource(sceneDelegateClass) writeToFile:sceneSupportPath atomically:YES encoding:NSUTF8StringEncoding error:&sceneError]) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز دعم المشهد: %@", sceneError.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
         [sources addObject:sceneSupportPath];
         log(sceneAware ? @"أُضيف SceneDelegate احتياطي لأن المشروع يستخدم المشاهد دون كلاس منفّذ قابل للكشف." : @"أُضيف دعم Scene lifecycle تلقائياً لأن المشروع لا يحتوي SceneDelegate.");
+    }
+    if (mode == 1) {
+        NSString *entryPath = [buildDir stringByAppendingPathComponent:@"ZSPreviewEntry.m"];
+        NSError *entryError = nil;
+        if (![IPAPreviewEntrySource(sources, sceneDelegateClass) writeToFile:entryPath atomically:YES encoding:NSUTF8StringEncoding error:&entryError]) {
+            *errorMessage = entryError.localizedDescription ?: @"تعذر تجهيز نقطة دخول المعاينة.";
+            return NO;
+        }
+        [sources addObject:entryPath];
+        log(@"بناء معاينة: تجميع كود المشروع كمكتبة وتوقيعه بالشهادة المستوردة.");
     }
     log([NSString stringWithFormat:@"بدء بناء IPA: %@ (%@)", displayName, bundleID]);
     if (keyboardEnabled) log([NSString stringWithFormat:@"وُجدت شيفرة لوحة مفاتيح في مجلد Keyboard: %@.keyboard — تنبيه: يستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع.", bundleID]);
@@ -2102,7 +2184,7 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
     // an Xcode-built app instead of being only the display/executable name.
     NSString *linkedExecutablePath = [buildDir stringByAppendingPathComponent:bundleID];
     [fm removeItemAtPath:linkedExecutablePath error:nil];
-    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-execute", @"-pie", @"-adhoc_codesign", @"-headerpad", @"0x1000", @"-platform_version", @"ios", minimum, toolchainSDKVersion, @"-syslibroot", linkSDK, @"-L", [linkSDK stringByAppendingPathComponent:@"usr/lib"], @"-F", [linkSDK stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
+    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-adhoc_codesign", @"-headerpad", @"0x4000", @"-platform_version", @"ios", minimum, toolchainSDKVersion, @"-syslibroot", linkSDK, @"-L", [linkSDK stringByAppendingPathComponent:@"usr/lib"], @"-F", [linkSDK stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
     // Apple ld emits chained fixups for modern iOS. The embedded LLD 14
     // accepts -fixup_chains but does not implement it (verified in the
     // generated IPA: still LC_DYLD_INFO_ONLY, and such apps are killed at
@@ -2158,6 +2240,15 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
     log(@"ختم SDK التطبيق 16.4 صريح مثل النسخة الشغالة، وGlass بالبحث الديناميكي وقت التشغيل.");
     if (!IPAReserveCodeSignatureSpace(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     log(@"تم حجز مساحة توقيع كاملة داخل الملف التنفيذي حتى يكتب الموقّع الاستحقاقات والتوقيع الحقيقي.");
+    if (mode == 1) {
+        NSString *previewOutput = [outputDir stringByAppendingPathComponent:@"ZSPreview.dylib"];
+        [fm removeItemAtPath:previewOutput error:nil];
+        if (![fm copyItemAtPath:executablePath toPath:previewOutput error:&error]) { *errorMessage = error.localizedDescription; return NO; }
+        [fm setAttributes:@{NSFilePosixPermissions: @0755} ofItemAtPath:previewOutput error:nil];
+        log(@"اكتمل بناء مكتبة المعاينة.");
+        *outputIPA = previewOutput;
+        return YES;
+    }
     if (!IPAValidateGeneratedExecutable(executablePath, sdkVersion, minimum, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     [fm setAttributes:@{NSFilePosixPermissions: @0755} ofItemAtPath:executablePath error:nil];
     NSString *resourcesDir = [projectPath stringByAppendingPathComponent:@"Resources"];
@@ -2205,6 +2296,17 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
     }
     NSString *codeResourcesError = nil;
     if (!IPAWriteCodeResources(appDir, executableName, &codeResourcesError)) { *errorMessage = codeResourcesError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    if (mode == 2) {
+        if (progress) progress(@"توقيع التطبيق", 0.93);
+        log(@"توقيع التطبيق داخل الستوديو بالشهادة المستوردة...");
+        NSError *signError = nil;
+        if (![ZSSigner signAppBundleAtPath:appDir error:&signError]) {
+            *errorMessage = signError.localizedDescription ?: @"تعذر توقيع التطبيق بالشهادة المستوردة.";
+            [fm removeItemAtPath:finalIPA error:nil];
+            return NO;
+        }
+        log(@"اكتمل التوقيع داخل الستوديو.");
+    }
     if (progress) progress(@"تغليف IPA", 0.95); log(@"تغليف Payload داخل IPA بدون روابط رمزية...");
     NSString *zipError = nil;
     NSString *temporaryIPA = [buildDir stringByAppendingPathComponent:ipaName];
@@ -2213,6 +2315,9 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
     unsigned long long size = [fm attributesOfItemAtPath:finalIPA error:nil][NSFileSize] ? [[fm attributesOfItemAtPath:finalIPA error:nil][NSFileSize] unsignedLongLongValue] : 0;
     log([NSString stringWithFormat:@"اكتمل بناء IPA بنجاح: %@ (%llu بايت)", ipaName, size]);
     *outputIPA = finalIPA; return YES;
+}
+static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressBlock progress, NSString **outputIPA, NSString **errorMessage) {
+    return IPABuildProjectMode(projectPath, log, progress, outputIPA, errorMessage, 0);
 }
 static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;return [[docs stringByAppendingPathComponent:@"IPABuildLogs"] stringByAppendingPathComponent:[projectPath.lastPathComponent stringByAppendingPathExtension:@"log"]];} static void IPAPersistLog(NSString *projectPath,NSString *line){NSString *path=IPABuildLogPath(projectPath);[NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];NSData *data=[[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];if(![NSFileManager.defaultManager fileExistsAtPath:path])[data writeToFile:path atomically:YES];else{NSFileHandle *handle=[NSFileHandle fileHandleForWritingAtPath:path];[handle seekToEndOfFile];[handle writeData:data];[handle closeFile];}} static void IPAShowAlert(UIViewController *presenter, NSString *title, NSString *message) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
@@ -2755,7 +2860,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 @implementation IPAProjectViewController {
     UITextField *_nameField; UITextField *_bundleField; UITextField *_versionField; UITextField *_buildField;
     UITextField *_minimumField; UITextField *_frameworksField; UITextField *_librariesField;
-    UITextView *_logView; ZSBuildProgressView *_buildProgress; UIButton *_buildButton; UIButton *_shareButton; NSString *_lastIPA; UITextField *_ownerField; UITextField *_repoField; UITextField *_branchField; UITextField *_tokenField; UILabel *_githubStatus; UIImageView *_iconPreview; TFGitHubRepositories *_githubClient; NSString *_backgroundToken; BOOL _githubAuthRecovery; NSString *_githubResumeAction; NSString *_githubResumeOwner; NSString *_githubResumeRepo; NSString *_githubResumeBranch; NSMutableString *_logBuffer; BOOL _logFlushScheduled; NSString *_githubDeviceCode; NSString *_githubUserCode; BOOL _githubPolling; NSUInteger _githubPollGeneration; BOOL _githubPollInFlight; ASWebAuthenticationSession *_githubAuthSession; id _githubActiveObserver;
+    UITextView *_logView; ZSBuildProgressView *_buildProgress; UIButton *_buildButton; UIButton *_shareButton; UIButton *_previewButton; UIButton *_signButton; NSString *_lastIPA; UITextField *_ownerField; UITextField *_repoField; UITextField *_branchField; UITextField *_tokenField; UILabel *_githubStatus; UIImageView *_iconPreview; TFGitHubRepositories *_githubClient; NSString *_backgroundToken; BOOL _githubAuthRecovery; NSString *_githubResumeAction; NSString *_githubResumeOwner; NSString *_githubResumeRepo; NSString *_githubResumeBranch; NSMutableString *_logBuffer; BOOL _logFlushScheduled; NSString *_githubDeviceCode; NSString *_githubUserCode; BOOL _githubPolling; NSUInteger _githubPollGeneration; BOOL _githubPollInFlight; ASWebAuthenticationSession *_githubAuthSession; id _githubActiveObserver;
 }
 - (UITextField *)fieldWithTitle:(NSString *)title value:(NSString *)value stack:(UIStackView *)stack ltr:(BOOL)ltr {
     UILabel *label = [UILabel new]; label.text = title; label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline]; label.textColor = UIColor.labelColor; [stack addArrangedSubview:label];
@@ -2813,6 +2918,8 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
     [self buttonWithTitle:@"ملفات المشروع" action:@selector(openFiles) stack:stack];
     [self buttonWithTitle:@"اختيار أيقونة من الاستوديو أو الملفات" action:@selector(chooseIconSource) stack:stack];
     [self addSectionHeader:@"البناء والمشاركة" stack:stack]; _buildButton = [self buttonWithTitle:@"بناء IPA" action:@selector(buildIPA) stack:stack]; _buildButton.backgroundColor=UIColor.whiteColor; _buildButton.layer.borderColor=UIColor.whiteColor.CGColor; [_buildButton setTitleColor:UIColor.blackColor forState:UIControlStateNormal]; [_buildButton setTitleColor:UIColor.secondaryLabelColor forState:UIControlStateDisabled]; [_buildButton.heightAnchor constraintEqualToConstant:52].active=YES;
+    _previewButton = [self buttonWithTitle:@"معاينة" action:@selector(previewIPA) stack:stack];
+    _signButton = [self buttonWithTitle:@"توقيع وتثبيت" action:@selector(signAndInstallIPA) stack:stack];
     _buildProgress = [ZSBuildProgressView new]; _buildProgress.hidden = YES; [stack addArrangedSubview:_buildProgress];
     _shareButton = [self buttonWithTitle:@"مشاركة / تصدير IPA" action:@selector(shareIPA) stack:stack]; _shareButton.alpha=_shareButton.enabled?1:0.45; _shareButton.enabled = NO;
     UILabel *logLabel = [UILabel new]; logLabel.text = @"سجل البناء"; logLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline]; logLabel.textColor=UIColor.labelColor; [stack addArrangedSubview:logLabel];
@@ -2859,6 +2966,85 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 - (void)flushLogBuffer{_logFlushScheduled=NO;if(!_logBuffer.length||!_logView)return;BOOL nearBottom=_logView.contentSize.height<=_logView.bounds.size.height+80||_logView.contentOffset.y+_logView.bounds.size.height>=_logView.contentSize.height-80;NSString *chunk=[_logBuffer copy];[_logBuffer setString:@""];[_logView.textStorage beginEditing];[_logView.textStorage appendAttributedString:ZSBuildLogAttributedString(chunk,_logView.font,_logView.textColor?:UIColor.labelColor)];NSUInteger cap=120000;if(_logView.textStorage.length>cap){NSUInteger remove=_logView.textStorage.length-cap;NSString *head=[_logView.textStorage.string substringToIndex:MIN(remove+1000,_logView.textStorage.length)];NSRange nl=[head rangeOfString:@"\n" options:0 range:NSMakeRange(remove,head.length-remove)];if(nl.location!=NSNotFound)remove=nl.location+1;[_logView.textStorage deleteCharactersInRange:NSMakeRange(0,remove)];}[_logView.textStorage endEditing];if(nearBottom)[_logView scrollRangeToVisible:NSMakeRange(_logView.text.length,0)];}
 - (void)appendLog:(NSString *)line{IPAPersistLog(self.projectPath,line);dispatch_async(dispatch_get_main_queue(),^{if(!self->_logBuffer)self->_logBuffer=[NSMutableString string];[self->_logBuffer appendFormat:@"%@\n",line];if(self->_logBuffer.length>20000){[self flushLogBuffer];return;}if(!self->_logFlushScheduled){self->_logFlushScheduled=YES;dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.15*NSEC_PER_SEC)),dispatch_get_main_queue(),^{[self flushLogBuffer];});}});}
 - (void)exportLog{NSString *full=[NSString stringWithContentsOfFile:IPABuildLogPath(self.projectPath) encoding:NSUTF8StringEncoding error:nil]?:_logView.text?:@"";NSString *path=[NSTemporaryDirectory() stringByAppendingPathComponent:@"ZenithStudio-BuildLog.txt"];NSError *error=nil;if(![full writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&error]){IPAShowAlert(self,@"تصدير السجل",error.localizedDescription?:@"تعذر إنشاء ملف السجل.");return;}UIActivityViewController *share=[[UIActivityViewController alloc]initWithActivityItems:@[[NSURL fileURLWithPath:path]] applicationActivities:nil];share.popoverPresentationController.sourceView=self.view;share.popoverPresentationController.sourceRect=self.view.bounds;[self presentViewController:share animated:YES completion:nil];}
+
+
+- (BOOL)requireCertificateForAction:(NSString *)action {
+    if (!ZSCertificateStore.sharedStore.hasCertificate) {
+        IPAShowAlert(self, action, @"لا توجد شهادة مستوردة. أضف الشهادة من الإعدادات أولاً: ملف .p12 وملف .mobileprovision وكلمة مرور اختيارية.");
+        return NO;
+    }
+    if (ZSCertificateStore.sharedStore.isExpired) {
+        IPAShowAlert(self, action, @"الشهادة المستوردة منتهية. استبدلها من الإعدادات.");
+        return NO;
+    }
+    return YES;
+}
+- (void)runBuildMode:(NSInteger)mode title:(NSString *)title completion:(void (^)(NSString *output))completion {
+    if (![self saveSettings]) return;
+    if (TMCBuildIsRunning()) { IPAShowAlert(self, @"بناء قيد التشغيل", @"يوجد بناء آخر قيد التشغيل. انتظر حتى ينتهي."); return; }
+    _buildButton.enabled = NO; _previewButton.enabled = NO; _signButton.enabled = NO; _shareButton.enabled = NO;
+    [_buildProgress startWithTitle:title stage:@"تجهيز ملفات المشروع"];
+    _logView.text = @""; [NSFileManager.defaultManager removeItemAtPath:IPABuildLogPath(self.projectPath) error:nil];
+    UIBackgroundTaskIdentifier backgroundTask = ZSBuildBackgroundBegin();
+    NSString *projectPath = self.projectPath;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *output = nil; NSString *errorMessage = nil;
+        BOOL ok = IPABuildProjectMode(projectPath,
+            ^(NSString *line) { __strong typeof(weakSelf) strongSelf = weakSelf; if (strongSelf) [strongSelf appendLog:line]; else IPAPersistLog(projectPath, line); },
+            ^(NSString *stage, double fraction) { dispatch_async(dispatch_get_main_queue(), ^{ __strong typeof(weakSelf) strongSelf = weakSelf; [strongSelf->_buildProgress updateFraction:fraction stage:stage]; }); },
+            &output, &errorMessage, mode);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ZSBuildBackgroundEnd(backgroundTask);
+            __strong typeof(weakSelf) strongSelf = weakSelf; if (!strongSelf) return;
+            strongSelf->_buildButton.enabled = YES; strongSelf->_previewButton.enabled = YES; strongSelf->_signButton.enabled = YES;
+            [strongSelf->_buildProgress finishWithSuccess:ok];
+            if (ok) { if (completion) completion(output); }
+            else {
+                [strongSelf appendLog:[NSString stringWithFormat:@"فشل %@: %@", title, errorMessage ?: @"خطأ غير معروف"]];
+                IPAShowAlert(strongSelf, title, errorMessage ?: @"خطأ غير معروف");
+            }
+        });
+    });
+}
+- (void)previewIPA {
+    if (![self requireCertificateForAction:@"المعاينة"]) return;
+    __weak typeof(self) weakSelf = self;
+    [self runBuildMode:1 title:@"المعاينة" completion:^(NSString *output) {
+        __strong typeof(weakSelf) strongSelf = weakSelf; if (!strongSelf) return;
+        // Sign a uniquely named copy so dyld loads fresh code each time
+        // and the build artifact itself is never modified.
+        NSString *previewDir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"ZenithPreview"];
+        [NSFileManager.defaultManager createDirectoryAtPath:previewDir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *copy = [previewDir stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"Preview-%@.dylib", NSUUID.UUID.UUIDString]];
+        NSError *error = nil;
+        NSDictionary *config = IPAReadConfig(strongSelf.projectPath);
+        NSString *bundleID = IPAConfigString(config, @"bundleID", @"com.zenith.preview");
+        if (![NSFileManager.defaultManager copyItemAtPath:output toPath:copy error:&error] ||
+            ![ZSSigner signMachOAtPath:copy ident:bundleID entitlements:nil infoPlistData:nil error:&error]) {
+            IPAShowAlert(strongSelf, @"المعاينة", error.localizedDescription ?: @"تعذر توقيع كود المعاينة بالشهادة المستوردة.");
+            return;
+        }
+        if (![ZSPreview presentIPAProjectPreviewDylibAtPath:copy from:strongSelf error:&error])
+            IPAShowAlert(strongSelf, @"المعاينة", error.localizedDescription ?: @"تعذر فتح المعاينة.");
+    }];
+}
+- (void)signAndInstallIPA {
+    if (![self requireCertificateForAction:@"توقيع وتثبيت"]) return;
+    __weak typeof(self) weakSelf = self;
+    [self runBuildMode:2 title:@"توقيع وتثبيت" completion:^(NSString *output) {
+        __strong typeof(weakSelf) strongSelf = weakSelf; if (!strongSelf) return;
+        strongSelf->_lastIPA = output;
+        strongSelf->_shareButton.enabled = YES; strongSelf->_shareButton.alpha = 1;
+        NSDictionary *config = IPAReadConfig(strongSelf.projectPath);
+        [ZSInstall presentInstallForSignedIPAAtPath:output
+                                          bundleID:IPAConfigString(config, @"bundleID", @"com.example.myapp")
+                                           version:IPAConfigString(config, @"version", @"1.0")
+                                              name:IPAConfigString(config, @"displayName", strongSelf.projectPath.lastPathComponent)
+                                              from:strongSelf];
+    }];
+}
 
 - (void)buildIPA {
     if (![self saveSettings]) return;

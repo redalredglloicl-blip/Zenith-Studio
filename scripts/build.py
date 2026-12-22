@@ -248,6 +248,12 @@ if ish_enabled:
 else:
     cmd.append('-DDYLIX_HAS_ISH=0')
 application_sources = [
+    'App/ZSCertificate.m',
+    'App/ZSCertificateUI.m',
+    'App/ZSSigningCore.c',
+    'App/ZSSigner.m',
+    'App/ZSPreview.m',
+    'App/ZSInstall.m',
     'App/Terminal/Analysis/Binary/ZSTerminalBinary.m',
     'App/Terminal/Analysis/ClassDump/ZSTerminalClassDump.m',
     'App/Terminal/Analysis/ClassDump/ZSTerminalClassDumpExecution.m',
