@@ -703,7 +703,12 @@ static BOOL IPAConvertLegacyFixupsToChained(NSString *path, NSString **errorMess
     uint8_t *bytes = data.mutableBytes;
     struct mach_header_64 header;
     memcpy(&header, bytes, sizeof(header));
-    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 || header.filetype != MH_EXECUTE) {
+    // Preview builds link the project as MH_DYLIB; the chained-fixups
+    // conversion (DYLD_CHAINED_PTR_64_OFFSET) and signature-space
+    // reservation are filetype-agnostic, so accept both explicitly.
+    // arm64 + magic are still verified; anything else is rejected.
+    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 ||
+        (header.filetype != MH_EXECUTE && header.filetype != MH_DYLIB)) {
         if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج ليس تطبيق arm64 صالحاً.";
         return NO;
     }
@@ -1046,7 +1051,12 @@ static BOOL IPAReserveCodeSignatureSpace(NSString *path, NSString **errorMessage
     uint8_t *bytes = data.mutableBytes;
     struct mach_header_64 header;
     memcpy(&header, bytes, sizeof(header));
-    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 || header.filetype != MH_EXECUTE) {
+    // Preview builds link the project as MH_DYLIB; the chained-fixups
+    // conversion (DYLD_CHAINED_PTR_64_OFFSET) and signature-space
+    // reservation are filetype-agnostic, so accept both explicitly.
+    // arm64 + magic are still verified; anything else is rejected.
+    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 ||
+        (header.filetype != MH_EXECUTE && header.filetype != MH_DYLIB)) {
         if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج ليس تطبيق arm64 صالحاً.";
         return NO;
     }
@@ -2998,7 +3008,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
             ZSBuildBackgroundEnd(backgroundTask);
             __strong typeof(weakSelf) strongSelf = weakSelf; if (!strongSelf) return;
             strongSelf->_buildButton.enabled = YES; strongSelf->_previewButton.enabled = YES; strongSelf->_signButton.enabled = YES;
-            [strongSelf->_buildProgress finishWithSuccess:ok];
+            [strongSelf->_buildProgress finishWithSuccess:ok stage:ok?(mode==2?@"جاهز للتثبيت":mode==1?@"اكتمل بناء المعاينة":nil):nil];
             if (ok) { if (completion) completion(output); }
             else {
                 [strongSelf appendLog:[NSString stringWithFormat:@"فشل %@: %@", title, errorMessage ?: @"خطأ غير معروف"]];

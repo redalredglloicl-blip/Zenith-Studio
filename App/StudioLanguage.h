@@ -11,4 +11,5 @@ UIViewController *ZSStudioLanguageController(void);
 - (void)startWithStage:(NSString *)stage;
 - (void)updateFraction:(double)fraction stage:(NSString *)stage;
 - (void)finishWithSuccess:(BOOL)success;
+- (void)finishWithSuccess:(BOOL)success stage:(NSString *)stage;
 @end

@@ -60,6 +60,9 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"تعذر بدء خادم التثبيت المحلي. يمكنك مشاركة ملف IPA الموقّع وحفظه.":@"The local install server could not start. You can share and save the signed IPA instead.",
 @"تم استيراد الشهادة. المعاينة والتوقيع يعملان الآن بضغطة واحدة دون إعادة إدخال.":@"Certificate imported. Preview and signing now work with one tap, without re-entering anything.",
 @"توقيع التطبيق":@"Signing App",
+@"اكتمل التوقيع":@"Signing complete",
+@"اكتمل بناء المعاينة":@"Preview build complete",
+@"جاهز للتثبيت":@"Ready to install",
 @"توقيع وتثبيت":@"Sign and Install",
 @"حذف الشهادة المستوردة":@"Delete Imported Certificate",
 @"سيُحذف فقط النسختان داخل الستوديو وكلمة المرور المحفوظة. الأصل والشهادة نفسها لا يتأثران.":@"Only the copies inside Studio and the saved password will be deleted. The originals and the certificate itself are unaffected.",
@@ -2835,7 +2838,12 @@ UIViewController *ZSStudioLanguageController(void){return [[ZSStudioLanguagePick
 - (void)finishWithSuccess:(BOOL)success stage:(NSString *)stage elapsed:(NSInteger)elapsed;
 @end
 @interface ZSBuildProgressView ()
-@property(nonatomic,strong) UIProgressView *bar;
+@property(nonatomic,strong) UIView *track;
+@property(nonatomic,strong) UIView *fill;
+@property(nonatomic,strong) CAGradientLayer *gradient;
+@property(nonatomic,strong) UIView *shimmer;
+@property(nonatomic,strong) UIView *dot;
+@property(nonatomic,strong) UILabel *percentLabel;
 @property(nonatomic,strong) UILabel *label;
 @property(nonatomic,strong) NSTimer *timer;
 @property(nonatomic) NSTimeInterval startedAt;
@@ -2845,23 +2853,97 @@ UIViewController *ZSStudioLanguageController(void){return [[ZSStudioLanguagePick
 @property(nonatomic,copy) NSString *title;
 @end
 @implementation ZSBuildProgressView
+// Bigger, livelier progress bar shared by build, preview and
+// sign+install: tall rounded track, gradient fill, a moving shimmer
+// and a bouncing dot at the leading edge while running, plus a large
+// percentage. The fraction still reflects real stages only and never
+// decreases (updateFraction: keeps the maximum seen).
 - (instancetype)initWithFrame:(CGRect)frame {
  self=[super initWithFrame:frame]; if(!self) return nil;
- self.bar=[[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
- self.bar.progressTintColor=UIColor.labelColor; self.bar.trackTintColor=UIColor.separatorColor;
- self.label=[UILabel new]; self.label.font=[UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular];
+ self.track=[UIView new];
+ self.track.backgroundColor=UIColor.secondarySystemFillColor;
+ self.track.layer.cornerRadius=12;
+ self.track.clipsToBounds=YES;
+ self.track.translatesAutoresizingMaskIntoConstraints=NO;
+ self.fill=[UIView new];
+ self.fill.clipsToBounds=YES;
+ self.fill.translatesAutoresizingMaskIntoConstraints=NO;
+ self.gradient=[CAGradientLayer layer];
+ self.gradient.colors=@[(id)UIColor.systemBlueColor.CGColor,
+                        (id)UIColor.systemTealColor.CGColor,
+                        (id)UIColor.systemGreenColor.CGColor];
+ self.gradient.startPoint=CGPointMake(0,0.5);
+ self.gradient.endPoint=CGPointMake(1,0.5);
+ [self.fill.layer addSublayer:self.gradient];
+ self.shimmer=[UIView new];
+ self.shimmer.backgroundColor=[UIColor.whiteColor colorWithAlphaComponent:0.35];
+ self.shimmer.transform=CGAffineTransformMakeRotation(0.35);
+ [self.fill addSubview:self.shimmer];
+ [self.track addSubview:self.fill];
+ self.dot=[UIView new];
+ self.dot.backgroundColor=UIColor.whiteColor;
+ self.dot.layer.cornerRadius=7;
+ self.dot.layer.shadowColor=UIColor.blackColor.CGColor;
+ self.dot.layer.shadowOpacity=0.25;
+ self.dot.layer.shadowRadius=3;
+ self.dot.layer.shadowOffset=CGSizeMake(0,1);
+ self.dot.translatesAutoresizingMaskIntoConstraints=NO;
+ [self.track addSubview:self.dot];
+ self.percentLabel=[UILabel new];
+ self.percentLabel.font=[UIFont monospacedDigitSystemFontOfSize:20 weight:UIFontWeightBold];
+ self.percentLabel.textColor=UIColor.labelColor;
+ self.percentLabel.text=@"0%";
+ self.percentLabel.translatesAutoresizingMaskIntoConstraints=NO;
+ self.label=[UILabel new];
+ self.label.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
  self.label.textColor=UIColor.secondaryLabelColor; self.label.numberOfLines=1;
  self.label.adjustsFontSizeToFitWidth=YES; self.label.minimumScaleFactor=0.75;
- UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[self.bar,self.label]];
- stack.axis=UILayoutConstraintAxisVertical; stack.spacing=6; stack.translatesAutoresizingMaskIntoConstraints=NO;
+ UIStackView *header=[[UIStackView alloc] initWithArrangedSubviews:@[self.label,self.percentLabel]];
+ header.axis=UILayoutConstraintAxisHorizontal; header.spacing=8;
+ header.alignment=UIStackViewAlignmentCenter;
+ UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[header,self.track]];
+ stack.axis=UILayoutConstraintAxisVertical; stack.spacing=8; stack.translatesAutoresizingMaskIntoConstraints=NO;
  [self addSubview:stack];
  [NSLayoutConstraint activateConstraints:@[
   [stack.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
   [stack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
   [stack.topAnchor constraintEqualToAnchor:self.topAnchor],
-  [stack.bottomAnchor constraintEqualToAnchor:self.bottomAnchor]]];
+  [stack.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+  [self.track.heightAnchor constraintEqualToConstant:24],
+  [self.fill.leadingAnchor constraintEqualToAnchor:self.track.leadingAnchor],
+  [self.fill.topAnchor constraintEqualToAnchor:self.track.topAnchor],
+  [self.fill.bottomAnchor constraintEqualToAnchor:self.track.bottomAnchor],
+  [self.dot.widthAnchor constraintEqualToConstant:14],
+  [self.dot.heightAnchor constraintEqualToConstant:14],
+  [self.dot.centerYAnchor constraintEqualToAnchor:self.track.centerYAnchor]]];
  self.isAccessibilityElement=YES; self.accessibilityLabel=ZSStudioLanguageIsEnglish()?@"Build progress":@"تقدم البناء";
  return self;
+}
+- (void)layoutSubviews {
+ [super layoutSubviews];
+ double f=MIN(1,MAX(0,self.fraction));
+ CGFloat width=self.track.bounds.size.width;
+ CGFloat fillWidth=MAX(f>0?24:0,width*f);
+ self.fill.frame=CGRectMake(0,0,fillWidth,self.track.bounds.size.height);
+ self.gradient.frame=self.fill.bounds;
+ self.dot.center=CGPointMake(MAX(12,MIN(width-12,fillWidth)),self.track.bounds.size.height/2);
+ self.dot.hidden=f<=0;
+}
+- (void)startAnimations {
+ [self.shimmer.layer removeAllAnimations];
+ [self.dot.layer removeAllAnimations];
+ if(!self.running) return;
+ CGFloat width=MAX(self.track.bounds.size.width,1);
+ self.shimmer.frame=CGRectMake(-40,-10,36,44);
+ CABasicAnimation *sweep=[CABasicAnimation animationWithKeyPath:@"position.x"];
+ sweep.fromValue=@(-20); sweep.toValue=@(width+20);
+ sweep.duration=1.4; sweep.repeatCount=HUGE_VALF;
+ sweep.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+ [self.shimmer.layer addAnimation:sweep forKey:@"zsShimmer"];
+ CABasicAnimation *bounce=[CABasicAnimation animationWithKeyPath:@"transform.scale"];
+ bounce.fromValue=@1.0; bounce.toValue=@1.35;
+ bounce.duration=0.45; bounce.autoreverses=YES; bounce.repeatCount=HUGE_VALF;
+ [self.dot.layer addAnimation:bounce forKey:@"zsBounce"];
 }
 - (NSString *)clock:(NSTimeInterval)seconds {
  long total=MAX(0,(long)llround(seconds));
@@ -2869,7 +2951,7 @@ UIViewController *ZSStudioLanguageController(void){return [[ZSStudioLanguagePick
 }
 - (void)render {
  double f=MIN(1,MAX(0,self.fraction));
- [self.bar setProgress:(float)f animated:YES];
+ [UIView animateWithDuration:0.35 delay:0 options:UIViewAnimationOptionCurveEaseOut|UIViewAnimationOptionBeginFromCurrentState animations:^{ [self layoutSubviews]; } completion:nil];
  NSTimeInterval elapsed=self.startedAt>0?MAX(0,NSProcessInfo.processInfo.systemUptime-self.startedAt):0;
  BOOL en=ZSStudioLanguageIsEnglish();
  NSString *stage=self.stage.length?ZSStudioLocalized(self.stage):@"";
@@ -2885,8 +2967,9 @@ UIViewController *ZSStudioLanguageController(void){return [[ZSStudioLanguagePick
   time=en?[NSString stringWithFormat:@"Took %@",[self clock:elapsed]]
           :[NSString stringWithFormat:@"استغرق %@",[self clock:elapsed]];
  }
- self.label.text=[NSString stringWithFormat:@"%@ · %.0f%% · %@",stage,f*100,time];
- self.accessibilityValue=self.label.text;
+ self.percentLabel.text=[NSString stringWithFormat:@"%.0f%%",f*100];
+ self.label.text=[NSString stringWithFormat:@"%@ · %@",stage,time];
+ self.accessibilityValue=[NSString stringWithFormat:@"%@ · %.0f%% · %@",stage,f*100,time];
  if(self.running){
   NSInteger remaining=(f>0.03&&f<1&&elapsed>=2)?(NSInteger)llround(elapsed*(1-f)/f):-1;
   [ZSBuildActivityManager.shared updateWithStage:stage fraction:f elapsed:(NSInteger)llround(elapsed) remaining:remaining];
@@ -2900,6 +2983,8 @@ UIViewController *ZSStudioLanguageController(void){return [[ZSStudioLanguagePick
  __weak typeof(self) weakSelf=self;
  self.timer=[NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *timer){[weakSelf render];}];
  [self render];
+ [self layoutIfNeeded];
+ [self startAnimations];
 }
 - (void)updateFraction:(double)fraction stage:(NSString *)stage {
  if(!self.running) [self startWithStage:stage];
@@ -2908,12 +2993,17 @@ UIViewController *ZSStudioLanguageController(void){return [[ZSStudioLanguagePick
  [self render];
 }
 - (void)finishWithSuccess:(BOOL)success {
+ [self finishWithSuccess:success stage:nil];
+}
+- (void)finishWithSuccess:(BOOL)success stage:(NSString *)stage {
  if(success) self.fraction=1;
  self.running=NO; [self.timer invalidate]; self.timer=nil;
- self.stage=success?(ZSStudioLanguageIsEnglish()?@"Build complete":@"اكتمل البناء"):(ZSStudioLanguageIsEnglish()?@"Build failed":@"فشل البناء");
+ [self.shimmer.layer removeAllAnimations];
+ [self.dot.layer removeAllAnimations];
+ self.stage=stage.length?stage:(success?(ZSStudioLanguageIsEnglish()?@"Build complete":@"اكتمل البناء"):(ZSStudioLanguageIsEnglish()?@"Build failed":@"فشل البناء"));
  [self render];
  NSTimeInterval elapsed=self.startedAt>0?MAX(0,NSProcessInfo.processInfo.systemUptime-self.startedAt):0;
- [ZSBuildActivityManager.shared finishWithSuccess:success stage:self.stage elapsed:(NSInteger)llround(elapsed)];
+ [ZSBuildActivityManager.shared finishWithSuccess:success stage:ZSStudioLocalized(self.stage) elapsed:(NSInteger)llround(elapsed)];
 }
 - (void)dealloc { [_timer invalidate]; }
 @end

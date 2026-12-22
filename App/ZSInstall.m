@@ -125,8 +125,13 @@
 }
 
 + (NSString *)escape:(NSString *)value {
-    return [value stringByAddingPercentEncodingWithAllowedCharacters:
-        [NSCharacterSet URLQueryAllowedCharacterSet]];
+    // Strict unreserved-only encoding. URLQueryAllowedCharacterSet
+    // leaves &, = and ? untouched, which truncates the nested
+    // manifest URL inside itms-services://...&url=<manifest> at the
+    // first & and breaks the install before it starts.
+    NSMutableCharacterSet *allowed = [NSMutableCharacterSet alphanumericCharacterSet];
+    [allowed addCharactersInString:@"-._~"];
+    return [value stringByAddingPercentEncodingWithAllowedCharacters:allowed];
 }
 
 + (void)presentInstallForSignedIPAAtPath:(NSString *)ipaPath

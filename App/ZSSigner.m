@@ -145,6 +145,110 @@ static NSData *ZSDesignatedRequirements(NSString *ident, NSString *teamID) {
     return blob;
 }
 
+
+// DER entitlements (special slot -7). Since iOS 15 the system checks
+// for DER-embedded entitlements on apps that carry entitlements;
+// a signature with XML entitlements (slot -5) but a zero -7 slot can
+// be rejected at install/launch. Encoding follows Apple's plist DER
+// form: dict = SET of SEQUENCE { UTF8String key, value }, array =
+// SEQUENCE of values, string = UTF8String, bool = BOOLEAN,
+// number = INTEGER. Returns nil for unsupported value types so the
+// caller fails loudly instead of shipping a half-signed app.
+static void ZSDERAppendLength(NSMutableData *data, NSUInteger length) {
+    if (length < 128) {
+        uint8_t byte = (uint8_t)length;
+        [data appendBytes:&byte length:1];
+        return;
+    }
+    uint8_t bytes[8];
+    int count = 0;
+    NSUInteger value = length;
+    while (value) { bytes[count++] = (uint8_t)(value & 0xff); value >>= 8; }
+    uint8_t header = (uint8_t)(0x80 | count);
+    [data appendBytes:&header length:1];
+    for (int i = count - 1; i >= 0; i--) [data appendBytes:&bytes[i] length:1];
+}
+
+static NSData *ZSDEREncodeValue(id value);
+
+static NSData *ZSDERWrap(uint8_t tag, NSData *content) {
+    NSMutableData *data = [NSMutableData dataWithBytes:&tag length:1];
+    ZSDERAppendLength(data, content.length);
+    [data appendData:content];
+    return data;
+}
+
+static NSData *ZSDEREncodeValue(id value) {
+    if ([value isKindOfClass:NSDictionary.class]) {
+        NSMutableArray<NSData *> *entries = [NSMutableArray array];
+        for (id key in (NSDictionary *)value) {
+            if (![key isKindOfClass:NSString.class]) return nil;
+            NSData *encodedKey = ZSDEREncodeValue(key);
+            NSData *encodedValue = ZSDEREncodeValue(((NSDictionary *)value)[key]);
+            if (!encodedKey || !encodedValue) return nil;
+            NSMutableData *entry = [NSMutableData data];
+            [entry appendData:encodedKey];
+            [entry appendData:encodedValue];
+            [entries addObject:ZSDERWrap(0x30, entry)]; // SEQUENCE
+        }
+        // DER SET OF: entries sorted by their encoded bytes.
+        [entries sortUsingComparator:^NSComparisonResult(NSData *a, NSData *b) {
+            NSUInteger shared = MIN(a.length, b.length);
+            int order = memcmp(a.bytes, b.bytes, shared);
+            if (order) return order < 0 ? NSOrderedAscending : NSOrderedDescending;
+            return a.length < b.length ? NSOrderedAscending
+                 : a.length > b.length ? NSOrderedDescending : NSOrderedSame;
+        }];
+        NSMutableData *content = [NSMutableData data];
+        for (NSData *entry in entries) [content appendData:entry];
+        return ZSDERWrap(0x31, content); // SET
+    }
+    if ([value isKindOfClass:NSArray.class]) {
+        NSMutableData *content = [NSMutableData data];
+        for (id item in (NSArray *)value) {
+            NSData *encoded = ZSDEREncodeValue(item);
+            if (!encoded) return nil;
+            [content appendData:encoded];
+        }
+        return ZSDERWrap(0x30, content); // SEQUENCE
+    }
+    if ([value isKindOfClass:NSString.class]) {
+        return ZSDERWrap(0x0c, [(NSString *)value dataUsingEncoding:NSUTF8StringEncoding]);
+    }
+    if ([value isKindOfClass:NSNumber.class]) {
+        NSNumber *number = value;
+        if (CFGetTypeID((__bridge CFTypeRef)number) == CFBooleanGetTypeID()) {
+            uint8_t byte = number.boolValue ? 1 : 0;
+            return ZSDERWrap(0x01, [NSData dataWithBytes:&byte length:1]); // BOOLEAN
+        }
+        if (strcmp(number.objCType, @encode(double)) == 0 ||
+            strcmp(number.objCType, @encode(float)) == 0) return nil;
+        int64_t integer = number.longLongValue;
+        uint8_t bytes[8];
+        int count = 0;
+        uint64_t bits = (uint64_t)integer;
+        do { bytes[count++] = (uint8_t)(bits & 0xff); bits >>= 8; } while (bits);
+        // Trim redundant sign-extension bytes, keep the sign bit clear
+        // for positive values.
+        while (count > 1) {
+            uint8_t top = bytes[count - 1], next = bytes[count - 2];
+            if ((top == 0x00 && !(next & 0x80)) || (top == 0xff && (next & 0x80))) count--;
+            else break;
+        }
+        NSMutableData *content = [NSMutableData data];
+        if (integer >= 0 && (bytes[count - 1] & 0x80)) {
+            uint8_t zero = 0;
+            [content appendBytes:&zero length:1];
+        }
+        for (int i = count - 1; i >= 0; i--) [content appendBytes:&bytes[i] length:1];
+        return ZSDERWrap(0x02, content); // INTEGER
+    }
+    if ([value isKindOfClass:NSData.class]) {
+        return ZSDERWrap(0x04, value); // OCTET STRING
+    }
+    return nil;
+}
+
 @interface ZSSigner ()
 + (BOOL)signMachOAtPath:(NSString *)path
                   ident:(NSString *)ident
@@ -215,7 +319,14 @@ static NSData *ZSDesignatedRequirements(NSString *ident, NSString *teamID) {
         return NO;
     }
     NSData *entitlementsXML = nil;
+    NSData *entitlementsDER = nil;
     if (entitlements.count) {
+        entitlementsDER = ZSDEREncodeValue(entitlements);
+        if (!entitlementsDER) {
+            CFRelease(privateKey);
+            if (error) *error = ZSSignerError(@"تعذر تجهيز صلاحيات التوقيع بصيغة DER من ملف التوفير.");
+            return NO;
+        }
         entitlementsXML = [NSPropertyListSerialization
             dataWithPropertyList:entitlements
                           format:NSPropertyListXMLFormat_v1_0
@@ -246,6 +357,7 @@ static NSData *ZSDesignatedRequirements(NSString *ident, NSString *teamID) {
     options.ident = ident.UTF8String;
     options.team_id = teamID.length ? teamID.UTF8String : NULL;
     options.entitlements_xml = (zs_slice){ entitlementsXML.bytes, entitlementsXML.length };
+    options.entitlements_der = (zs_slice){ entitlementsDER.bytes, entitlementsDER.length };
     options.info_plist = (zs_slice){ infoPlistData.bytes, infoPlistData.length };
     options.code_resources = (zs_slice){ codeResources.bytes, codeResources.length };
     options.requirements_blob = (zs_slice){ requirements.bytes, requirements.length };
