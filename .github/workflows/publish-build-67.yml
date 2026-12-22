@@ -1,0 +1,76 @@
+name: Publish verified Zenith Studio Build 67 IPA
+on:
+  push:
+    branches:
+      - "publish/build-67-d597aea"
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download and verify Build 67 IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh run download 51157832502 --repo "$GITHUB_REPOSITORY" --name "Zenith-Studio-ipa" --dir dist
+          test -f dist/Zenith-Studio.ipa
+          test "$(find dist -type f | wc -l | tr -d ' ')" = "1"
+          SIZE="$(stat -c %s dist/Zenith-Studio.ipa)"
+          SHA="$(sha256sum dist/Zenith-Studio.ipa | awk '{print $1}')"
+          echo "SIZE=$SIZE" >> "$GITHUB_ENV"
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
+          echo "IPA size: $SIZE bytes"
+          echo "IPA sha256: $SHA"
+          python3 - <<'PY'
+          import plistlib, zipfile
+          path = "dist/Zenith-Studio.ipa"
+          with zipfile.ZipFile(path) as z:
+              names = z.namelist()
+              assert not any((i.external_attr >> 16) & 0o170000 == 0o120000 for i in z.infolist()), "symlink found"
+              apps = sorted({n.split("/")[1] for n in names if n.startswith("Payload/") and len(n.split("/")) > 2 and n.split("/")[1].endswith(".app")})
+              assert apps == ["ZenithStudio.app"], apps
+              def bid(p):
+                  return plistlib.loads(z.read(p))["CFBundleIdentifier"]
+              assert bid("Payload/ZenithStudio.app/Info.plist") == "com.zenith.studio"
+              exts = {
+                  "Payload/ZenithStudio.app/PlugIns/ZenithStudioLiveActivity.appex/Info.plist": "com.zenith.studio.activity",
+                  "Payload/ZenithStudio.app/PlugIns/ZenithStudioShare.appex/Info.plist": "com.zenith.studio.share",
+              }
+              for p, expected in exts.items():
+                  assert bid(p) == expected, (p, bid(p))
+          print("Verified IPA structure and bundle identifiers")
+          PY
+      - name: Create verified GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "build-67-d597aea" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release build-67-d597aea already exists"
+            exit 1
+          fi
+          cat > release-notes.md <<EOF
+          Zenith Studio Build 67
+
+          - Source commit: d597aea6c68073d28f87ff718114e98ccd487346
+          - Build run: https://github.com/redalredglloicl-blip/Zenith-Studio/actions/runs/51157832502
+          - Asset: Zenith-Studio.ipa (direct IPA, unsigned)
+          - Size: $SIZE bytes
+          - SHA-256: $SHA
+          - App bundle ID: com.zenith.studio
+          - LiveActivity bundle ID: com.zenith.studio.activity
+          - ShareExtension bundle ID: com.zenith.studio.share
+          - Multi-delete in project files (IPA and dylib projects) and IPA Tools libraries/frameworks, with reference safety checks (from Build 66)
+          - Chained-fixups converter preserves the C++ typeinfo high8 byte (from Build 66)
+          - Certificate section in Settings: import .p12 + .mobileprovision once with optional password kept in Keychain; copies only, originals never modified or sent anywhere, signing is local on-device
+          - In-app CMS code-signing engine (CodeDirectory SHA-256, entitlements from the provisioning profile, CMS SignedData with the imported identity)
+          - Real preview before building: IPA projects compile as a signed dylib and present their root view controller inside Studio; dylib projects build, sign, and load into a preview host with a Show Menu control for self-presenting menus
+          - Sign and Install beside Preview: builds the IPA, signs it inside Studio with the saved certificate, and offers install plus signed-IPA sharing
+          - Preview limits: permissions count on Studio, extensions/keyboards do not run in preview, a preview crash closes Studio, dylib hooks into another app do nothing in preview
+          EOF
+          gh release create "build-67-d597aea" "dist/Zenith-Studio.ipa" --repo "$GITHUB_REPOSITORY" --target "d597aea6c68073d28f87ff718114e98ccd487346" --title "Zenith Studio Build 67 (d597aea)" --notes-file release-notes.md --latest
+          gh release view "build-67-d597aea" --repo "$GITHUB_REPOSITORY" --json tagName,name,isDraft,isPrerelease,url,assets
