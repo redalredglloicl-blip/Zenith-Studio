@@ -1594,8 +1594,6 @@ static BOOL IPABuildKeyboardExtension(NSString *projectPath, NSString *buildDir,
     NSString *linkedPath = [buildDir stringByAppendingPathComponent:bundleID];
     [fm removeItemAtPath:linkedPath error:nil];
     NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-execute", @"-pie", @"-adhoc_codesign", @"-application_extension", @"-e", @"_NSExtensionMain", @"-headerpad", @"0x1000", @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", sdk, @"-L", [sdk stringByAppendingPathComponent:@"usr/lib"], @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit", @"-framework", @"CoreGraphics", @"-framework", @"QuartzCore", @"-framework", @"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks", @"-rpath", @"@executable_path/../../Frameworks"] mutableCopy];
-    if (mode == 1) [linkArguments insertObjects:@[@"-dylib", @"-install_name", @"@rpath/ZSPreview.dylib"] atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(3, 3)]];
-    else [linkArguments insertObjects:@[@"-execute", @"-pie"] atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(3, 2)]];
     NSArray<NSString *> *minimumParts = [minimum componentsSeparatedByString:@"."];
     NSInteger minimumMajor = minimumParts.count ? minimumParts[0].integerValue : 0;
     NSInteger minimumMinor = minimumParts.count > 1 ? minimumParts[1].integerValue : 0;
@@ -2191,6 +2189,8 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
     // launch after signing while an Apple-ld build opens), so keep the
     // flag for a future linker and convert the legacy opcode streams to
     // chained fixups after linking (IPAConvertLegacyFixupsToChained).
+    if (mode == 1) [linkArguments insertObjects:@[@"-dylib", @"-install_name", @"@rpath/ZSPreview.dylib"] atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(3, 3)]];
+    else [linkArguments insertObjects:@[@"-execute", @"-pie"] atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(3, 2)]];
     NSArray<NSString *> *minimumParts = [minimum componentsSeparatedByString:@"."];
     NSInteger minimumMajor = minimumParts.count ? minimumParts[0].integerValue : 0;
     NSInteger minimumMinor = minimumParts.count > 1 ? minimumParts[1].integerValue : 0;
