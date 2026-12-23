@@ -2038,6 +2038,8 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         [swiftArguments addObjectsFromArray:@[@"-o", swiftObject]];
         // No macro-plugin flags: @State/@Observable/#Preview/@Model were
         // rejected above instead of failing obscurely in the frontend.
+        [fm createDirectoryAtPath:[buildDir stringByAppendingPathComponent:@"swift-module-cache"]
+            withIntermediateDirectories:YES attributes:nil error:nil];
         log(@"تجميع Swift (وحدة كاملة) داخل العملية...");
         if (progress) progress(@"تجميع Swift", 0.55);
         NSDate *swiftStart = NSDate.date;

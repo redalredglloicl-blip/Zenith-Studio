@@ -48,6 +48,22 @@ static void finishTool(void *opaque) {
     if (call->status == -999) call->status = ios_getCommandStatus();
     fflush(call->log);
 }
+// Build 71: the embedded LLVM 14 frameworks are symbol-isolated at
+// packaging time (scripts/isolate_old_llvm.py renames llvm/clang/lld
+// to llvn/clanf/llc) so their ~1,400 weak definitions cannot coalesce
+// with ToolchainKit's newer LLVM and crash the Swift frontend. Entry
+// points are therefore looked up by their renamed names, on the
+// specific framework handle, never RTLD_DEFAULT.
+static void *TMCIsolatedLLVMHandle(void) {
+    static void *handle = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *path = [NSBundle.mainBundle.privateFrameworksPath
+            stringByAppendingPathComponent:@"libLLVM.framework/libLLVM"];
+        handle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+    });
+    return handle;
+}
 static void *invokeTool(void *opaque) {
     ToolInvocation *call = opaque;
     @autoreleasepool {
@@ -59,8 +75,8 @@ static void *invokeTool(void *opaque) {
         ios_setenv("PERL5LIB", [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Perl"].fileSystemRepresentation, 1);
         pthread_cleanup_push(finishTool, call);
         if (call->cc1) {
-            void (*resetOptions)(void) = dlsym(RTLD_DEFAULT, "_ZN4llvm2cl25ResetAllOptionOccurrencesEv");
-            void (*removeHandler)(void) = dlsym(RTLD_DEFAULT, "_ZN4llvm26remove_fatal_error_handlerEv");
+            void (*resetOptions)(void) = dlsym(TMCIsolatedLLVMHandle(), "_ZN4llvn2cl25ResetAllOptionOccurrencesEv");
+            void (*removeHandler)(void) = dlsym(TMCIsolatedLLVMHandle(), "_ZN4llvn26remove_fatal_error_handlerEv");
             if (resetOptions) resetOptions();
             TMCLLVM14Argv arguments = {(const char *const *)(call->argv + 1), (size_t)call->argc - 1};
             call->status = call->cc1(arguments, call->argv[0], (void *)call->cc1);
@@ -89,18 +105,18 @@ static int runToolOutput(NSArray<NSString *> *arguments, FILE *input, FILE *log,
 #endif
     NSString *name = [arguments.firstObject isEqualToString:@"clang"] ? @"clang" : ([arguments.firstObject isEqualToString:@"perl"] ? @"perl" : @"lld");
     NSString *path = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.framework/%@", name, name]];
-    void *handle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+    void *handle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
     if (!handle) { TMCLog(log, "%s\n", dlerror()); return 127; }
     ToolInvocation call = {.entry = dlsym(handle, "main"), .argc = (int)arguments.count, .input = input, .log = log, .errors = errors, .status = -999};
     if ([name isEqualToString:@"clang"]) {
-        call.cc1 = dlsym(handle, "_Z8cc1_mainN4llvm8ArrayRefIPKcEES2_Pv");
+        call.cc1 = dlsym(handle, "_Z8cc1_mainN4llvn8ArrayRefIPKcEES2_Pv");
         if (!call.cc1) { fprintf(errors, "Missing LLVM 14 cc1 entry: %s\n", dlerror()); return 127; }
         fprintf(errors, "clang entry: cc1_main (preserve LLVM global state)\n");
     }
     if ([name isEqualToString:@"lld"]) {
-        call.macho = dlsym(handle, "_ZN3lld5macho4linkEN4llvm8ArrayRefIPKcEEbRNS1_11raw_ostreamES7_");
-        void *(*outs)(void) = dlsym(RTLD_DEFAULT, "_ZN4llvm4outsEv");
-        void *(*errs)(void) = dlsym(RTLD_DEFAULT, "_ZN4llvm4errsEv");
+        call.macho = dlsym(handle, "_ZN3llc5macho4linkEN4llvn8ArrayRefIPKcEEbRNS1_11raw_ostreamES7_");
+        void *(*outs)(void) = dlsym(TMCIsolatedLLVMHandle(), "_ZN4llvn4outsEv");
+        void *(*errs)(void) = dlsym(TMCIsolatedLLVMHandle(), "_ZN4llvn4errsEv");
         if (!call.macho || !outs || !errs) { fprintf(errors, "Missing reusable Mach-O linker entry\n"); return 127; }
         call.llvmOut = outs(); call.llvmErr = errs();
         fprintf(errors, "lld entry: macho::link (canExitEarly=false)\n");
@@ -638,7 +654,7 @@ static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSStrin
         TMCLog(log, "registration: %s\n", registrationError.description.UTF8String ?: "OK");
         for (NSString *name in @[@"libLLVM", @"clang", @"lld"]) {
             NSString *path = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.framework/%@", name, name]];
-            void *handle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+            void *handle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
             TMCLog(log, "%s: %s\n", name.UTF8String, handle ? "loaded" : dlerror());
         }
         TMCLog(log, "commands=%s\n", commandsAsString().UTF8String); fflush(log);

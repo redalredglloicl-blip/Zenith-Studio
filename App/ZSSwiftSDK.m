@@ -97,7 +97,7 @@ static void *ZSToolchainKitHandle(void) {
     dispatch_once(&once, ^{
         NSString *path = [NSBundle.mainBundle.privateFrameworksPath
             stringByAppendingPathComponent:@"ToolchainKit.framework/ToolchainKit"];
-        handle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+        handle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
         if (!handle) NSLog(@"ToolchainKit unavailable: %s", dlerror());
     });
     return handle;
