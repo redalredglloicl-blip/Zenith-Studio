@@ -90,22 +90,22 @@
   },
   "toolchainKit": {
     "name": "LiveContainerSwift prebuilt ToolchainKit (in-process swift-frontend + lld)",
-    "version": "5.0.0_beta",
+    "version": "4.0.0",
     "source": "https://github.com/ruri1208/LiveContainerSwift",
-    "release": "https://github.com/ruri1208/LiveContainerSwift/releases/tag/5.0.0_beta",
+    "release": "https://github.com/ruri1208/LiveContainerSwift/releases/tag/4.0.0",
     "license": "AGPL-3.0",
     "assets": [
       {
         "name": "LiveContainerSwift-Toolchain-dylibs.zip",
-        "url": "https://github.com/ruri1208/LiveContainerSwift/releases/download/5.0.0_beta/LiveContainerSwift-Toolchain-dylibs.zip",
-        "sha256": "a17bae17ab0ec34439216ae16b227bc16de9be832e731ea046135dec676523ca",
+        "url": "https://github.com/ruri1208/LiveContainerSwift/releases/download/4.0.0/LiveContainerSwift-Toolchain-dylibs.zip",
+        "sha256": "1e4d1b985bb964c44c57e2de23b4050951a5d9967eb38bb7e65f8f2dff24f3d9",
         "bytes": 67606672,
         "use": "Extract ONLY LiveContainerSwift-Toolchain-dylibs/libToolchainKit.dylib (arm64, minOS 17.0, exports otc_frontend/otc_link/otc_link_can_run_again) as ToolchainKit.framework/ToolchainKit. The Macro/ folder (Apple closed macro plugins, incl. libSwiftUIMacros.dylib) and libclang_rt.ios_dynamic.dylib are stripped: never extracted, never shipped."
       },
       {
         "name": "ResourceDir.zip",
-        "url": "https://github.com/ruri1208/LiveContainerSwift/releases/download/5.0.0_beta/ResourceDir.zip",
-        "sha256": "c3ea1346d780791f133f0bb6b6483f8aa2110b765b7989917b23ed28c08a9c94",
+        "url": "https://github.com/ruri1208/LiveContainerSwift/releases/download/4.0.0/ResourceDir.zip",
+        "sha256": "684f98e271821a9cd935c66e3db049d7d031df1123fcb72fd581e55b26b236d2",
         "bytes": 1342242,
         "use": "Extract ONLY ResourceDir/clang/** (clang builtin headers) into ToolchainKit.framework/ResourceDir/clang/. ResourceDir/libclang_rt.ios.a (provenance unknown, likely Xcode) is stripped: never extracted, never shipped."
       }

@@ -11,7 +11,7 @@ what we changed.
 
 Build 69 does not wait for the from-source CI. `scripts/fetch_toolchain.py`
 downloads two pinned assets from **LiveContainerSwift** by **ruri1208**,
-release `5.0.0_beta` (<https://github.com/ruri1208/LiveContainerSwift>,
+release `4.0.0` (<https://github.com/ruri1208/LiveContainerSwift>,
 AGPL-3.0; ToolchainKit there derives from Appwright / Blackpaw Studio,
 AGPL-3.0 — see Attribution below), verifies each SHA-256 against
 `dependencies.lock.json` (`toolchainKit.assets`), extracts **only**:

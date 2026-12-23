@@ -4,10 +4,10 @@ LiveContainerSwift — prebuilt on-device Swift toolchain (ToolchainKit)
 Zenith Studio build 69 ships ToolchainKit.framework: an in-process
 swift-frontend + lld Mach-O linker (otc_frontend / otc_link) with a
 bundled clang ResourceDir. It is the prebuilt binary from
-LiveContainerSwift by ruri1208, release 5.0.0_beta:
+LiveContainerSwift by ruri1208, release 4.0.0:
 
   https://github.com/ruri1208/LiveContainerSwift
-  https://github.com/ruri1208/LiveContainerSwift/releases/tag/5.0.0_beta
+  https://github.com/ruri1208/LiveContainerSwift/releases/tag/4.0.0
 
 LiveContainerSwift is licensed under the GNU Affero General Public
 License version 3 (AGPL-3.0); the full text is in

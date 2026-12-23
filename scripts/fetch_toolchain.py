@@ -47,7 +47,7 @@ print('Done. Provide Apple SDK paths separately; see docs/BUILDING.md.')
 
 # ToolchainKit (build 69 Swift): in-process swift-frontend + lld
 # (otc_frontend/otc_link) with a bundled ResourceDir. Prebuilt route:
-# the pinned LiveContainerSwift 5.0.0_beta release assets (AGPL-3.0,
+# the pinned LiveContainerSwift 4.0.0 release assets (AGPL-3.0,
 # Appwright/Blackpaw-derived; see toolchain/NOTICE.md). Only whitelisted
 # parts are extracted:
 #   * LiveContainerSwift-Toolchain-dylibs/libToolchainKit.dylib
@@ -174,7 +174,7 @@ else:
             'CFBundleIdentifier': 'com.zenith.studio.ToolchainKit',
             'CFBundleName': 'ToolchainKit',
             'CFBundlePackageType': 'FMWK',
-            'CFBundleShortVersionString': '5.0.0',
+            'CFBundleShortVersionString': '4.0.0',
             'CFBundleVersion': '1',
             'CFBundleInfoDictionaryVersion': '6.0',
             'CFBundleSupportedPlatforms': ['iPhoneOS'],

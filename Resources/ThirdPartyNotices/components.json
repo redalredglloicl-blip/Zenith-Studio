@@ -176,7 +176,7 @@
     "file": "radare2-THIRD-PARTY.txt"
   },
   {
-    "name": "LiveContainerSwift 5.0.0_beta (prebuilt ToolchainKit)",
+    "name": "LiveContainerSwift 4.0.0 (prebuilt ToolchainKit)",
     "license": "AGPL-3.0",
     "source": "https://github.com/ruri1208/LiveContainerSwift",
     "file": "LiveContainerSwift-NOTICE.txt"
