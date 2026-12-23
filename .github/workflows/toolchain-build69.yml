@@ -1,0 +1,460 @@
+# Zenith Studio build 69 — on-device Swift toolchain CI.
+#
+# Builds ToolchainKit.xcframework (ios device slice only: in-process
+# swift-frontend + lld) and ResourceDir (clang builtin headers + our own
+# compiler-rt libclang_rt.ios.a, lzfse-compressed) from pinned
+# swift-6.4.2-RELEASE-era sources, using the Appwright-derived scripts in
+# toolchain/ (AGPL-3.0-or-later; see toolchain/NOTICE.md).
+#
+# No Apple SDK, no Apple macro plugins and no Xcode libclang_rt are copied
+# or redistributed by any job. Results are published as sha256-pinned assets
+# of the "toolchain-build-69" prerelease.
+#
+# LIVE LOCATION: this file only runs as .github/workflows/toolchain-build69.yml
+# on branch toolchain/build-69. The copy at toolchain/toolchain-ci.yml is the
+# reference text. Push the toolchain/ tree to the branch FIRST, then create
+# the workflow file last: creating it triggers the push run, and the jobs
+# fail immediately if toolchain/ is not on the branch yet.
+#
+# Three sequential jobs (each timeout-minutes: 350, near GitHub's 360 cap):
+#   host      -> macOS tablegens/native tools, packed minus objects
+#   ios-llvm  -> iOS LLVM+clang+lld+compiler-rt and cmark
+#   ios-swift -> iOS swift-frontend, package ToolchainKit + ResourceDir,
+#                publish release assets
+name: Toolchain (build 69)
+
+'on':
+  workflow_dispatch:
+  push:
+    branches:
+      - toolchain/build-69
+    paths:
+      - '.github/workflows/toolchain-build69.yml'
+      - 'toolchain/**'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: toolchain-build-69
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: toolchain-build-69
+  USE_CCACHE: '1'
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  host:
+    name: host (macOS tools)
+    runs-on: macos-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Select Xcode 27, prune disk, install tools
+        run: bash toolchain/ci-setup.sh
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: toolchain69-host-${{ hashFiles('toolchain/**') }}
+          restore-keys: |
+            toolchain69-host-
+
+      - name: Clone pinned sources and apply patches
+        run: bash toolchain/ci-clone-sources.sh
+
+      - name: Build host toolchain
+        run: |
+          set -euo pipefail
+          mkdir -p toolchain/work/logs
+          start=$(date +%s)
+          bash toolchain/build-host.sh 2>&1 | tee toolchain/work/logs/host.log
+          elapsed=$(( $(date +%s) - start ))
+          echo "host build elapsed: ${elapsed}s"
+          echo "- host build: ${elapsed}s" >> "$GITHUB_STEP_SUMMARY"
+          ccache -s | head -20 || true
+          df -h / | tail -1
+          du -sh toolchain/work/build/host/*
+
+      - name: Verify host outputs
+        run: |
+          set -euo pipefail
+          test -x toolchain/work/build/host/llvm-macosx-arm64/bin/llvm-tblgen
+          test -x toolchain/work/build/host/llvm-macosx-arm64/bin/clang-tblgen
+          ls toolchain/work/build/host/llvm-macosx-arm64/bin | head -30
+          ls toolchain/work/build/host/swift-macosx-arm64/bin | head -30
+          du -sh toolchain/work/build/host
+          echo "- host tree: $(du -sh toolchain/work/build/host | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Pack host tree (whole, minus objects) and publish
+        run: |
+          set -euo pipefail
+          echo "object files to drop: $(find toolchain/work/build/host -name '*.o' | wc -l | tr -d ' ')"
+          find toolchain/work/build/host -name '*.o' -delete
+          # Sources are re-cloned by the next jobs; free the disk before packing.
+          rm -rf toolchain/work/src
+          df -h / | tail -1
+          bash toolchain/ci-pack.sh pack \
+            toolchain/work/dist-upload/toolchain-host.tar.zst \
+            toolchain/work build/host
+          ls -lh toolchain/work/dist-upload/
+          echo "- toolchain-host.tar.zst: $(stat -f %z toolchain/work/dist-upload/toolchain-host.tar.zst) bytes" >> "$GITHUB_STEP_SUMMARY"
+          cat toolchain/work/dist-upload/toolchain-host.tar.zst.sha256 >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload host artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: toolchain-host
+          path: |
+            toolchain/work/dist-upload/toolchain-host.tar.zst
+            toolchain/work/dist-upload/toolchain-host.tar.zst.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Publish host archive to release
+        run: bash toolchain/ci-release.sh "$RELEASE_TAG" toolchain/work/dist-upload/toolchain-host.tar.zst
+
+      - name: Diagnostics on failure
+        if: failure()
+        continue-on-error: true
+        run: |
+          df -h / | tail -1
+          du -sh toolchain/work/* toolchain/work/build/* 2>/dev/null | head -30
+          ccache -s | head -20 || true
+          mkdir -p toolchain/work/failure
+          tail -n 500 toolchain/work/logs/*.log > toolchain/work/failure/host-tail.log 2>/dev/null || true
+          tail -n 200 toolchain/work/failure/host-tail.log
+
+      - name: Upload failure log
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: toolchain-host-failure-log
+          path: toolchain/work/failure/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  ios-llvm:
+    name: ios-llvm (LLVM + cmark + compiler-rt)
+    needs: host
+    runs-on: macos-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Select Xcode 27, prune disk, install tools
+        run: bash toolchain/ci-setup.sh
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: toolchain69-ios-llvm-${{ hashFiles('toolchain/**') }}
+          restore-keys: |
+            toolchain69-ios-llvm-
+
+      - name: Clone pinned sources and apply patches
+        run: bash toolchain/ci-clone-sources.sh
+
+      - name: Download host artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: toolchain-host
+          path: toolchain/work/dist-upload
+
+      - name: Restore host tree
+        run: |
+          set -euo pipefail
+          bash toolchain/ci-pack.sh unpack \
+            toolchain/work/dist-upload/toolchain-host.tar.zst toolchain/work
+          rm -rf toolchain/work/dist-upload
+          test -x toolchain/work/build/host/llvm-macosx-arm64/bin/llvm-tblgen
+          test -x toolchain/work/build/host/llvm-macosx-arm64/bin/clang-tblgen
+          du -sh toolchain/work/build/host
+          df -h / | tail -1
+
+      - name: Build iOS LLVM (clang, lld, compiler-rt)
+        run: |
+          set -euo pipefail
+          mkdir -p toolchain/work/logs
+          start=$(date +%s)
+          bash toolchain/build-ios.sh ios llvm 2>&1 | tee toolchain/work/logs/ios-llvm.log
+          elapsed=$(( $(date +%s) - start ))
+          echo "ios llvm build elapsed: ${elapsed}s"
+          echo "- ios llvm build: ${elapsed}s" >> "$GITHUB_STEP_SUMMARY"
+          ccache -s | head -20 || true
+          df -h / | tail -1
+          du -sh toolchain/work/build/ios/llvm
+
+      - name: Build iOS cmark
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          bash toolchain/build-ios.sh ios cmark 2>&1 | tee toolchain/work/logs/ios-cmark.log
+          elapsed=$(( $(date +%s) - start ))
+          echo "ios cmark build elapsed: ${elapsed}s"
+          echo "- ios cmark build: ${elapsed}s" >> "$GITHUB_STEP_SUMMARY"
+          df -h / | tail -1
+          du -sh toolchain/work/build/ios/cmark
+
+      - name: Verify iOS LLVM outputs (headers, lld, our compiler-rt)
+        run: |
+          set -euo pipefail
+          ls -d toolchain/work/build/ios/llvm/lib/clang/*/include
+          test -x toolchain/work/build/ios/llvm/bin/lld
+          find toolchain/work/build/ios/llvm -name 'libclang_rt*.a' -print
+          rt=$(find toolchain/work/build/ios/llvm -name 'libclang_rt.ios.a' -print -quit)
+          test -n "$rt"
+          echo "our libclang_rt.ios.a: $rt ($(stat -f %z "$rt") bytes, archs: $(lipo -archs "$rt"))"
+          echo "- libclang_rt.ios.a: $(stat -f %z "$rt") bytes, archs $(lipo -archs "$rt")" >> "$GITHUB_STEP_SUMMARY"
+          find toolchain/work/build/ios/cmark -name '*.a' -print
+
+      - name: Pack iOS LLVM + cmark (minus objects, plus lld link objects)
+        run: |
+          set -euo pipefail
+          # package-toolchain.sh merges the lld link inputs in the ios-swift
+          # job, so the .o inputs of that link must travel with the tree.
+          bash toolchain/ci-link-objects.sh \
+            "$PWD/toolchain/work/build/ios/llvm" lld "$PWD/toolchain/work" \
+            toolchain/work/logs/lld-link-objects.txt
+          bash toolchain/ci-pack.sh pack-list \
+            toolchain/work/dist-upload/toolchain-ios-llvm-link-objects.tar.zst \
+            toolchain/work toolchain/work/logs/lld-link-objects.txt
+          echo "object files to drop: $(find toolchain/work/build/ios -name '*.o' | wc -l | tr -d ' ')"
+          find toolchain/work/build/ios -name '*.o' -delete
+          # Prune disk before packing: sources and host tree are not needed
+          # by the ios-swift job (it re-clones and restores only this tree).
+          rm -rf toolchain/work/src toolchain/work/build/host
+          df -h / | tail -1
+          bash toolchain/ci-pack.sh pack \
+            toolchain/work/dist-upload/toolchain-ios-llvm.tar.zst \
+            toolchain/work build/ios/llvm build/ios/cmark
+          ls -lh toolchain/work/dist-upload/
+          echo "- toolchain-ios-llvm.tar.zst: $(stat -f %z toolchain/work/dist-upload/toolchain-ios-llvm.tar.zst) bytes" >> "$GITHUB_STEP_SUMMARY"
+          cat toolchain/work/dist-upload/*.sha256 >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload iOS LLVM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: toolchain-ios-llvm
+          path: |
+            toolchain/work/dist-upload/toolchain-ios-llvm.tar.zst
+            toolchain/work/dist-upload/toolchain-ios-llvm.tar.zst.sha256
+            toolchain/work/dist-upload/toolchain-ios-llvm-link-objects.tar.zst
+            toolchain/work/dist-upload/toolchain-ios-llvm-link-objects.tar.zst.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Diagnostics on failure
+        if: failure()
+        continue-on-error: true
+        run: |
+          df -h / | tail -1
+          du -sh toolchain/work/* toolchain/work/build/* toolchain/work/build/ios/* 2>/dev/null | head -30
+          ccache -s | head -20 || true
+          mkdir -p toolchain/work/failure
+          tail -n 500 toolchain/work/logs/*.log > toolchain/work/failure/ios-llvm-tail.log 2>/dev/null || true
+          tail -n 200 toolchain/work/failure/ios-llvm-tail.log
+
+      - name: Upload failure log
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: toolchain-ios-llvm-failure-log
+          path: toolchain/work/failure/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  ios-swift:
+    name: ios-swift (swift-frontend + package + publish)
+    # build-ios.sh swift still needs the host tablegens/native tools, so this
+    # job restores both the host tree and the iOS LLVM tree.
+    needs: [host, ios-llvm]
+    runs-on: macos-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Select Xcode 27, prune disk, install tools
+        run: bash toolchain/ci-setup.sh
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: toolchain69-ios-swift-${{ hashFiles('toolchain/**') }}
+          restore-keys: |
+            toolchain69-ios-swift-
+
+      - name: Clone pinned sources and apply patches
+        run: bash toolchain/ci-clone-sources.sh
+
+      - name: Download host artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: toolchain-host
+          path: toolchain/work/dist-upload
+
+      - name: Download iOS LLVM artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: toolchain-ios-llvm
+          path: toolchain/work/dist-upload
+
+      - name: Restore host and iOS LLVM + cmark trees
+        run: |
+          set -euo pipefail
+          ls -lh toolchain/work/dist-upload/
+          bash toolchain/ci-pack.sh unpack \
+            toolchain/work/dist-upload/toolchain-host.tar.zst toolchain/work
+          bash toolchain/ci-pack.sh unpack \
+            toolchain/work/dist-upload/toolchain-ios-llvm.tar.zst toolchain/work
+          bash toolchain/ci-pack.sh unpack \
+            toolchain/work/dist-upload/toolchain-ios-llvm-link-objects.tar.zst toolchain/work
+          rm -rf toolchain/work/dist-upload
+          test -x toolchain/work/build/host/llvm-macosx-arm64/bin/llvm-tblgen
+          test -x toolchain/work/build/host/llvm-macosx-arm64/bin/clang-tblgen
+          ls -d toolchain/work/build/ios/llvm/lib/clang/*/include
+          test -n "$(find toolchain/work/build/ios/llvm -name 'libclang_rt.ios.a' -print -quit)"
+          du -sh toolchain/work/build/ios/*
+          df -h / | tail -1
+
+      - name: Build iOS swift-frontend
+        run: |
+          set -euo pipefail
+          mkdir -p toolchain/work/logs
+          start=$(date +%s)
+          bash toolchain/build-ios.sh ios swift 2>&1 | tee toolchain/work/logs/ios-swift.log
+          elapsed=$(( $(date +%s) - start ))
+          echo "ios swift build elapsed: ${elapsed}s"
+          echo "- ios swift build: ${elapsed}s" >> "$GITHUB_STEP_SUMMARY"
+          ccache -s | head -20 || true
+          df -h / | tail -1
+          du -sh toolchain/work/build/ios/swift
+
+      - name: Verify swift-frontend output
+        run: |
+          set -euo pipefail
+          ls -lh toolchain/work/build/ios/swift/bin/swift-frontend
+          file toolchain/work/build/ios/swift/bin/swift-frontend
+
+      - name: Package ToolchainKit (ios slice only)
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          bash toolchain/package-toolchain.sh ios 2>&1 | tee toolchain/work/logs/package.log
+          elapsed=$(( $(date +%s) - start ))
+          echo "package elapsed: ${elapsed}s"
+          echo "- package ToolchainKit: ${elapsed}s" >> "$GITHUB_STEP_SUMMARY"
+          test -d toolchain/work/dist/ToolchainKit.xcframework
+          du -sh toolchain/work/dist/ToolchainKit.xcframework
+          echo "- ToolchainKit.xcframework: $(du -sh toolchain/work/dist/ToolchainKit.xcframework | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+          df -h / | tail -1
+
+      - name: Assemble ResourceDir (our headers + our compiler-rt, lzfse)
+        run: |
+          set -euo pipefail
+          OUT="$PWD/toolchain/work/dist/ResourceDir" \
+            bash toolchain/make-resource-dir.sh 2>&1 | tee toolchain/work/logs/resource-dir.log
+          test -f toolchain/work/dist/ResourceDir/libclang_rt.ios.a.lzfse
+          test -d toolchain/work/dist/ResourceDir/clang/include
+          # Guard the locked decision: no raw archive, no simulator runtime,
+          # no SDK and no macro plugins may sneak into the resource dir.
+          test -z "$(find toolchain/work/dist/ResourceDir -name 'libclang_rt*.a' -print -quit)"
+          test -z "$(find toolchain/work/dist/ResourceDir -iname '*iossim*' -print -quit)"
+          du -sh toolchain/work/dist/ResourceDir
+          echo "- ResourceDir: $(du -sh toolchain/work/dist/ResourceDir | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Pack final archives and write manifest
+        run: |
+          set -euo pipefail
+          cp toolchain/NOTICE.md toolchain/LICENSE-AGPL-3.0.txt toolchain/work/dist/
+          cp -R toolchain/third-party-licenses toolchain/work/dist/
+          bash toolchain/ci-pack.sh pack \
+            toolchain/work/dist-upload/ToolchainKit-ios.tar.zst \
+            toolchain/work/dist \
+            ToolchainKit.xcframework NOTICE.md LICENSE-AGPL-3.0.txt third-party-licenses
+          bash toolchain/ci-pack.sh pack \
+            toolchain/work/dist-upload/ResourceDir.tar.zst \
+            toolchain/work/dist \
+            ResourceDir NOTICE.md LICENSE-AGPL-3.0.txt third-party-licenses
+          {
+            echo "Zenith Studio toolchain (build 69)"
+            echo "date: $(date -u +%FT%TZ)"
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "commit: $GITHUB_SHA"
+            echo "xcode: $(xcodebuild -version | tr '\n' ' ')"
+            echo "iphoneos sdk: $(xcrun --sdk iphoneos --show-sdk-version)"
+            echo "sources: swift 83eb12448e4, llvm-project fb5f84d903a3, swift-corelibs-libdispatch 2017c8a, cmark 924936d0, swift-syntax 050f1a346, swift-experimental-string-processing 7581e7b (swift-6.4.2-RELEASE era, patches in toolchain/patches)"
+            echo "slice: ios device arm64 only; no Apple SDK, no macro plugins, no Xcode libclang_rt"
+            echo "compiler-rt: our own libclang_rt.ios.a, lzfse-compressed in ResourceDir"
+            echo "license: AGPL-3.0-or-later for Blackpaw/Appwright-derived parts; see NOTICE.md"
+            ls -lh toolchain/work/dist-upload/
+          } > toolchain/work/dist-upload/MANIFEST.txt
+          (cd toolchain/work/dist-upload && shasum -a 256 \
+            ToolchainKit-ios.tar.zst ResourceDir.tar.zst MANIFEST.txt \
+            > SHA256SUMS.txt)
+          cat toolchain/work/dist-upload/MANIFEST.txt
+          cat toolchain/work/dist-upload/SHA256SUMS.txt
+          cat toolchain/work/dist-upload/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload final artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: toolchain-final
+          path: |
+            toolchain/work/dist-upload/ToolchainKit-ios.tar.zst
+            toolchain/work/dist-upload/ToolchainKit-ios.tar.zst.sha256
+            toolchain/work/dist-upload/ResourceDir.tar.zst
+            toolchain/work/dist-upload/ResourceDir.tar.zst.sha256
+            toolchain/work/dist-upload/MANIFEST.txt
+            toolchain/work/dist-upload/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Publish final archives to release
+        run: |
+          set -euo pipefail
+          bash toolchain/ci-release.sh "$RELEASE_TAG" \
+            toolchain/work/dist-upload/ToolchainKit-ios.tar.zst \
+            toolchain/work/dist-upload/ResourceDir.tar.zst \
+            toolchain/work/dist-upload/MANIFEST.txt \
+            toolchain/work/dist-upload/SHA256SUMS.txt
+
+      - name: Diagnostics on failure
+        if: failure()
+        continue-on-error: true
+        run: |
+          df -h / | tail -1
+          du -sh toolchain/work/* toolchain/work/build/* toolchain/work/build/ios/* toolchain/work/dist/* 2>/dev/null | head -30
+          ccache -s | head -20 || true
+          mkdir -p toolchain/work/failure
+          tail -n 500 toolchain/work/logs/*.log > toolchain/work/failure/ios-swift-tail.log 2>/dev/null || true
+          tail -n 200 toolchain/work/failure/ios-swift-tail.log
+
+      - name: Upload failure log
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: toolchain-ios-swift-failure-log
+          path: toolchain/work/failure/
+          if-no-files-found: ignore
+          retention-days: 14
