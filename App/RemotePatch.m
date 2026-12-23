@@ -239,6 +239,20 @@ static BOOL ZSRemotePatchValidate(NSDictionary *patch, NSString **reason) {
                     *reason = key; return NO;
                 }
             }
+            id swiftFlags = buildSettings[@"swiftFrontendFlags"];
+            if (swiftFlags) {
+                if (![swiftFlags isKindOfClass:NSArray.class] || [swiftFlags count] > 50) { *reason = @"swiftFrontendFlags"; return NO; }
+                for (id value in swiftFlags) {
+                    BOOL valid = [value isKindOfClass:NSString.class] &&
+                        ([@[@"-Onone", @"-O", @"-Osize", @"-parse-as-library",
+                            @"-enable-cross-import-overlays", @"-disable-cross-import-overlays",
+                            @"-warn-concurrency", @"-strict-concurrency=minimal",
+                            @"-strict-concurrency=targeted", @"-strict-concurrency=complete"] containsObject:value] ||
+                         [value hasPrefix:@"-D"] || [value hasPrefix:@"-num-threads"] ||
+                         [value isEqual:@"1"] || [value isEqual:@"2"] || [value isEqual:@"4"]);
+                    if (!valid) { *reason = @"swiftFrontendFlags"; return NO; }
+                }
+            }
             for (NSString *key in @[@"compilerFlags", @"linkerFlags"]) {
                 id values = buildSettings[key];
                 if (!values) continue;

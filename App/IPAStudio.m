@@ -1666,7 +1666,11 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     NSString *bundleID = IPAConfigString(config, @"bundleID", @"");
     NSString *version = IPAConfigString(config, @"version", @"1.0");
     NSString *buildNumber = IPAConfigString(config, @"build", @"1");
-    NSString *minimumRaw = IPAConfigString(config, @"minimumIOS", @"15.0"); double minimumValue = minimumRaw.doubleValue; NSString *minimum = (!IPAValidVersion(minimumRaw) || minimumValue < 12.0) ? @"15.0" : (minimumValue > 26.0 ? @"26.0" : minimumRaw); if (!isSwiftProject && ![minimum isEqual:minimumRaw]) log([NSString stringWithFormat:@"تم إصلاح الحد الأدنى لإصدار iOS تلقائياً من %@ إلى %@.", minimumRaw, minimum]);
+    NSString *minimumRaw = IPAConfigString(config, @"minimumIOS", @"15.0"); double minimumValue = minimumRaw.doubleValue; NSString *minimum = (!IPAValidVersion(minimumRaw) || minimumValue < 12.0) ? @"15.0" : (minimumValue > 26.0 ? @"26.0" : minimumRaw);
+    // Build 70: ToolchainKit itself needs iOS 17 and the downloaded
+    // SDK's Swift modules are built for modern deployment targets;
+    // never hand the frontend a pre-17 Swift target.
+    if (isSwiftProject && minimum.doubleValue < 17.0) { minimum = @"17.0"; log(@"الحد الأدنى لـ Swift هو iOS 17.0؛ تم رفعه تلقائياً."); } if (!isSwiftProject && ![minimum isEqual:minimumRaw]) log([NSString stringWithFormat:@"تم إصلاح الحد الأدنى لإصدار iOS تلقائياً من %@ إلى %@.", minimumRaw, minimum]);
     if (isSwiftProject) {
         // Explicit Swift minimum: never silently clamp. SwiftUI @main and
         // @StateObject need iOS 14+; the downloaded SDK is 27.3.
@@ -2021,8 +2025,17 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
             @"-module-cache-path", [buildDir stringByAppendingPathComponent:@"swift-module-cache"],
             @"-diagnostic-style", @"llvm", @"-no-color-diagnostics",
             @"-enable-cross-import-overlays",
-            @"-parse-as-library",
-            @"-o", swiftObject]];
+            // One frontend thread: whole-module compilation already
+            // peaks memory on iPhone 11; parallel jobs multiply it.
+            @"-num-threads", @"1",
+            @"-parse-as-library"]];
+        // Remote-patch channel (build 70): safe Swift frontend flags
+        // can be adjusted without a new IPA.
+        NSArray *patchSwiftFlags = [ZSRemotePatch buildSettings][@"swiftFrontendFlags"];
+        if ([patchSwiftFlags isKindOfClass:NSArray.class])
+            for (id flag in patchSwiftFlags)
+                if ([flag isKindOfClass:NSString.class]) [swiftArguments addObject:flag];
+        [swiftArguments addObjectsFromArray:@[@"-o", swiftObject]];
         // No macro-plugin flags: @State/@Observable/#Preview/@Model were
         // rejected above instead of failing obscurely in the frontend.
         log(@"تجميع Swift (وحدة كاملة) داخل العملية...");

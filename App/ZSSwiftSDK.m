@@ -122,8 +122,25 @@ static int ZSRunOtc(NSArray<NSString *> *arguments, NSString **output, BOOL link
     [fm createFileAtPath:logPath contents:nil attributes:nil];
     char **argv = calloc(arguments.count + 1, sizeof(char *));
     for (NSUInteger i = 0; i < arguments.count; i++) argv[i] = strdup(arguments[i].UTF8String);
-    int status = ((ZSOtcFrontendFn)symbol)((int)arguments.count, (const char *const *)argv,
-                                            logPath.fileSystemRepresentation);
+    // Build 70: the Swift frontend recurses deeply (type checker /
+    // SILGen). The build runs on a GCD worker thread whose stack is
+    // only 512 KB, which overflowed and crashed the whole app at the
+    // start of compilation on device. Run the frontend/linker on a
+    // dedicated thread with a 64 MB stack and wait for it.
+    __block int status = 127;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    const char *logCString = logPath.fileSystemRepresentation;
+    NSThread *worker = [[NSThread alloc] initWithBlock:^{
+        @autoreleasepool {
+            status = ((ZSOtcFrontendFn)symbol)((int)arguments.count,
+                                               (const char *const *)argv, logCString);
+        }
+        dispatch_semaphore_signal(done);
+    }];
+    worker.stackSize = 64 * 1024 * 1024;
+    worker.name = link ? @"ZenithSwiftLinker" : @"ZenithSwiftFrontend";
+    [worker start];
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
     for (NSUInteger i = 0; i < arguments.count; i++) free(argv[i]);
     free(argv);
     if (output) *output = [NSString stringWithContentsOfFile:logPath encoding:NSUTF8StringEncoding error:nil] ?: @"";

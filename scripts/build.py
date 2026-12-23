@@ -159,7 +159,7 @@ info = {
     'CFBundleExecutable': 'ZenithStudio', 'CFBundleIdentifier': args.bundle_id,
     'CFBundleName': 'Zenith Studio', 'CFBundleDisplayName': 'Zenith Studio',
     'CFBundleDevelopmentRegion': 'ar', 'CFBundleLocalizations': ['ar', 'en'],
-    'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.1.5', 'CFBundleVersion': '285',
+    'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.1.6', 'CFBundleVersion': '286',
     'CFBundleDocumentTypes': [{'CFBundleTypeName':'Zenith Studio Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
     'CFBundleURLTypes': [{'CFBundleURLName':'Zenith Studio Incoming','CFBundleURLSchemes':['zenithstudio']}],
     'UIApplicationSceneManifest': {
@@ -341,7 +341,7 @@ share.mkdir(parents=True, exist_ok=True)
 share_info = {
  'CFBundleExecutable':'ZenithStudioShare','CFBundleIdentifier':args.bundle_id + '.share',
  'CFBundleName':'Zenith Studio','CFBundleDisplayName':'Zenith Studio','CFBundlePackageType':'XPC!',
- 'CFBundleShortVersionString':'1.1.5','CFBundleVersion':info['CFBundleVersion'],
+ 'CFBundleShortVersionString':'1.1.6','CFBundleVersion':info['CFBundleVersion'],
  'MinimumOSVersion':'15.0','UIDeviceFamily':[1,2],
  'CFBundleSupportedPlatforms':info['CFBundleSupportedPlatforms'],
  'DTSDKName':info['DTSDKName'],'DTPlatformVersion':info['DTPlatformVersion'],
@@ -369,7 +369,7 @@ activity_ext.mkdir(parents=True, exist_ok=True)
 activity_info = {
  'CFBundleExecutable':'ZenithStudioLiveActivity','CFBundleIdentifier':args.bundle_id + '.activity',
  'CFBundleName':'Zenith Studio','CFBundleDisplayName':'Zenith Studio','CFBundlePackageType':'XPC!',
- 'CFBundleShortVersionString':'1.1.5','CFBundleVersion':info['CFBundleVersion'],
+ 'CFBundleShortVersionString':'1.1.6','CFBundleVersion':info['CFBundleVersion'],
  'MinimumOSVersion':'16.1','UIDeviceFamily':[1,2],
  'CFBundleSupportedPlatforms':info['CFBundleSupportedPlatforms'],
  'DTSDKName':info['DTSDKName'],'DTPlatformVersion':info['DTPlatformVersion'],
@@ -390,7 +390,11 @@ subprocess.run(['xcrun', '--sdk', sdk, 'swiftc', '-parse-as-library', '-applicat
                 '-framework', 'WidgetKit', '-framework', 'SwiftUI', '-framework', 'ActivityKit',
                 '-o', str(activity_ext / 'ZenithStudioLiveActivity')], check=True)
 subprocess.run(['codesign','--force','--sign',args.identity,str(activity_ext)],check=True)
-main_sign_flags=sign_flags
+main_entitlements={'com.apple.developer.kernel.increased-memory-limit':True,
+ 'com.apple.security.application-groups':['group.com.zenith.studio.share']}
+main_ent_path=ROOT / 'build' / platform / 'main-entitlements.plist'
+main_ent_path.write_bytes(plistlib.dumps(main_entitlements))
+main_sign_flags=['--entitlements',str(main_ent_path)] if not args.simulator else sign_flags
 if profile_rights:
     main_rights=ROOT / 'build' / platform / 'main-entitlements.plist'
     main_rights.write_bytes(plistlib.dumps(profile_rights[0]))
