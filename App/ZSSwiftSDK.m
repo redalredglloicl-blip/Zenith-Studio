@@ -2,7 +2,30 @@
 #import "StudioLanguage.h"
 #import <WebKit/WebKit.h>
 #import <CommonCrypto/CommonDigest.h>
-#import <Compression/compression.h>
+// The vendored SDK sysroot has no Compression framework headers, so the
+// small C API surface used here is declared directly (values per Apple's
+// compression.h); the framework itself is linked in scripts/build.py.
+typedef struct {
+    uint8_t *dst_ptr;
+    size_t dst_size;
+    const uint8_t *src_ptr;
+    size_t src_size;
+    void *state;
+} compression_stream;
+typedef int compression_status;
+enum {
+    COMPRESSION_STATUS_OK = 0,
+    COMPRESSION_STATUS_END = 1,
+    COMPRESSION_STATUS_ERROR = -1,
+    COMPRESSION_STREAM_DECODE = 1,
+    COMPRESSION_STREAM_FINALIZE = 0x0001,
+    COMPRESSION_LZMA = 0x306,
+};
+compression_status compression_stream_init(compression_stream *stream,
+                                           int operation, int algorithm);
+compression_status compression_stream_process(compression_stream *stream,
+                                              int flags);
+compression_status compression_stream_destroy(compression_stream *stream);
 #import <dlfcn.h>
 #import <fcntl.h>
 #import <sys/stat.h>
