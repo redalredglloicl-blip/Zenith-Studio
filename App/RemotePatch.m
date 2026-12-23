@@ -63,7 +63,7 @@ static BOOL ZSRemotePatchSafeRelativePath(NSString *path) {
         if (!part.length || [part isEqual:@"."] || [part isEqual:@".."] || [part hasPrefix:@"."]) return NO;
     }
     NSSet *extensions = [NSSet setWithArray:@[@"m", @"mm", @"h", @"c", @"cpp", @"cc", @"cxx", @"C",
-                                               @"swift", @"dart", @"js", @"json", @"md", @"txt", @"plist"]];
+                                               @"swift", @"js", @"json", @"md", @"txt", @"plist"]];
     return [extensions containsObject:path.pathExtension];
 }
 
@@ -181,7 +181,7 @@ static BOOL ZSRemotePatchValidate(NSDictionary *patch, NSString **reason) {
     id templates = patch[@"templates"];
     if (templates) {
         if (![templates isKindOfClass:NSDictionary.class]) { *reason = @"templates"; return NO; }
-        NSSet *types = [NSSet setWithArray:@[@"objc", @"objcxx", @"c", @"cpp", @"swift", @"dart", @"javascript"]];
+        NSSet *types = [NSSet setWithArray:@[@"objc", @"objcxx", @"c", @"cpp", @"swift", @"javascript"]];
         for (NSString *type in templates) {
             NSDictionary *files = templates[type];
             if (![types containsObject:type] || ![files isKindOfClass:NSDictionary.class] || files.count > 100) {
@@ -198,7 +198,7 @@ static BOOL ZSRemotePatchValidate(NSDictionary *patch, NSString **reason) {
     id assets = patch[@"assets"];
     if (assets) {
         if (![assets isKindOfClass:NSDictionary.class]) { *reason = @"assets"; return NO; }
-        NSSet *allowed = [NSSet setWithArray:@[@"ZenithIPAHost.m", @"ZenithSwiftBridge.h", @"ZenithSwiftBridge.m"]];
+        NSSet *allowed = [NSSet setWithArray:@[@"ZenithIPAHost.m"]];
         for (NSString *name in assets) {
             id content = assets[name];
             if (![allowed containsObject:name] || ![content isKindOfClass:NSString.class] ||

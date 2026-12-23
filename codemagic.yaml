@@ -42,3 +42,67 @@ workflows:
           bash scripts/upload_ipa.sh Zenith-Studio.ipa
     artifacts:
       - Zenith-Studio.ipa
+
+  toolchain-host:
+    name: Toolchain 69 host (chunked, free minutes only)
+    instance_type: mac_mini_m2
+    max_build_duration: 110
+    environment:
+      xcode: 27.3
+      vars:
+        USE_CCACHE: "1"
+        BUDGET_MIN: "90"
+    cache:
+      cache_paths:
+        - $HOME/.ccache
+    scripts:
+      - name: Host chunk
+        script: bash toolchain/codemagic-chunk.sh host
+    artifacts:
+      - toolchain/work/dist-upload/*.tar.zst
+      - toolchain/work/dist-upload/*.sha256
+      - toolchain/work/dist-upload/CHUNK_INCOMPLETE-*.txt
+      - toolchain/work/logs/*.log
+
+  toolchain-ios-llvm:
+    name: Toolchain 69 iOS LLVM (chunked, free minutes only)
+    instance_type: mac_mini_m2
+    max_build_duration: 110
+    environment:
+      xcode: 27.3
+      vars:
+        USE_CCACHE: "1"
+        BUDGET_MIN: "90"
+    cache:
+      cache_paths:
+        - $HOME/.ccache
+    scripts:
+      - name: iOS LLVM chunk
+        script: bash toolchain/codemagic-chunk.sh ios-llvm
+    artifacts:
+      - toolchain/work/dist-upload/*.tar.zst
+      - toolchain/work/dist-upload/*.sha256
+      - toolchain/work/dist-upload/CHUNK_INCOMPLETE-*.txt
+      - toolchain/work/logs/*.log
+
+  toolchain-ios-swift:
+    name: Toolchain 69 iOS Swift + package (chunked, free minutes only)
+    instance_type: mac_mini_m2
+    max_build_duration: 110
+    environment:
+      xcode: 27.3
+      vars:
+        USE_CCACHE: "1"
+        BUDGET_MIN: "90"
+    cache:
+      cache_paths:
+        - $HOME/.ccache
+    scripts:
+      - name: iOS Swift chunk
+        script: bash toolchain/codemagic-chunk.sh ios-swift
+    artifacts:
+      - toolchain/work/dist-upload/*.tar.zst
+      - toolchain/work/dist-upload/*.sha256
+      - toolchain/work/dist-upload/SHA256SUMS.txt
+      - toolchain/work/dist-upload/CHUNK_INCOMPLETE-*.txt
+      - toolchain/work/logs/*.log

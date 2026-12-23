@@ -11,76 +11,6 @@ static NSArray *ZSSplitFormat(NSString *s){
   [parts addObject:[s substringWithRange:NSMakeRange(last,m.range.location-last)]];last=NSMaxRange(m.range);}
  [parts addObject:[s substringFromIndex:last]];return parts;}
 static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o;dispatch_once(&o,^{m=@{
-@" — منتهية":@" — Expired",
-@"اختر ملف توفير بصيغة .mobileprovision.":@"Choose a provisioning file in .mobileprovision format.",
-@"اختر ملف شهادة بصيغة .p12.":@"Choose a certificate file in .p12 format.",
-@"تثبيت":@"Install",
-@"تعذر استخراج الشهادة من ملف .p12.":@"Could not extract the certificate from the .p12 file.",
-@"تعذر استيراد الشهادة.":@"Could not import the certificate.",
-@"تعذر تجهيز صلاحيات التوقيع من ملف التوفير.":@"Could not prepare signing entitlements from the provisioning profile.",
-@"تعذر توقيع %@: %s":@"Could not sign %@: %s",
-@"تعذر فتح الشهادة المستوردة.":@"Could not open the imported certificate.",
-@"تعذر فتح ملف الشهادة (رمز %d). تأكد أنه ملف .p12 صحيح.":@"Could not open the certificate file (code %d). Make sure it is a valid .p12 file.",
-@"تعذر قراءة الشهادة.":@"Could not read the certificate.",
-@"تعذر قراءة المفتاح الخاص من الشهادة المستوردة.":@"Could not read the private key from the imported certificate.",
-@"تعذر قراءة الملف المراد توقيعه: %@":@"Could not read the file to sign: %@",
-@"تعذر قراءة بيانات الشهادة المستوردة.":@"Could not read the imported certificate data.",
-@"تعذر قراءة سلسلة الشهادة المستوردة.":@"Could not read the imported certificate chain.",
-@"تعذر قراءة ملف التوفير .mobileprovision.":@"Could not read the .mobileprovision file.",
-@"تعذر قراءة ملف الشهادة .p12.":@"Could not read the .p12 certificate file.",
-@"تعذر كتابة ملف CodeResources داخل التطبيق.":@"Could not write CodeResources inside the app.",
-@"سيُحذف فقط نسخ الستوديو من الملفين وكلمة المرور المحفوظة. ملفاتك الأصلية وشهادتك لا تتأثر.":@"Only Studio's copies of both files and the saved password will be deleted. Your original files and certificate are unaffected.",
-@"كلمة مرور الشهادة غير صحيحة. إذا لم تكن للشهادة كلمة مرور، اترك الحقل فارغاً.":@"The certificate password is incorrect. If the certificate has no password, leave the field empty.",
-@"لا توجد شهادة مستوردة. أضف الشهادة من الإعدادات أولاً.":@"No certificate imported. Add the certificate in Settings first.",
-@"لا يوجد ملف تنفيذي في الحزمة: %@":@"No executable in bundle: %@",
-@"ملف التوفير غير صالح. تأكد أنه ملف .mobileprovision صحيح.":@"The provisioning file is invalid. Make sure it is a valid .mobileprovision file.",
-@"ملف الشهادة فارغ أو تعذر قراءته.":@"The certificate file is empty or could not be read.",
-@"ملف الشهادة لا يحتوي مفتاحاً خاصاً صالحاً للتوقيع.":@"The certificate file does not contain a private key for signing.",
-@"يُنسخ الملفان داخل الستوديو فقط، ولا يُعدَّل الأصل ولا يُرسل لأي جهة. التوقيع يتم محلياً على الجهاز، وكلمة المرور إن وُجدت تُحفظ في سلسلة المفاتيح.":@"Both files are copied inside Studio only. The originals are never modified or sent anywhere. Signing happens locally on this device, and the password, if any, is kept in the Keychain.",
-@"لم يُعثر على مدخل إظهار معروف في هذا الدايلب. إذا كان المنيو يظهر وحده عند التحميل فهو ظاهر الآن، أما إذا كان يُفتح من داخل تطبيق آخر فلن يظهر في المعاينة.":@"No known show entry point was found in this dylib. If the menu shows by itself on load it is already visible; if it opens from inside another app it will not appear in preview.",
-@"تعذر تحميل كود المعاينة. تأكد أن الشهادة المستوردة هي نفسها التي وُقّع بها الستوديو وأنها غير منتهية.\n%s":@"Could not load the preview code. Make sure the imported certificate is the same one Studio was signed with and that it has not expired.\n%s",
-@"كود المعاينة لا يحتوي نقطة دخول صالحة. أعد بناء المعاينة من جديد.":@"The preview code has no valid entry point. Build the preview again.",
-@"لم يُنشئ المشروع شاشة رئيسية للمعاينة. تأكد من وجود ViewController أو AppDelegate/SceneDelegate ينشئ نافذة.":@"The project did not create a main screen for preview. Make sure there is a ViewController or an AppDelegate/SceneDelegate that creates a window.",
-@"تعذر بدء خادم التثبيت المحلي. الـIPA الموقّع محفوظ ويمكن مشاركته أو حفظه.":@"The local install server could not start. The signed IPA is saved and can be shared or kept.",
-@"إذا كان للدايلب منيو يظهر وحده، سيظهر هنا. اضغط «إظهار المنيو» إذا لم يظهر.":@"If this dylib shows its own menu, it will appear here. Tap Show Menu if it does not.",
-@"إظهار المنيو":@"Show Menu",
-@"اختر ملف الشهادة وملف التوفير أولاً.":@"Choose the certificate file and the provisioning file first.",
-@"اختر ملفاً بامتداد .mobileprovision لملف التوفير.":@"Choose a .mobileprovision file for the provisioning profile.",
-@"اختر ملفاً بامتداد .p12 للشهادة.":@"Choose a .p12 file for the certificate.",
-@"اختيار ملف":@"Choose File",
-@"استيراد الشهادة":@"Import Certificate",
-@"الشهادة":@"Certificate",
-@"الشهادة الحالية":@"Current Certificate",
-@"الشهادة المستوردة منتهية. استبدلها من الإعدادات.":@"The imported certificate has expired. Replace it in Settings.",
-@"الفريق":@"Team",
-@"المعاينة":@"Preview",
-@"المعاينة غير مدعومة لمشاريع JavaScript وSwift وDart حالياً. ابنِ IPA ووقّعه وثبّته للتجربة.":@"Preview is not supported for JavaScript, Swift, and Dart projects yet. Build, sign, and install the IPA to test.",
-@"بدء التثبيت":@"Start Install",
-@"تاريخ الانتهاء":@"Expiry Date",
-@"تعذر بدء خادم التثبيت المحلي. يمكنك مشاركة ملف IPA الموقّع وحفظه.":@"The local install server could not start. You can share and save the signed IPA instead.",
-@"تم استيراد الشهادة. المعاينة والتوقيع يعملان الآن بضغطة واحدة دون إعادة إدخال.":@"Certificate imported. Preview and signing now work with one tap, without re-entering anything.",
-@"توقيع التطبيق":@"Signing App",
-@"اكتمل التوقيع":@"Signing complete",
-@"اكتمل بناء المعاينة":@"Preview build complete",
-@"جاهز للتثبيت":@"Ready to install",
-@"توقيع وتثبيت":@"Sign and Install",
-@"حذف الشهادة المستوردة":@"Delete Imported Certificate",
-@"سيُحذف فقط النسختان داخل الستوديو وكلمة المرور المحفوظة. الأصل والشهادة نفسها لا يتأثران.":@"Only the copies inside Studio and the saved password will be deleted. The originals and the certificate itself are unaffected.",
-@"سيُنسخ الملفان داخل الستوديو فقط، ولن يُعدَّل الأصل أو يُنقل أو يُرسل لأي جهة، ولن يُتصل بأي جهة. كلمة المرور تُحفظ في سلسلة مفاتيح الجهاز.":@"Both files will be copied inside Studio only. The originals will not be modified, moved, or sent anywhere, and no provider will be contacted. The password is kept in this device's Keychain.",
-@"غير مستوردة":@"Not imported",
-@"كلمة المرور (اختيارية)":@"Password (optional)",
-@"لا توجد شهادة مستوردة":@"No certificate imported",
-@"لا توجد شهادة مستوردة. أضف الشهادة من الإعدادات أولاً: ملف .p12 وملف .mobileprovision وكلمة مرور اختيارية.":@"No certificate imported. Add it in Settings first: a .p12 file, a .mobileprovision file, and an optional password.",
-@"لم يُعثر على مدخل معروف لإظهار المنيو. إذا كان المنيو يظهر وحده عند التحميل فهو ظاهر الآن، أما المنيو الذي يُفتح من داخل تطبيق آخر فلن يظهر في المعاينة.":@"No known menu entry point was found. If the menu shows by itself on load it is already visible; a menu opened from inside another app will not appear in preview.",
-@"مستوردة":@"Imported",
-@"مشاركة IPA الموقّع":@"Share Signed IPA",
-@"معاينة":@"Preview",
-@"ملف التوفير":@"Provisioning Profile",
-@"ملف التوفير (.mobileprovision)":@"Provisioning File (.mobileprovision)",
-@"ملف الشهادة (.p12)":@"Certificate File (.p12)",
-@"منتهية":@"Expired",
-@"وُقّع التطبيق داخل الستوديو بشهادتك، وبقي ملف IPA على جهازك يُقدَّم من خادم محلي. بيان التثبيت يُنشأ عبر خادم وسيط عام كما في وضع التثبيت شبه المحلي، ولا يصل إليه ملف IPA ولا الشهادة. إذا لم يبدأ التثبيت، شارك ملف IPA الموقّع من هنا واحفظه.":@"The app was signed inside Studio with your certificate, and the IPA stays on your device, served from a local server. The install manifest is generated through a public intermediary server, as in semi-local install mode; the IPA and certificate never reach it. If installation does not start, share and save the signed IPA from here.",
-@"يُنسخ الملفان داخل الستوديو فقط، ولا يُعدَّل الأصل ولا يُرسل لأي جهة. التوقيع يتم محلياً على الجهاز.":@"Both files are copied inside Studio only. The originals are never modified or sent anywhere. Signing happens locally on this device.",
 @"بناء IPA":@"Build IPA",
 @"أدوات IPA":@"IPA Tools",
 @"ملف IPA":@"IPA File",
@@ -109,6 +39,8 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"حذف المكتبة؟":@"Delete Library?",
 @"بناء dylib":@"Build dylib",
 @"حول":@"About",
+@"الإقرارات والتراخيص":@"Acknowledgements",
+@"Swift SDK":@"Swift SDK",
 @"استيراد صورة":@"Import Image",
 @"وُجدت شيفرة لوحة مفاتيح في مجلد Keyboard: %@.keyboard — تنبيه: يستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع.":@"Keyboard code found in the Keyboard folder: %@.keyboard — Note: it uses an extra App ID when signing.",
 @"امتداد لوحة المفاتيح":@"Keyboard Extension",
@@ -187,6 +119,8 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"تغليف IPA":@"Packaging IPA",
 @"نسخ المشروع":@"Copying project",
 @"تغليف الحزمة":@"Packaging",
+@"تجهيز الحزمة":@"Preparing bundle",
+@"معالجة Logos":@"Processing Logos",
 @" (غير مثبت)":@" (not installed)",
 @" تم تخطي %lu رابطاً رمزياً غير آمن أو خارج المشروع.":@" Skipped %lu unsafe or out-of-project symbolic links.",
 @" تم تخطي %lu عنصراً غير آمن أو وحدة فرعية أو رابطاً خارج المشروع.":@" Skipped %lu unsafe items, submodules, or links outside the project.",
@@ -225,7 +159,6 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"(لا محتوى جديد)":@"(No new content)",
 @"- قبل التعديل":@"- Before Editing",
 @"// JavaScriptCore app. See LANGUAGES.md for the native Zenith bridge.\\nZenith.setTitle(\\\"Zenith\\\");\\nvar count = 0;\\nvar countLabel = Zenith.label(greetingText());\\nZenith.button(\\\"زيادة العدد\\\", function () { count += 1; Zenith.setLabel(countLabel, \\\"العدد: \\\" + count); });\\n":@"// JavaScriptCore app. See LANGUAGES.md for the native Zenith bridge.\\nZenith.setTitle(\\\"Zenith\\\");\\nvar count = 0;\\nvar countLabel = Zenith.label(greetingText());\\nZenith.button(\\\"Increment Count\\\", function () { count += 1; Zenith.setLabel(countLabel, \\\"Count: \\\" + count); });\\n",
-@"// Zenith Dart subset, transpiled to JavaScriptCore; this is not Flutter/pub/AOT.\\nvar count = 0;\\nfinal countLabel = Zenith.label(greetingText());\\nvoid increment() { count += 1; Zenith.setLabel(countLabel, \\\"العدد: $count\\\"); }\\nvoid main() { Zenith.setTitle(\\\"Zenith - Dart\\\"); Zenith.button(\\\"زيادة العدد\\\", increment); }\\n":@"// Zenith Dart subset, transpiled to JavaScriptCore; this is not Flutter/pub/AOT.\\nvar count = 0;\\nfinal countLabel = Zenith.label(greetingText());\\nvoid increment() { count += 1; Zenith.setLabel(countLabel, \\\"Count: $count\\\"); }\\nvoid main() { Zenith.setTitle(\\\"Zenith - Dart\\\"); Zenith.button(\\\"Increment Count\\\", increment); }\\n",
 @"// Zenith Swift subset, transpiled to JavaScriptCore; this is not native swiftc.\\nvar count: Int = 0\\nlet countLabel = Zenith.label(greetingText())\\nfunc increment() { count += 1; Zenith.setLabel(countLabel, text: \\\"العدد: \\(count)\\\") }\\nZenith.setTitle(\\\"Zenith - Swift\\\")\\nZenith.button(\\\"زيادة العدد\\\", action: increment)\\n":@"// Zenith Swift subset, transpiled to JavaScriptCore; this is not native swiftc.\\nvar count: Int = 0\\nlet countLabel = Zenith.label(greetingText())\\nfunc increment() { count += 1; Zenith.setLabel(countLabel, text: \\\"Count: \\(count)\\\") }\\nZenith.setTitle(\\\"Zenith - Swift\\\")\\nZenith.button(\\\"Increment Count\\\", action: increment)\\n",
 @"// عند تعارض اسم المتغير أو الخاصية أو الدالة: أعد تسمية ivar/property/method بشكل واضح.\\n// مثال لتعيين struct: CGRect frame = view.frame; frame.origin.x = 10; view.frame = frame;\\n":@"// If a variable, property, or function name conflicts: clearly rename the ivar/property/method.\\n// Example struct assignment: CGRect frame = view.frame; frame.origin.x = 10; view.frame = frame;\\n",
 @":: إدارة عنوان المستودعات وفرع الأهداف عن بُعد لمواقع الصفحات المحلية في الشفرة المصدرية":@":: Manage the repository URL, remote target branch, and local source location in Source Control",
@@ -709,7 +642,6 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"التحديثات الداخلية وإصلاحات للأخطاء":@"Internal Updates and Bug Fixes",
 @"غير مدعومة بشكل كامل في الوقت الحالي":@"Not fully supported at this time",
 @"Swift — غير مدعومة بشكل كامل في الوقت الحالي":@"Swift — Not fully supported at this time",
-@"Dart — غير مدعومة بشكل كامل في الوقت الحالي":@"Dart — Not fully supported at this time",
 @"هذه اللغة البرمجية غير مدعومة بشكل كامل في الوقت الحالي. لم يتغير المشروع المحلي.":@"This programming language is not fully supported at this time. The local project was not changed.",
 @"هذه اللغة البرمجية غير مدعومة بشكل كامل في الوقت الحالي.":@"This programming language is not fully supported at this time.",
 
@@ -752,7 +684,7 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"المشروع المفتوح":@"Open Project",
 @"المشروع موجود":@"Project Exists",
 @"المشروع موجود بالفعل":@"Project already exists",
-@"المصادر: .m/.mm/.c/.cpp/.swift/.dart/.js/.mjs؛ والموارد: .json/.html/.css/.txt والصور داخل Resources/.":@"Sources: .m/.mm/.c/.cpp/.swift/.dart/.js/.mjs; Resources: .json/.html/.css/.txt and images in Resources/.",
+@"المصادر: .m/.mm/.c/.cpp/.swift/.js/.mjs؛ والموارد: .json/.html/.css/.txt والصور داخل Resources/.":@"Sources: .m/.mm/.c/.cpp/.swift/.js/.mjs; Resources: .json/.html/.css/.txt and images in Resources/.",
 @"المصادقة":@"Authentication",
 @"المصادقة عليها (لا تغييرات تلقائية)":@"Approved (no automatic changes)",
 @"المصدر":@"Source",
@@ -1001,7 +933,7 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"تم الاستيراد: %lu ملفاً مصدرياً\\n%@\\n%@\\n%@":@"Imported: %lu source files\\n%@\\n%@\\n%@",
 @"تم الحفظ":@"Saved",
 @"تم العثور على swift-frontend وملفات iPhoneOS Swift؛ سيُستخدم التجميع الأصلي arm64 مع جسر Zenith ومكتبات Swift المضمّنة.":@"Found swift-frontend and iPhoneOS Swift files; native arm64 compilation will be used with the Zenith bridge and embedded Swift libraries.",
-@"تم العثور على ملفات Swift/Dart لكن مشروع Objective-C لا يشغّلها؛ اختر قالب اللغة المناسب.":@"Swift/Dart files were found, but an Objective-C project does not run them; choose the appropriate language template.",
+@"تم العثور على ملفات Swift لكن مشروع Objective-C لا يشغّلها؛ اختر قالب اللغة المناسب.":@"Swift files were found, but an Objective-C project does not run them; choose the appropriate language template.",
 @"تم النسخ":@"Copied",
 @"تم بنائها، من فضلك أعيد الملف لاحقا.":@"Build finished; please reopen the file later.",
 @"تم تحديث هذا الرمز الآلي. لم يتم تحميل أي نسخة هذه المرة.":@"This device's code was updated. No version was pushed this time.",
@@ -1322,7 +1254,7 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"لا يسمح إلا بإزالة الفروع المحلية التي تم دمجها في الفرع الحالي.":@"Only local branches merged into the current branch can be deleted.",
 @"لا يسمح بتركيب السيارات، ولا يُحتفظ إلا بالطلبات المحلية.":@"Auto push is off; only local commits are kept.",
 @"لا يمكن إغلاق ملف مؤقت: ٪":@"Cannot close temporary file: ٪",
-@"لا يمكن خلط ملفات Swift وDart في مشروع واحد: %@.":@"Swift and Dart files cannot be mixed in one project: %@.",
+@"ملف Swift في مشروع بلغة أخرى: %@.":@"Swift file in a project of another language: %@.",
 @"لا يمكن فتح رسالة":@"Cannot open message",
 @"لا يوجد IPA":@"No IPA",
 @"لا يوجد احتياطي للاسترداد السابق。":@"No backup available for the previous restore.",
@@ -1623,7 +1555,7 @@ static NSDictionary *ZSMap(void){static NSDictionary *m;static dispatch_once_t o
 @"ينبغي أن يكون اسم الملف مرئيا وألا يزيد على 180 كلمة من طراز UTF-8 بعد قسم التوسع":@"File names must not be hidden and must be at most 180 UTF-8 bytes after the extension is added",
 @"ينبغي تجميعها":@"Should be compiled",
 @"ينبغي ملء حساب جديد.":@"Please add a new account.",
-@"يوجد main.js في موارد مشروع Swift/Dart؛ احذفه لتجنب استبدال نقطة الدخول.":@"main.js exists in the Swift/Dart project resources; delete it to avoid replacing the entry point.",
+@"يوجد main.js في موارد مشروع Swift؛ احذفه لتجنب استبدال نقطة الدخول.":@"main.js exists in the Swift project resources; delete it to avoid replacing the entry point.",
 @"يوجد بناء آخر قيد التشغيل. انتظر حتى ينتهي.":@"Another build is running. Wait until it finishes.",
 @"يوجد مشروع IPA بهذا الاسم. اختر اسماً آخر.":@"An IPA project with this name already exists. Choose another name.",
 @"يوجد ملف أو مجلد بهذا الاسم.":@"A file or folder with this name already exists.",
@@ -2840,110 +2772,80 @@ UIViewController *ZSStudioLanguageController(void){return [[ZSStudioLanguagePick
 @interface ZSBuildProgressView ()
 @property(nonatomic,strong) UIView *track;
 @property(nonatomic,strong) UIView *fill;
-@property(nonatomic,strong) CAGradientLayer *gradient;
-@property(nonatomic,strong) UIView *shimmer;
-@property(nonatomic,strong) UIView *dot;
+@property(nonatomic,strong) NSLayoutConstraint *fillWidth;
+@property(nonatomic,strong) UILabel *stageLabel;
 @property(nonatomic,strong) UILabel *percentLabel;
-@property(nonatomic,strong) UILabel *label;
+@property(nonatomic,strong) UILabel *timeLabel;
 @property(nonatomic,strong) NSTimer *timer;
 @property(nonatomic) NSTimeInterval startedAt;
 @property(nonatomic) double fraction;
+@property(nonatomic) double renderedFraction;
 @property(nonatomic,copy) NSString *stage;
 @property(nonatomic) BOOL running;
 @property(nonatomic,copy) NSString *title;
 @end
 @implementation ZSBuildProgressView
-// Bigger, livelier progress bar shared by build, preview and
-// sign+install: tall rounded track, gradient fill, a moving shimmer
-// and a bouncing dot at the leading edge while running, plus a large
-// percentage. The fraction still reflects real stages only and never
-// decreases (updateFraction: keeps the maximum seen).
+// Calm progress bar in the unified Settings style (monochrome label
+// color on a secondary fill track, no gradient/shimmer). Accuracy:
+// the fraction only ever moves forward to values the builders report
+// for work already completed, the percentage is floored and capped at
+// 99% while running so it never claims more than is done, and the
+// remaining-time estimate appears only once enough real progress
+// exists to extrapolate from.
 - (instancetype)initWithFrame:(CGRect)frame {
  self=[super initWithFrame:frame]; if(!self) return nil;
  self.track=[UIView new];
  self.track.backgroundColor=UIColor.secondarySystemFillColor;
- self.track.layer.cornerRadius=12;
+ self.track.layer.cornerRadius=5;
  self.track.clipsToBounds=YES;
  self.track.translatesAutoresizingMaskIntoConstraints=NO;
  self.fill=[UIView new];
- self.fill.clipsToBounds=YES;
+ self.fill.backgroundColor=UIColor.labelColor;
+ self.fill.layer.cornerRadius=5;
  self.fill.translatesAutoresizingMaskIntoConstraints=NO;
- self.gradient=[CAGradientLayer layer];
- self.gradient.colors=@[(id)UIColor.systemBlueColor.CGColor,
-                        (id)UIColor.systemTealColor.CGColor,
-                        (id)UIColor.systemGreenColor.CGColor];
- self.gradient.startPoint=CGPointMake(0,0.5);
- self.gradient.endPoint=CGPointMake(1,0.5);
- [self.fill.layer addSublayer:self.gradient];
- self.shimmer=[UIView new];
- self.shimmer.backgroundColor=[UIColor.whiteColor colorWithAlphaComponent:0.35];
- self.shimmer.transform=CGAffineTransformMakeRotation(0.35);
- [self.fill addSubview:self.shimmer];
  [self.track addSubview:self.fill];
- self.dot=[UIView new];
- self.dot.backgroundColor=UIColor.whiteColor;
- self.dot.layer.cornerRadius=7;
- self.dot.layer.shadowColor=UIColor.blackColor.CGColor;
- self.dot.layer.shadowOpacity=0.25;
- self.dot.layer.shadowRadius=3;
- self.dot.layer.shadowOffset=CGSizeMake(0,1);
- self.dot.translatesAutoresizingMaskIntoConstraints=NO;
- [self.track addSubview:self.dot];
+ self.stageLabel=[UILabel new];
+ self.stageLabel.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+ self.stageLabel.textColor=UIColor.labelColor;
+ self.stageLabel.numberOfLines=1;
+ self.stageLabel.adjustsFontSizeToFitWidth=YES;
+ self.stageLabel.minimumScaleFactor=0.75;
  self.percentLabel=[UILabel new];
- self.percentLabel.font=[UIFont monospacedDigitSystemFontOfSize:20 weight:UIFontWeightBold];
+ self.percentLabel.font=[UIFont monospacedDigitSystemFontOfSize:17 weight:UIFontWeightSemibold];
  self.percentLabel.textColor=UIColor.labelColor;
  self.percentLabel.text=@"0%";
- self.percentLabel.translatesAutoresizingMaskIntoConstraints=NO;
- self.label=[UILabel new];
- self.label.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
- self.label.textColor=UIColor.secondaryLabelColor; self.label.numberOfLines=1;
- self.label.adjustsFontSizeToFitWidth=YES; self.label.minimumScaleFactor=0.75;
- UIStackView *header=[[UIStackView alloc] initWithArrangedSubviews:@[self.label,self.percentLabel]];
+ [self.percentLabel setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+ [self.percentLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+ self.timeLabel=[UILabel new];
+ self.timeLabel.font=[UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular];
+ self.timeLabel.textColor=UIColor.secondaryLabelColor;
+ self.timeLabel.numberOfLines=1;
+ self.timeLabel.adjustsFontSizeToFitWidth=YES;
+ self.timeLabel.minimumScaleFactor=0.75;
+ UIStackView *header=[[UIStackView alloc] initWithArrangedSubviews:@[self.stageLabel,self.percentLabel]];
  header.axis=UILayoutConstraintAxisHorizontal; header.spacing=8;
  header.alignment=UIStackViewAlignmentCenter;
- UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[header,self.track]];
- stack.axis=UILayoutConstraintAxisVertical; stack.spacing=8; stack.translatesAutoresizingMaskIntoConstraints=NO;
+ UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[header,self.track,self.timeLabel]];
+ stack.axis=UILayoutConstraintAxisVertical; stack.spacing=6; stack.translatesAutoresizingMaskIntoConstraints=NO;
  [self addSubview:stack];
+ self.fillWidth=[self.fill.widthAnchor constraintEqualToConstant:0];
  [NSLayoutConstraint activateConstraints:@[
   [stack.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
   [stack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
   [stack.topAnchor constraintEqualToAnchor:self.topAnchor],
   [stack.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
-  [self.track.heightAnchor constraintEqualToConstant:24],
+  [self.track.heightAnchor constraintEqualToConstant:10],
   [self.fill.leadingAnchor constraintEqualToAnchor:self.track.leadingAnchor],
   [self.fill.topAnchor constraintEqualToAnchor:self.track.topAnchor],
   [self.fill.bottomAnchor constraintEqualToAnchor:self.track.bottomAnchor],
-  [self.dot.widthAnchor constraintEqualToConstant:14],
-  [self.dot.heightAnchor constraintEqualToConstant:14],
-  [self.dot.centerYAnchor constraintEqualToAnchor:self.track.centerYAnchor]]];
+  self.fillWidth]];
  self.isAccessibilityElement=YES; self.accessibilityLabel=ZSStudioLanguageIsEnglish()?@"Build progress":@"تقدم البناء";
  return self;
 }
 - (void)layoutSubviews {
  [super layoutSubviews];
  double f=MIN(1,MAX(0,self.fraction));
- CGFloat width=self.track.bounds.size.width;
- CGFloat fillWidth=MAX(f>0?24:0,width*f);
- self.fill.frame=CGRectMake(0,0,fillWidth,self.track.bounds.size.height);
- self.gradient.frame=self.fill.bounds;
- self.dot.center=CGPointMake(MAX(12,MIN(width-12,fillWidth)),self.track.bounds.size.height/2);
- self.dot.hidden=f<=0;
-}
-- (void)startAnimations {
- [self.shimmer.layer removeAllAnimations];
- [self.dot.layer removeAllAnimations];
- if(!self.running) return;
- CGFloat width=MAX(self.track.bounds.size.width,1);
- self.shimmer.frame=CGRectMake(-40,-10,36,44);
- CABasicAnimation *sweep=[CABasicAnimation animationWithKeyPath:@"position.x"];
- sweep.fromValue=@(-20); sweep.toValue=@(width+20);
- sweep.duration=1.4; sweep.repeatCount=HUGE_VALF;
- sweep.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
- [self.shimmer.layer addAnimation:sweep forKey:@"zsShimmer"];
- CABasicAnimation *bounce=[CABasicAnimation animationWithKeyPath:@"transform.scale"];
- bounce.fromValue=@1.0; bounce.toValue=@1.35;
- bounce.duration=0.45; bounce.autoreverses=YES; bounce.repeatCount=HUGE_VALF;
- [self.dot.layer addAnimation:bounce forKey:@"zsBounce"];
+ self.fillWidth.constant=self.track.bounds.size.width*f;
 }
 - (NSString *)clock:(NSTimeInterval)seconds {
  long total=MAX(0,(long)llround(seconds));
@@ -2951,12 +2853,22 @@ UIViewController *ZSStudioLanguageController(void){return [[ZSStudioLanguagePick
 }
 - (void)render {
  double f=MIN(1,MAX(0,self.fraction));
- [UIView animateWithDuration:0.35 delay:0 options:UIViewAnimationOptionCurveEaseOut|UIViewAnimationOptionBeginFromCurrentState animations:^{ [self layoutSubviews]; } completion:nil];
+ if(f!=self.renderedFraction){
+  self.renderedFraction=f;
+  [self setNeedsLayout];
+  [UIView animateWithDuration:0.45 delay:0
+    options:UIViewAnimationOptionCurveEaseOut|UIViewAnimationOptionBeginFromCurrentState
+    animations:^{ [self layoutIfNeeded]; } completion:nil];
+ }
  NSTimeInterval elapsed=self.startedAt>0?MAX(0,NSProcessInfo.processInfo.systemUptime-self.startedAt):0;
  BOOL en=ZSStudioLanguageIsEnglish();
  NSString *stage=self.stage.length?ZSStudioLocalized(self.stage):@"";
+ // Floor, never round up: the shown percentage must not run ahead of
+ // the completed work, and 100% is reserved for a finished build.
+ long percent=self.running?MIN(99,(long)floor(f*100)):(long)floor(f*100);
  NSString *time;
- if(self.running && f>0.03 && f<1 && elapsed>=2) {
+ BOOL canEstimate=self.running && f>=0.20 && f<1 && elapsed>=5;
+ if(canEstimate) {
   NSTimeInterval remaining=elapsed*(1-f)/f;
   time=en?[NSString stringWithFormat:@"Elapsed %@ · about %@ left",[self clock:elapsed],[self clock:remaining]]
           :[NSString stringWithFormat:@"المنقضي %@ · المتبقي تقريباً %@",[self clock:elapsed],[self clock:remaining]];
@@ -2967,43 +2879,40 @@ UIViewController *ZSStudioLanguageController(void){return [[ZSStudioLanguagePick
   time=en?[NSString stringWithFormat:@"Took %@",[self clock:elapsed]]
           :[NSString stringWithFormat:@"استغرق %@",[self clock:elapsed]];
  }
- self.percentLabel.text=[NSString stringWithFormat:@"%.0f%%",f*100];
- self.label.text=[NSString stringWithFormat:@"%@ · %@",stage,time];
- self.accessibilityValue=[NSString stringWithFormat:@"%@ · %.0f%% · %@",stage,f*100,time];
+ self.stageLabel.text=stage;
+ self.percentLabel.text=[NSString stringWithFormat:@"%ld%%",percent];
+ self.timeLabel.text=time;
+ self.accessibilityValue=[NSString stringWithFormat:@"%@ · %ld%% · %@",stage,percent,time];
  if(self.running){
-  NSInteger remaining=(f>0.03&&f<1&&elapsed>=2)?(NSInteger)llround(elapsed*(1-f)/f):-1;
+  NSInteger remaining=canEstimate?(NSInteger)llround(elapsed*(1-f)/f):-1;
   [ZSBuildActivityManager.shared updateWithStage:stage fraction:f elapsed:(NSInteger)llround(elapsed) remaining:remaining];
  }
 }
 - (void)startWithStage:(NSString *)stage { [self startWithTitle:@"Zenith Studio" stage:stage]; }
 - (void)startWithTitle:(NSString *)title stage:(NSString *)stage {
  [self.timer invalidate];
- self.title=title; self.startedAt=NSProcessInfo.processInfo.systemUptime; self.fraction=0; self.stage=stage; self.running=YES; self.hidden=NO;
+ self.title=title; self.startedAt=NSProcessInfo.processInfo.systemUptime; self.fraction=0; self.renderedFraction=0; self.stage=stage; self.running=YES; self.hidden=NO;
+ self.fill.backgroundColor=UIColor.labelColor;
  [ZSBuildActivityManager.shared startWithTitle:ZSStudioLocalized(title) stage:ZSStudioLocalized(stage)];
  __weak typeof(self) weakSelf=self;
  self.timer=[NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *timer){[weakSelf render];}];
  [self render];
- [self layoutIfNeeded];
- [self startAnimations];
 }
 - (void)updateFraction:(double)fraction stage:(NSString *)stage {
  if(!self.running) [self startWithStage:stage];
+ // Monotonic: a later stage report can never move the bar backwards.
  self.fraction=MAX(self.fraction,MIN(1,MAX(0,fraction)));
  if(stage.length) self.stage=stage;
  [self render];
 }
 - (void)finishWithSuccess:(BOOL)success {
- [self finishWithSuccess:success stage:nil];
-}
-- (void)finishWithSuccess:(BOOL)success stage:(NSString *)stage {
  if(success) self.fraction=1;
  self.running=NO; [self.timer invalidate]; self.timer=nil;
- [self.shimmer.layer removeAllAnimations];
- [self.dot.layer removeAllAnimations];
- self.stage=stage.length?stage:(success?(ZSStudioLanguageIsEnglish()?@"Build complete":@"اكتمل البناء"):(ZSStudioLanguageIsEnglish()?@"Build failed":@"فشل البناء"));
+ if(!success) self.fill.backgroundColor=UIColor.systemRedColor;
+ self.stage=success?(ZSStudioLanguageIsEnglish()?@"Build complete":@"اكتمل البناء"):(ZSStudioLanguageIsEnglish()?@"Build failed":@"فشل البناء");
  [self render];
  NSTimeInterval elapsed=self.startedAt>0?MAX(0,NSProcessInfo.processInfo.systemUptime-self.startedAt):0;
- [ZSBuildActivityManager.shared finishWithSuccess:success stage:ZSStudioLocalized(self.stage) elapsed:(NSInteger)llround(elapsed)];
+ [ZSBuildActivityManager.shared finishWithSuccess:success stage:self.stage elapsed:(NSInteger)llround(elapsed)];
 }
 - (void)dealloc { [_timer invalidate]; }
 @end

@@ -95,12 +95,6 @@
   @[@"\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.secondaryLabelColor],
   @[@"\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.secondaryLabelColor],
   @[@"//.*|/\\*[\\s\\S]*?\\*/",UIColor.systemGrayColor]];
- else if([@[@"dart"] containsObject:language])rules=@[
-  @[@"\\b(import|export|part|class|extends|implements|with|abstract|static|final|const|var|late|void|if|else|for|in|while|switch|case|break|continue|return|throw|try|catch|async|await|true|false|null|this|new|Zenith)\\b",UIColor.secondaryLabelColor],
-  @[@"\\b(String|int|double|num|bool|dynamic|Object|List|Map|Set|Future|Widget)\\b",UIColor.secondaryLabelColor],
-  @[@"\\b[0-9]+(\\.[0-9]+)?\\b",UIColor.secondaryLabelColor],
-  @[@"\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'",UIColor.secondaryLabelColor],
-  @[@"//.*|/\\*[\\s\\S]*?\\*/",UIColor.systemGrayColor]];
  else if([@[@"js",@"mjs"] containsObject:language])rules=@[
   @[@"\\b(const|let|var|function|class|new|if|else|for|of|in|while|switch|case|break|continue|return|throw|try|catch|finally|async|await|import|export|from|default|true|false|null|undefined|this|typeof|instanceof|Zenith)\\b",UIColor.secondaryLabelColor],
   @[@"\\b(Array|Object|String|Number|Boolean|Promise|Map|Set|JSON|Math|Date|Error)\\b",UIColor.secondaryLabelColor],
@@ -223,7 +217,7 @@
 -(void)projectSearch:(NSString *)query{query=[query stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];if(!query.length||!self.projectPath.length)return;
  NSMutableArray *results=[NSMutableArray array];NSFileManager *fm=NSFileManager.defaultManager;NSDirectoryEnumerator *en=[fm enumeratorAtPath:self.projectPath];NSString *relative;
  while((relative=[en nextObject])&&results.count<50){NSArray *parts=relative.pathComponents;BOOL skip=NO;for(NSString *part in parts)if([part isEqual:@"Output"]||[part isEqual:@".ipa-build"]||[part isEqual:@".git"]||[part hasPrefix:@"."])skip=YES;if(skip){[en skipDescendants];continue;}
-  if(![@[@"m",@"mm",@"h",@"hpp",@"c",@"cpp",@"cc",@"cxx",@"cp",@"c++",@"x",@"xm",@"json",@"plist",@"txt",@"swift",@"dart",@"js",@"mjs",@"html",@"css"] containsObject:relative.pathExtension.lowercaseString])continue;
+  if(![@[@"m",@"mm",@"h",@"hpp",@"c",@"cpp",@"cc",@"cxx",@"cp",@"c++",@"x",@"xm",@"json",@"plist",@"txt",@"swift",@"js",@"mjs",@"html",@"css"] containsObject:relative.pathExtension.lowercaseString])continue;
   NSString *full=[self.projectPath stringByAppendingPathComponent:relative];NSString *content=[NSString stringWithContentsOfFile:full encoding:NSUTF8StringEncoding error:nil];if(!content)continue;
   NSArray *lines=[content componentsSeparatedByString:@"\n"];
   for(NSUInteger i=0;i<lines.count&&results.count<50;i++)if([lines[i] rangeOfString:query options:NSCaseInsensitiveSearch].location!=NSNotFound)[results addObject:@{@"path":full,@"relative":relative,@"line":@(i+1)}];}

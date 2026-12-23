@@ -13,11 +13,8 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "Studio.h"
 #import "StudioLanguage.h"
-#import "ZSCertificate.h"
-#import "ZSCertificateUI.h"
-#import "ZSPreview.h"
-#import "ZSSigner.h"
 #import "RemotePatch.h"
+#import "ZSSwiftSDK.h"
 #import "Build/ZSBuildBackground.h"
 #import "CompilerController.h"
 #import "OutputNaming.h"
@@ -342,12 +339,11 @@ static NSString *OptimizationName(NSString *value){return @{@"release-speed":@"�
 @interface StudioSettings : UITableViewController
 @end
 static NSArray *StudioSettingSections(void){return @[
- @{@"title":@"البناء",@"rows":@[@[@"build",@"إعدادات البناء الافتراضية",@"hammer",@""],@[@"optimization",@"تحسين البناء",@"speedometer",@""],@[@"git",@"Git",@"point.3.connected.trianglepath.dotted",@""]]},
+ @{@"title":@"البناء",@"rows":@[@[@"build",@"إعدادات البناء الافتراضية",@"hammer",@""],@[@"optimization",@"تحسين البناء",@"speedometer",@""],@[@"git",@"Git",@"point.3.connected.trianglepath.dotted",@""],@[@"swiftSDK",@"Swift SDK",@"swift",@""]]},
  @{@"title":@"الطرفية",@"rows":@[@[@"terminal",@"الطرفية",@"terminal",@""],@[@"tools",@"تثبيت الأدوات",@"shippingbox",@""]]},
  @{@"title":@"التقارير",@"rows":@[@[@"headers",@"ملفات ترويسة IPA",@"doc.text.magnifyingglass",@""],@[@"crash",@"تحليل الأعطال",@"waveform.path.ecg",@""]]},
  @{@"title":@"اللغة",@"rows":@[@[@"language",@"اللغة",@"globe",@""],@[@"remotePatch",@"التحديثات الداخلية وإصلاحات للأخطاء",@"arrow.triangle.2.circlepath",@""]]},
- @{@"title":@"الشهادة",@"rows":@[@[@"certificate",@"الشهادة",@"checkmark.seal",@""]]},
- @{@"title":@"حول",@"rows":@[@[@"developer",@"المطور",@"person.crop.circle",@"@Rosia1Q"]]},
+ @{@"title":@"حول",@"rows":@[@[@"developer",@"المطور",@"person.crop.circle",@"@Rosia1Q"],@[@"acknowledgements",@"الإقرارات والتراخيص",@"doc.text",@""]]},
  ];}
 @implementation StudioSettings
 - (NSArray *)rowAt:(NSIndexPath *)i{return StudioSettingSections()[i.section][@"rows"][i.row];}
@@ -360,12 +356,12 @@ static NSArray *StudioSettingSections(void){return @[
  
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)i{
  NSArray *r=[self rowAt:i];NSString *key=r[0];NSUserDefaults *u=NSUserDefaults.standardUserDefaults;
- UITableViewCell *c=[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];c.textLabel.text=r[1];c.textLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];c.textLabel.numberOfLines=0;c.detailTextLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];c.detailTextLabel.textColor=UIColor.secondaryLabelColor;c.detailTextLabel.numberOfLines=0;c.detailTextLabel.text=r[3];c.imageView.image=[UIImage systemImageNamed:r[2]];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;c.accessibilityIdentifier=[@"settings." stringByAppendingString:key];
+ UITableViewCell *c=[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];c.textLabel.text=ZSStudioLocalized(r[1]);c.textLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];c.textLabel.numberOfLines=0;c.detailTextLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];c.detailTextLabel.textColor=UIColor.secondaryLabelColor;c.detailTextLabel.numberOfLines=0;c.detailTextLabel.text=r[3];c.imageView.image=[UIImage systemImageNamed:r[2]];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;c.accessibilityIdentifier=[@"settings." stringByAppendingString:key];
  if([key isEqual:@"optimization"])c.detailTextLabel.text=OptimizationName(GlobalOptimization());
  if([key isEqual:@"language"])c.detailTextLabel.text=ZSStudioLanguageIsEnglish()?@"English":@"العربية";
  if([key isEqual:@"developer"])c.detailTextLabel.text=@"@Rosia1Q";
- if([key isEqual:@"certificate"])c.detailTextLabel.text=ZSCertificateStore.sharedStore.hasCertificate?(ZSCertificateStore.sharedStore.isExpired?@"منتهية":(ZSCertificateStore.sharedStore.certificateName?:@"مستوردة")):@"غير مستوردة";
  if([key isEqual:@"remotePatch"])c.detailTextLabel.text=[ZSRemotePatch statusTextEnglish:ZSStudioLanguageIsEnglish()];
+ if([key isEqual:@"swiftSDK"])c.detailTextLabel.text=ZSSwiftSDKManager.sharedManager.statusText;
  
  
  
@@ -380,7 +376,8 @@ static NSArray *StudioSettingSections(void){return @[
  else if([key isEqual:@"headers"])page=ZSTerminalClassDumpController();
  else if([key isEqual:@"crash"])page=[[StudioCrashTools alloc]initWithStyle:UITableViewStyleInsetGrouped];
  else if([key isEqual:@"language"])page=ZSStudioLanguageController();
- else if([key isEqual:@"certificate"])page=ZSCertificateSettingsController();
+ else if([key isEqual:@"swiftSDK"])page=[ZSSwiftSDKManager.sharedManager downloadViewController];
+ else if([key isEqual:@"acknowledgements"])page=[ZSSwiftSDKManager.sharedManager acknowledgementsViewController];
  else if([key isEqual:@"developer"]){[UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://t.me/Rosia1Q"] options:@{} completionHandler:nil];return;}
  else if([key isEqual:@"remotePatch"]){
   __weak typeof(self) weak=self;
@@ -784,7 +781,6 @@ static void OpenLinuxProjectTerminal(UIViewController *host,NSString *root){
 @property UITextView *logView;
 @property(weak) StudioText *logController;
 @property NSString *snapshot;
-@property BOOL previewAfterBuild;
 @end
 @implementation StudioEditor
 - (void)viewDidLoad { [super viewDidLoad];ApplyTheme(self);self.title=ProjectName(self.root);self.view.backgroundColor=UIColor.systemBackgroundColor;self.engine=[CompilerController new];[self.engine loadViewIfNeeded];self.engine.importedProject=self.root;self.engine.lastBuild=nil;NSString *previousBuild=[NSUserDefaults.standardUserDefaults stringForKey:[@"StudioBuild-" stringByAppendingString:self.root.lastPathComponent]];if(previousBuild)self.engine.lastBuild=[Docs() stringByAppendingPathComponent:previousBuild];self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"house"] style:UIBarButtonItemStylePlain target:self action:@selector(home)];self.navigationItem.rightBarButtonItems=@[[self makeBuildButton],[self makeTerminalButton],[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"folder"] style:UIBarButtonItemStylePlain target:self action:@selector(files)],[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis.circle"] style:UIBarButtonItemStylePlain target:self action:@selector(menu)]];
@@ -1076,12 +1072,11 @@ static void OpenLinuxProjectTerminal(UIViewController *host,NSString *root){
 - (UIBarButtonItem *)makeBuildButton{
  __weak typeof(self) w=self;
  UIAction *build=[UIAction actionWithTitle:@"بناء" image:[UIImage systemImageNamed:@"play.fill"] identifier:nil handler:^(UIAction *a){[w build];}];
- UIAction *preview=[UIAction actionWithTitle:@"معاينة" image:[UIImage systemImageNamed:@"eye"] identifier:nil handler:^(UIAction *a){[w previewDylib];}];
  UIAction *clean=[UIAction actionWithTitle:@"بناء نظيف" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(UIAction *a){[w cleanBuildCache];}];
  UIAction *rebuild=[UIAction actionWithTitle:@"إعادة البناء بعد التنظيف" image:[UIImage systemImageNamed:@"arrow.clockwise"] identifier:nil handler:^(UIAction *a){if([w cleanBuildCache])[w build];}];
  UIAction *view=[UIAction actionWithTitle:@"View Build Results" image:[UIImage systemImageNamed:@"shippingbox"] identifier:nil handler:^(UIAction *a){[w viewBuildResults];}];
  UIAction *results=[UIAction actionWithTitle:@"نتائج بناء الحصة" image:[UIImage systemImageNamed:@"square.and.arrow.up"] identifier:nil handler:^(UIAction *a){[w shareBuild];}];
- UIBarButtonItem *button=[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"play.fill"] style:UIBarButtonItemStylePlain target:nil action:nil];button.accessibilityLabel=@"عمليات البناء";button.menu=[UIMenu menuWithTitle:@"عمليات البناء" children:@[build,preview,[UIAction actionWithTitle:@"بناء الاستعداد" image:[UIImage systemImageNamed:@"stop.circle"] identifier:nil handler:^(UIAction *a){[w cancelPreparingBuild];}],clean,rebuild,view,results]];return button;
+ UIBarButtonItem *button=[[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"play.fill"] style:UIBarButtonItemStylePlain target:nil action:nil];button.accessibilityLabel=@"عمليات البناء";button.menu=[UIMenu menuWithTitle:@"عمليات البناء" children:@[build,[UIAction actionWithTitle:@"بناء الاستعداد" image:[UIImage systemImageNamed:@"stop.circle"] identifier:nil handler:^(UIAction *a){[w cancelPreparingBuild];}],clean,rebuild,view,results]];return button;
 }
 - (void)viewBuildResults{StudioBuildResults *v=[[StudioBuildResults alloc] initWithStyle:UITableViewStyleInsetGrouped];v.directory=self.engine.lastBuild;v.projectName=ProjectName(self.root);[self.navigationController pushViewController:v animated:YES];}
 - (void)updateLogVisibility{BOOL shown=self.logVisible&&!self.keyboardVisible;self.consolePanel.hidden=!shown;[self.logToggleItem setImage:[UIImage systemImageNamed:shown?@"chevron.down.square.fill":@"terminal"]?:[UIImage systemImageNamed:shown?@"terminal.fill":@"terminal"] forState:UIControlStateNormal];self.logToggleItem.tintColor=shown?PrimaryTint():UIColor.secondaryLabelColor;self.logToggleItem.accessibilityLabel=shown?@"مخبأ":@"طراز Build Log";self.logToggleItem.accessibilityValue=shown?@"مخزي":@"Hidden";}
@@ -1105,47 +1100,6 @@ static void OpenLinuxProjectTerminal(UIViewController *host,NSString *root){
  if(error){Message(self,@"التنظيف الجزئي",error.localizedDescription);return NO;}[NSFileManager.defaultManager removeItemAtPath:history error:nil];[NSUserDefaults.standardUserDefaults removeObjectForKey:[@"StudioBuild-" stringByAppendingString:self.root.lastPathComponent]];
  self.snapshot=nil;self.engine.lastBuild=nil;self.engine.lastPackage=nil;self.engine.importedProject=self.root;self.jumpRevision++;self.diagnosticHint.hidden=YES;self.logTitle.text=@"سجل البناء";self.logDetail.text=@"مجمّعة من المشروع";self.logTitle.textColor=UIColor.labelColor;self.logDetail.textColor=UIColor.secondaryLabelColor;self.logIcon.tintColor=PrimaryTint();self.saved.text=@"تم تنظيف ذاكرة البناء";self.logVisible=NO;[self updateLogVisibility];return YES;
 }
-
-- (void)previewDylib{
- if(self.busy){Message(self,@"البناء الجاري",@"انتظر حتى ينتهي البناء الحالي.");return;}
- if(!ZSCertificateStore.sharedStore.hasCertificate){Message(self,@"المعاينة",@"لا توجد شهادة مستوردة. أضف الشهادة من الإعدادات أولاً: ملف .p12 وملف .mobileprovision وكلمة مرور اختيارية.");return;}
- if(ZSCertificateStore.sharedStore.isExpired){Message(self,@"المعاينة",@"الشهادة المستوردة منتهية. استبدلها من الإعدادات.");return;}
- // Build first, then sign a copy of the built dylib and preview it.
- self.previewAfterBuild=YES;
- [self build];
- if(!self.busy)self.previewAfterBuild=NO;
-}
-- (void)launchDylibPreview{
- NSString *dir=self.engine.lastBuild;
- if(!dir){Message(self,@"المعاينة",@"لم يُعثر على نتيجة بناء للمعاينة.");return;}
- NSData *rd=[NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"report.json"]];
- NSDictionary *report=rd?[NSJSONSerialization JSONObjectWithData:rd options:0 error:nil]:nil;
- NSMutableArray *names=[NSMutableArray new];
- id named=report[@"namedArtifacts"];
- if([named isKindOfClass:NSArray.class])[names addObjectsFromArray:named];
- for(NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]?:@[])
-  if([f.pathExtension.lowercaseString isEqual:@"dylib"]&&![names containsObject:f])[names addObject:f];
- NSString *built=nil;
- for(NSString *f in names)if([f.pathExtension.lowercaseString isEqual:@"dylib"]){
-  NSString *candidate=[dir stringByAppendingPathComponent:f];
-  if([NSFileManager.defaultManager fileExistsAtPath:candidate]){built=candidate;break;}
- }
- if(!built){Message(self,@"المعاينة",@"لم يُنتج البناء ملف dylib للمعاينة. راجع سجل البناء.");return;}
- // Sign a copy so the build artifact itself is never modified. A unique
- // name per preview avoids dyld returning the previously loaded image.
- NSString *previewDir=[NSTemporaryDirectory() stringByAppendingPathComponent:@"ZenithPreview"];
- [NSFileManager.defaultManager createDirectoryAtPath:previewDir withIntermediateDirectories:YES attributes:nil error:nil];
- NSString *copy=[previewDir stringByAppendingPathComponent:
-  [NSString stringWithFormat:@"Preview-%@.dylib",NSUUID.UUID.UUIDString]];
- NSError *error=nil;
- if(![NSFileManager.defaultManager copyItemAtPath:built toPath:copy error:&error]){
-  Message(self,@"المعاينة",error.localizedDescription?:@"تعذر نسخ ملف المعاينة.");return;}
- if(![ZSSigner signMachOAtPath:copy ident:built.lastPathComponent entitlements:nil infoPlistData:nil error:&error]){
-  Message(self,@"المعاينة",error.localizedDescription?:@"تعذر توقيع ملف المعاينة بالشهادة المستوردة.");return;}
- if(![ZSPreview presentDylibPreviewAtPath:copy from:self error:&error])
-  Message(self,@"المعاينة",error.localizedDescription?:@"تعذر فتح المعاينة.");
-}
-
 - (void)build{[self performQueuedBuild];}
 - (void)performQueuedBuild{
  if(self.busy||![self save])return;
@@ -1167,14 +1121,13 @@ static void OpenLinuxProjectTerminal(UIViewController *host,NSString *root){
   dispatch_async(dispatch_get_main_queue(),^{
    [self.proEditor setEditable:YES];self.snapshotProgress=nil;
    if(!copied||progress.cancelled||self.engine.cancelRequested){if(copied)[NSFileManager.defaultManager removeItemAtPath:snap error:nil];self.busy=NO;[self.proEditor setEditable:YES];[self.buildProgress finishWithSuccess:NO];ZSBuildBackgroundEnd(self.buildBackgroundTask);self.buildBackgroundTask=UIBackgroundTaskInvalid;[[TMCGitAutomation shared] buildFinished:self.root success:NO];self.navigationItem.rightBarButtonItems.firstObject.enabled=YES;self.logTitle.text=progress.cancelled?@"ملف متزامن":@"فشل في خلق لقطة بناء";self.logDetail.text=error.localizedDescription;self.logIcon.image=[UIImage systemImageNamed:@"xmark.circle.fill"];self.logIcon.tintColor=progress.cancelled?UIColor.secondaryLabelColor:UIColor.systemRedColor;self.logTitle.textColor=progress.cancelled?UIColor.labelColor:UIColor.systemRedColor;self.logDetail.textColor=progress.cancelled?UIColor.secondaryLabelColor:UIColor.systemRedColor;return;}
-   TMCDocumentHide(snap);self.snapshot=snap;self.engine.importedProject=snap;__weak typeof(self) weakSelf=self;self.engine.buildCompletion=^(BOOL success){StudioEditor *v=weakSelf;if(!v)return;JSONWrite(@{@"project":v.root,@"projectKey":[v cacheOwner],@"snapshot":snap},[v.engine.lastBuild stringByAppendingPathComponent:@".studio-cache-owner.json"],nil);NSString *exportBuild=v.engine.lastBuild;dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{TMCDocumentPublishBuild(Docs(),exportBuild,nil);});[v refreshBuild];NSString *keep=v.engine.lastBuild,*root=v.root;dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{TMCPruneBuildCaches(Docs(),root,keep);});};__weak typeof(self) progressSelf=self;self.engine.buildProgress=^(NSString *stage,double fraction){[progressSelf.buildProgress updateFraction:0.10+0.88*MIN(1,MAX(0,fraction)) stage:stage];};[self.engine runProof];JSONWrite(@{@"project":self.root,@"projectKey":[self cacheOwner],@"snapshot":snap},[self.engine.lastBuild stringByAppendingPathComponent:@".studio-cache-owner.json"],nil);[self rememberBuildCache];if(self.busy)self.timer=[NSTimer scheduledTimerWithTimeInterval:.35 repeats:YES block:^(NSTimer *timer){[weakSelf refreshBuild];}];
+   TMCDocumentHide(snap);self.snapshot=snap;self.engine.importedProject=snap;__weak typeof(self) weakSelf=self;self.engine.buildCompletion=^(BOOL success){StudioEditor *v=weakSelf;if(!v)return;JSONWrite(@{@"project":v.root,@"projectKey":[v cacheOwner],@"snapshot":snap},[v.engine.lastBuild stringByAppendingPathComponent:@".studio-cache-owner.json"],nil);NSString *exportBuild=v.engine.lastBuild;dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{TMCDocumentPublishBuild(Docs(),exportBuild,nil);});[v refreshBuild];NSString *keep=v.engine.lastBuild,*root=v.root;dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{TMCPruneBuildCaches(Docs(),root,keep);});};__weak typeof(self) progressSelf=self;self.engine.buildProgress=^(NSString *stage,double fraction){[progressSelf.buildProgress updateFraction:0.08+0.90*MIN(1,MAX(0,fraction)) stage:stage];};[self.engine runProof];JSONWrite(@{@"project":self.root,@"projectKey":[self cacheOwner],@"snapshot":snap},[self.engine.lastBuild stringByAppendingPathComponent:@".studio-cache-owner.json"],nil);[self rememberBuildCache];if(self.busy)self.timer=[NSTimer scheduledTimerWithTimeInterval:.35 repeats:YES block:^(NSTimer *timer){[weakSelf refreshBuild];}];
   });
  });
 }
 - (void)cancelPreparingBuild{[self.snapshotProgress cancel];self.engine.cancelRequested=YES;}
 
-- (void)refreshBuild{if(self.busy&&!self.engine.hasBuilt&&self.engine.lastBuild&&![NSFileManager.defaultManager fileExistsAtPath:[self.engine.lastBuild stringByAppendingPathComponent:@"report.json"]]){self.busy=NO;[self.buildProgress finishWithSuccess:NO];ZSBuildBackgroundEnd(self.buildBackgroundTask);self.buildBackgroundTask=UIBackgroundTaskInvalid;[[TMCGitAutomation shared] buildFinished:self.root success:NO];[self.timer invalidate];self.timer=nil;self.logTitle.text=@"لم يكتمل البناء";self.logDetail.text=self.engine.console.text?:@"لم يتم حفظ تقرير البناء، تحقق من العدد المتبقي من مساحة التخزين";self.logIcon.image=[UIImage systemImageNamed:@"xmark.circle.fill"];self.logIcon.tintColor=UIColor.systemRedColor;self.logTitle.textColor=UIColor.systemRedColor;self.logDetail.textColor=UIColor.systemRedColor;self.navigationItem.rightBarButtonItems.firstObject.enabled=YES;return;}NSString *report=[self.engine.lastBuild stringByAppendingPathComponent:@"report.json"];BOOL done=!self.engine.hasBuilt&&report&&[NSFileManager.defaultManager fileExistsAtPath:report];NSString *status=self.engine.console.text?:@"البناء الجاري";if(done){NSDictionary *r=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:report] options:0 error:nil];BOOL success=[r[@"success"] boolValue];if(self.busy){[self.buildProgress finishWithSuccess:success];ZSBuildBackgroundEnd(self.buildBackgroundTask);self.buildBackgroundTask=UIBackgroundTaskInvalid;}BOOL finishedBuild=self.busy;if(finishedBuild)[[TMCGitAutomation shared] buildFinished:self.root success:success];self.logTitle.text=success?@"نجح البناء":@"فشل البناء";
-  if(finishedBuild&&self.previewAfterBuild){self.previewAfterBuild=NO;if(success)dispatch_async(dispatch_get_main_queue(),^{[self launchDylibPreview];});}self.logIcon.image=[UIImage systemImageNamed:success?@"checkmark.circle.fill":@"xmark.circle.fill"];self.logIcon.tintColor=success?UIColor.systemGrayColor:UIColor.systemRedColor;self.busy=NO;[self.proEditor setEditable:YES];self.logVisible=YES;self.logTitle.textColor=success?UIColor.systemGrayColor:UIColor.systemRedColor;[self updateLogVisibility];[self.timer invalidate];self.timer=nil;self.navigationItem.rightBarButtonItems.firstObject.enabled=YES;[NSUserDefaults.standardUserDefaults setObject:self.engine.lastBuild.lastPathComponent forKey:[@"StudioBuild-" stringByAppendingString:self.root.lastPathComponent]];NSArray *diagnostics=[self diagnosticItems];TMCRecordRebuildDiagnostics(self.root,self.engine.lastBuild,diagnostics);NSDictionary *first=nil;for(NSDictionary *d in diagnostics)if([d[@"severity"] containsString:@"error"]){first=d;break;}self.logDetail.textColor=success?UIColor.secondaryLabelColor:UIColor.systemRedColor;self.logDetail.text=success?[NSString stringWithFormat:@"%@الفردالشفرة المصدرية · %lu- العملية التي سيتم التحقق منها",r[@"sourceCount"]?:@"—",(unsigned long)diagnostics.count]:first[@"message"]?:@"فشل البناء، نقر لمعرفة لماذا";}else{self.logTitle.text=@"مجمعة على الإنترنت";self.logIcon.image=[UIImage systemImageNamed:@"gearshape.2"];self.logIcon.tintColor=PrimaryTint();NSArray *lines=[status componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];NSString *last=@"إعداد سلاسل الأدوات...";for(NSString *line in lines)if(line.length)last=line;self.logDetail.text=last;}if(self.logView){NSString *p=[self.engine.lastBuild stringByAppendingPathComponent:@"build.log"];[self.logController updateLog:[NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil]?:status];}}
+- (void)refreshBuild{if(self.busy&&!self.engine.hasBuilt&&self.engine.lastBuild&&![NSFileManager.defaultManager fileExistsAtPath:[self.engine.lastBuild stringByAppendingPathComponent:@"report.json"]]){self.busy=NO;[self.buildProgress finishWithSuccess:NO];ZSBuildBackgroundEnd(self.buildBackgroundTask);self.buildBackgroundTask=UIBackgroundTaskInvalid;[[TMCGitAutomation shared] buildFinished:self.root success:NO];[self.timer invalidate];self.timer=nil;self.logTitle.text=@"لم يكتمل البناء";self.logDetail.text=self.engine.console.text?:@"لم يتم حفظ تقرير البناء، تحقق من العدد المتبقي من مساحة التخزين";self.logIcon.image=[UIImage systemImageNamed:@"xmark.circle.fill"];self.logIcon.tintColor=UIColor.systemRedColor;self.logTitle.textColor=UIColor.systemRedColor;self.logDetail.textColor=UIColor.systemRedColor;self.navigationItem.rightBarButtonItems.firstObject.enabled=YES;return;}NSString *report=[self.engine.lastBuild stringByAppendingPathComponent:@"report.json"];BOOL done=!self.engine.hasBuilt&&report&&[NSFileManager.defaultManager fileExistsAtPath:report];NSString *status=self.engine.console.text?:@"البناء الجاري";if(done){NSDictionary *r=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:report] options:0 error:nil];BOOL success=[r[@"success"] boolValue];if(self.busy){[self.buildProgress finishWithSuccess:success];ZSBuildBackgroundEnd(self.buildBackgroundTask);self.buildBackgroundTask=UIBackgroundTaskInvalid;}BOOL finishedBuild=self.busy;if(finishedBuild)[[TMCGitAutomation shared] buildFinished:self.root success:success];self.logTitle.text=success?@"نجح البناء":@"فشل البناء";self.logIcon.image=[UIImage systemImageNamed:success?@"checkmark.circle.fill":@"xmark.circle.fill"];self.logIcon.tintColor=success?UIColor.systemGrayColor:UIColor.systemRedColor;self.busy=NO;[self.proEditor setEditable:YES];self.logVisible=YES;self.logTitle.textColor=success?UIColor.systemGrayColor:UIColor.systemRedColor;[self updateLogVisibility];[self.timer invalidate];self.timer=nil;self.navigationItem.rightBarButtonItems.firstObject.enabled=YES;[NSUserDefaults.standardUserDefaults setObject:self.engine.lastBuild.lastPathComponent forKey:[@"StudioBuild-" stringByAppendingString:self.root.lastPathComponent]];NSArray *diagnostics=[self diagnosticItems];TMCRecordRebuildDiagnostics(self.root,self.engine.lastBuild,diagnostics);NSDictionary *first=nil;for(NSDictionary *d in diagnostics)if([d[@"severity"] containsString:@"error"]){first=d;break;}self.logDetail.textColor=success?UIColor.secondaryLabelColor:UIColor.systemRedColor;self.logDetail.text=success?[NSString stringWithFormat:@"%@الفردالشفرة المصدرية · %lu- العملية التي سيتم التحقق منها",r[@"sourceCount"]?:@"—",(unsigned long)diagnostics.count]:first[@"message"]?:@"فشل البناء، نقر لمعرفة لماذا";}else{self.logTitle.text=@"مجمعة على الإنترنت";self.logIcon.image=[UIImage systemImageNamed:@"gearshape.2"];self.logIcon.tintColor=PrimaryTint();NSArray *lines=[status componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];NSString *last=@"إعداد سلاسل الأدوات...";for(NSString *line in lines)if(line.length)last=line;self.logDetail.text=last;}if(self.logView){NSString *p=[self.engine.lastBuild stringByAppendingPathComponent:@"build.log"];[self.logController updateLog:[NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil]?:status];}}
 - (void)logDiagnostics{[self dismissViewControllerAnimated:YES completion:^{[self diagnostics];}];}
 - (void)logResults{self.logView=nil;[self dismissViewControllerAnimated:YES completion:^{[self viewBuildResults];}];}
 - (void)logShare{NSString *path=[self.engine.lastBuild stringByAppendingPathComponent:@"build.log"];NSData *data=path?[NSData dataWithContentsOfFile:path]:nil;if(!data.length){Message(self.presentedViewController?:self,@"لا سجل",@"الرجاء تشغيل البناء أولا.");return;}NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];[NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];NSString *copy=[dir stringByAppendingPathComponent:@"ZenithStudio-BuildLog.txt"];NSError *error=nil;if(![data writeToFile:copy options:NSDataWritingAtomic error:&error]){Message(self.presentedViewController?:self,@"قطاع التصدير",error.localizedDescription);return;}UIViewController *presenter=self.presentedViewController?:self;UIActivityViewController *share=[[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:copy]] applicationActivities:nil];share.popoverPresentationController.sourceView=presenter.view;share.popoverPresentationController.sourceRect=CGRectMake(presenter.view.bounds.size.width/2,40,1,1);[presenter presentViewController:share animated:YES completion:nil];}

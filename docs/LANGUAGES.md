@@ -1,11 +1,11 @@
 # IPA language templates and runtime scope
 
-The IPA Studio keeps its existing Objective-C/C/C++ build path and adds three
+The IPA Studio keeps its existing Objective-C/C/C++ build path and adds two
 separate project types. All templates produce `Payload/<App>.app`, an `Info.plist`
 and an arm64 executable. User assets are copied recursively from the project
 root and `Resources/`; symbolic links are rejected. The generated app remains
-unsigned/ad-hoc as before, and the selected SDK/minimum-iOS behavior is unchanged.
-No third-party runtime or native compiler was added.
+unsigned/ad-hoc as before. Non-Swift languages keep the enhanced SDK 16.4
+base and stamp; Swift uses the user-downloaded iOS 27.3 SDK (below).
 
 ## JavaScript
 
@@ -40,49 +40,38 @@ Mixed `.m`, `.mm`, `.c`, `.cpp`, `.cc`, and `.cxx` files are compiled and linked
 into the host where possible. If one defines a C/Objective-C `main`, that
 duplicate entry point is skipped; headers remain available for imports.
 
-## Swift (Zenith subset)
+## Swift (native, on-device)
 
-The ordinary Swift template is **not native Swift compilation**. With the
-current app it is transpiled at build time to JavaScript and runs in the same
-JavaScriptCore host as the JavaScript template. This is not `swiftc`, SwiftUI,
-Swift Package Manager, or a claim that macOS/Linux Swift toolchains can run in
-the iOS sandbox.
+Swift projects are compiled by the real in-process Swift frontend
+(ToolchainKit: `otc_frontend`/`otc_link`) as one whole module:
+`-frontend -c -target arm64-apple-ios<min> -sdk <downloaded SDK>
+-resource-dir <bundled> -parse-as-library`, with no macro-plugin flags.
+The template is a SwiftUI `@main` app with an `@StateObject` counter.
 
-If a future app bundle supplies an executable, arm64 iPhoneOS
-`Toolchains/Swift/usr/bin/swift-frontend`, iPhoneOS Swift modules, and regular
-Swift runtime dylibs at `Toolchains/Swift/usr/lib/swift/iphoneos`, IPA Studio
-prefers that native path. It imports the supplied Zenith Objective-C bridge,
-compiles Swift to an arm64 object, links mixed native sources and Swift runtime
-libraries, and embeds those runtime dylibs. A host-platform frontend, missing
-modules, or missing runtime does not qualify; the build uses the transpiler
-instead and reports that choice in Arabic.
+The Apple iOS SDK is **not shipped** in Zenith Studio. The user downloads
+it once from Settings → Build → Swift SDK, signing in with their own
+Apple ID in a non-persistent web view; only the `ADCDownloadAuth`
+download cookie is read, kept in memory only, and sent only to
+`download.developer.apple.com`. The pinned SDK index (Appwright, AGPL;
+see `Resources/SwiftSDK/NOTICE.txt`) selects the Xcode .xip byte ranges
+holding the iPhoneOS 27.3 SDK; files are SHA-256-verified, staged under
+Application Support and swapped in atomically. Pause/resume state is
+persisted, so leaving the screen or the app — or force-quitting, after
+signing in again — resumes from the saved point. Without the SDK, Swift
+project creation explains the step and Swift builds stop with Arabic
+guidance; there is no subset/transpile fallback.
 
-The transpiler supports a deliberately small syntax subset: `let`/`var`,
-simple initialized typed declarations, top-level and class/struct methods
-without custom constructors, functions, explicit-return single-parameter
-closures, and simple no-argument `Zenith.button` callbacks; `if`/`else`,
-`for` over named arrays and numeric-literal ranges, `while`, arrays, simple
-string-keyed dictionaries, string interpolation, and `print`. Basic source imports from Foundation/UIKit are stripped. The `Zenith` calls
-used by the template mirror the JavaScript bridge. Unsupported
-constructs (including SwiftUI property wrappers, `switch`, optional-binding
-`if let`, protocols, extensions, enums, async/await, and package imports) stop
-the build with the source file and line. Do not treat this subset as general
-Swift compatibility. Swift `struct` is represented by a JavaScript class; value
-semantics, initializers, inheritance, and protocol conformance are not preserved
-or supported. Refer to instance fields explicitly with `self.field` (Swift) or
-`this.field` (Dart).
-
-## Dart (Zenith subset)
-
-Dart is likewise transpiled to JavaScriptCore. It is **not Flutter**, `pub`,
-Dart AOT, or a Flutter-engine bundle. The subset includes `var`/`final`/`const`,
-simple initialized typed declarations, functions and class methods without
-custom constructors, expression-bodied functions and arrow closures, `if`/`else`,
-JavaScript-style `for`/`while` and typed/final `for-in`, arrays/maps, string
-interpolation, and `print`. `main()` is called after loading. The template uses
-the same `Zenith` UI API. Flutter widgets, packages, async syntax, and other
-unsupported constructs are not silently accepted as a supported native app;
-unsupported constructs stop the build with their source location.
+Scope, honestly: Swift and SwiftUI with `@StateObject`/`ObservableObject`
+work. `@State`, `@Observable`, `#Preview` and `@Model` are not supported
+yet because they need compiler macro plugins that are not bundled; a
+build using them stops with a clear Arabic message naming the construct.
+Exactly one `@main` entry point is required; SwiftUI owns the scene
+lifecycle (no fallback SceneDelegate, no forced
+`UIApplicationSceneManifest`). Minimum iOS for Swift is validated
+explicitly (14.0–27.3, never silently clamped). The generated IPA is
+unsigned (the user signs it outside Studio), links selected `-lswift*`
+libraries from the downloaded SDK with `-rpath /usr/lib/swift`, and
+embeds no libswift dylibs, Apple SDK content, plugins or libclang_rt.
 
 ## Project discovery, AI context, and GitHub sync
 
@@ -90,6 +79,6 @@ The IPA file browser walks project files and resources. AI's shared
 `TFAIAllowedRelativePath` policy already accepts the added text-source
 extensions while excluding sensitive paths/artifacts; UTF-8 reads still reject
 binary images. GitHub IPA sync uploads project files/assets and now accepts
-Swift, Dart, JavaScript, JSON, HTML, CSS, text, and image files when validating
+Swift, JavaScript, JSON, HTML, CSS, text, and image files when validating
 a downloaded project. Existing Objective-C IPA and separate dylib builds are
 not routed through these runtimes.

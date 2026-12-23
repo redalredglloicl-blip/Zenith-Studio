@@ -1,7 +1,9 @@
 # Zenith IPA templates
 
-The JavaScript, Swift and Dart starter projects are stored here and copied into
+The JavaScript and Swift starter projects are stored here and copied into
 new IPA projects. JavaScript runs on the system JavaScriptCore framework.
-Swift and Dart are deliberately limited, build-time transpiled subsets running
-on the same JavaScriptCore host; they are not native Swift or Flutter builds.
-See `docs/LANGUAGES.md` in the repository for the supported syntax and bridge.
+Swift is a real SwiftUI `@main` app with an `@StateObject` counter,
+compiled on-device by the in-process Swift frontend against the
+user-downloaded iOS SDK (Settings → Build → Swift SDK). `@State`,
+`@Observable`, `#Preview` and `@Model` are not supported yet.
+See `docs/LANGUAGES.md` in the repository for the full scope.

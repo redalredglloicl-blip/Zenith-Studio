@@ -87,5 +87,29 @@
     "Vendor/perl.xcframework/Info.plist": "30b9ee951e43e3d3f36bda87949310e08cc2675ad86cc5925829bb5f095fb3bc",
     "Vendor/perl.xcframework/ios-arm64/perl.framework/Info.plist": "c94a6d459c4b9037b4195b5c9e8080416b4c4abd00bb254ca394276cc2cecf68",
     "Vendor/perl.xcframework/ios-arm64/perl.framework/perl": "08a7d0d840d1254b64cebe1ad4e987606476fd5e469e8b42395c699a6f726e0b"
+  },
+  "toolchainKit": {
+    "name": "LiveContainerSwift prebuilt ToolchainKit (in-process swift-frontend + lld)",
+    "version": "5.0.0_beta",
+    "source": "https://github.com/ruri1208/LiveContainerSwift",
+    "release": "https://github.com/ruri1208/LiveContainerSwift/releases/tag/5.0.0_beta",
+    "license": "AGPL-3.0",
+    "assets": [
+      {
+        "name": "LiveContainerSwift-Toolchain-dylibs.zip",
+        "url": "https://github.com/ruri1208/LiveContainerSwift/releases/download/5.0.0_beta/LiveContainerSwift-Toolchain-dylibs.zip",
+        "sha256": "a17bae17ab0ec34439216ae16b227bc16de9be832e731ea046135dec676523ca",
+        "bytes": 67606672,
+        "use": "Extract ONLY LiveContainerSwift-Toolchain-dylibs/libToolchainKit.dylib (arm64, minOS 17.0, exports otc_frontend/otc_link/otc_link_can_run_again) as ToolchainKit.framework/ToolchainKit. The Macro/ folder (Apple closed macro plugins, incl. libSwiftUIMacros.dylib) and libclang_rt.ios_dynamic.dylib are stripped: never extracted, never shipped."
+      },
+      {
+        "name": "ResourceDir.zip",
+        "url": "https://github.com/ruri1208/LiveContainerSwift/releases/download/5.0.0_beta/ResourceDir.zip",
+        "sha256": "c3ea1346d780791f133f0bb6b6483f8aa2110b765b7989917b23ed28c08a9c94",
+        "bytes": 1342242,
+        "use": "Extract ONLY ResourceDir/clang/** (clang builtin headers) into ToolchainKit.framework/ResourceDir/clang/. ResourceDir/libclang_rt.ios.a (provenance unknown, likely Xcode) is stripped: never extracted, never shipped."
+      }
+    ],
+    "notes": "Prebuilt route for build 69 (user rejected waiting for the from-source toolchain CI, which remains as backup in toolchain/). LiveContainerSwift by ruri1208 is AGPL-3.0 and Appwright/Blackpaw-derived; corresponding source: https://github.com/ruri1208/LiveContainerSwift and https://github.com/blackpaw-studio/appwright. scripts/fetch_toolchain.py downloads both pinned assets, verifies each SHA-256, extracts only the whitelisted parts above and assembles Vendor/ToolchainKit.xcframework (ios-arm64). No Apple SDK, no Apple macro plugins and no libclang_rt ship inside it; the SDK is downloaded by the user in the app. Without macro plugins, @State/@Observable/#Preview/@Model are out of scope for build 69 (templates use @StateObject). ToolchainKit minOS is 17.0 while Studio itself supports iOS 15.0: on iOS 15/16 dlopen fails and Swift building reports ToolchainKit unavailable; the rest of Studio is unaffected."
   }
 }

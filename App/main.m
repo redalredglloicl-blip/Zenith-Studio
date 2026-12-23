@@ -642,6 +642,7 @@ static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSStrin
             TMCLog(log, "%s: %s\n", name.UTF8String, handle ? "loaded" : dlerror());
         }
         TMCLog(log, "commands=%s\n", commandsAsString().UTF8String); fflush(log);
+        for (NSString *candidate in originalSources) if ([@[@"x",@"xm"] containsObject:candidate.pathExtension.lowercaseString]) { dispatch_async(dispatch_get_main_queue(), ^{ if(self.buildProgress)self.buildProgress(@"معالجة Logos",0); }); break; }
         for (NSUInteger logosIndex=0;logosIndex<originalSources.count;logosIndex++) {
             if(self.cancelRequested){TMCLog(log,"BUILD CANCELLED before Logos step\n");break;}
             NSString *original=originalSources[logosIndex];
@@ -772,6 +773,20 @@ static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSStrin
         TMCLog(log, "source count=%lu; compile all objects, then link once\n", (unsigned long)projectSources.count);
         NSString *inputFingerprint=TMCBuildInputFingerprint(projectDirectory,config);NSString *checkpointCache=self.checkpointCacheDirectory?:[NSSearchPathForDirectoriesInDomains(NSCachesDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"ZenithBuildCheckpoints"];
         NSMutableArray *results = [NSMutableArray array];
+        // Progress weighted by source size (link counts as ~10% of the
+        // compile weight) so one large file does not sit still then
+        // jump; each report reflects commands already finished.
+        NSMutableArray<NSNumber *> *commandWeights = [NSMutableArray array];
+        double totalCommandWeight = 0;
+        for (NSUInteger weightIndex = 0; weightIndex < compileSources.count; weightIndex++) {
+            unsigned long long bytes = [[[NSFileManager defaultManager] attributesOfItemAtPath:originalSources[weightIndex] error:nil][NSFileSize] unsignedLongLongValue];
+            double weight = MAX(1024.0, (double)bytes);
+            [commandWeights addObject:@(weight)];
+            totalCommandWeight += weight;
+        }
+        double linkWeight = MAX(1024.0, totalCommandWeight * 0.10);
+        totalCommandWeight += linkWeight;
+        double completedCommandWeight = 0;
         BOOL compileFailed = NO;
         if(invalidFramework)compileFailed=YES;
         for (NSArray<NSString *> *arguments in commands) {
@@ -779,7 +794,8 @@ static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSStrin
             if ([arguments.firstObject isEqualToString:@"ld64.lld"] && compileFailed) break;
             NSUInteger progress = results.count;
             NSString *label = progress < compileSources.count ? [NSString stringWithFormat:@"تجميع %lu/%lu: %@", (unsigned long)progress + 1, (unsigned long)compileSources.count, compileSources[progress]] : @"ربط الملف التنفيذي";
-            dispatch_async(dispatch_get_main_queue(), ^{ self.console.text = label;if(self.buildProgress)self.buildProgress(label,(double)progress/MAX(1,commands.count)); });
+            double engineFraction = totalCommandWeight > 0 ? 0.95 * completedCommandWeight / totalCommandWeight : 0;
+            dispatch_async(dispatch_get_main_queue(), ^{ self.console.text = label;if(self.buildProgress)self.buildProgress(label,engineFraction); });
             NSString *command = [arguments componentsJoinedByString:@" "];
             TMCLog(log, "\n$ %s\n", command.UTF8String); fflush(log);
             BOOL objectStep=progress<compileSources.count;NSString *objectPath=objectStep?objects[progress]:nil;BOOL reused=objectStep&&TMCBuildRestoreObject(inputFingerprint,arguments,projectDirectory,build,objectPath,checkpointCache);
@@ -789,6 +805,7 @@ static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSStrin
             TMCLog(log, "\nexit=%d\n", status); fflush(log);
             NSUInteger step = results.count;
             [results addObject:@{@"command": command, @"exit": @(status), @"reusedCheckpoint":@(reused), @"stage":step < compileSources.count ? @"compile" : @"link", @"source":step < compileSources.count ? compileSources[step] : @"كل الأشياء"}];
+            if (status == 0) completedCommandWeight += step < compileSources.count ? commandWeights[step].doubleValue : linkWeight;
             [[NSJSONSerialization dataWithJSONObject:@{@"schema":@1,@"inputFingerprint":inputFingerprint?:@"unavailable",@"completedCommands":results,@"cancelRequested":@(self.cancelRequested)} options:NSJSONWritingPrettyPrinted error:nil] writeToFile:[build stringByAppendingPathComponent:@"checkpoint.json"] atomically:YES];
             if (status != 0) {
                 compileFailed = YES;
@@ -814,7 +831,7 @@ static BOOL TFFileContainsAny(NSString *path, NSArray<NSString *> *keys){NSStrin
                 report[name] = @{@"bytes": @(data.length), @"magic": @(header.magic), @"cputype": @(header.cputype), @"cpusubtype":@(header.cpusubtype), @"filetype": @(header.filetype)};
             }
         }
-        dispatch_async(dispatch_get_main_queue(), ^{ if(self.buildProgress)self.buildProgress(@"تغليف الحزمة",0.97); });
+        if (toolSuccess) dispatch_async(dispatch_get_main_queue(), ^{ if(self.buildProgress)self.buildProgress(@"تغليف الحزمة",0.95); });
             BOOL shouldPackage=[config[@"package"] boolValue];
         NSMutableArray *namedArtifacts=[NSMutableArray new],*packages=[NSMutableArray new],*variantReports=[NSMutableArray new];
         if(toolSuccess&&!shouldPackage){report[@"success"]=@YES;report[@"packageSkipped"]=@"بناء مكتبة الديناميكية مطلوب";[namedArtifacts addObject:dylibName];}

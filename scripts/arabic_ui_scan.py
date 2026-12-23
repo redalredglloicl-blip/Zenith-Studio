@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[1]
 
 ALLOWLIST = {
-    "Foundation", "UIKit", "SwiftUI", "Swift", "Dart", "JavaScript", "Objective-C",
+    "Foundation", "UIKit", "SwiftUI", "Swift", "JavaScript", "Objective-C",
     "CoreGraphics", "QuartzCore", "SceneKit", "Photos", "PhotosUI", "AVFoundation",
     "CoreLocation", "MapKit", "CoreData", "WebKit", "JavaScriptCore", "Metal",
     "MetalKit", "SpriteKit", "GameKit", "StoreKit", "UserNotifications",
@@ -19,7 +19,7 @@ ALLOWLIST = {
     "ImageIO", "Security", "SystemConfiguration", "Network", "Combine",
     "GitHub", "Git", "Gitee", "IPA", "SDK", "Clang", "LLD", "dylib", "deb",
     "iOS", "macOS", "Linux", "Linux", "API", "URL", "HTTP", "HTTPS",
-    "JSON", "UTF-8", "PNG", "JPEG", "Dart", "C++", "ObjC", "NSObject",
+    "JSON", "UTF-8", "PNG", "JPEG", "C++", "ObjC", "NSObject",
     "Keychain", "Contents", "Read and write", "Zenith", "Dylix",
 }
 

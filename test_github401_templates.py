@@ -17,10 +17,18 @@ class GitHub401TemplatesTest(unittest.TestCase):
  def test_templates_multi_file(self):
   ipa=read("App/IPAStudio.m")
   for marker in ["IPATemplateFiles","Sources/AppDelegate","Sources/ViewController","Sources/Models/Greeting","README.md","Resources/README.txt","IPAProject.json","Sources/main.mm","<vector>","<string>","<algorithm>","greetingText","ZenithGreetingText","UIApplicationMain"]: self.assertIn(marker,ipa)
-  for lang,main,greet in [("Swift","main.swift","Greeting.swift"),("Dart","main.dart","Greeting.dart"),("JavaScript","main.js","Greeting.js")]:
-   base=ROOT/"Resources/IPATemplates"/lang
-   self.assertTrue((base/"Sources"/main).exists(),lang);self.assertTrue((base/"Sources/Models"/greet).exists(),lang);self.assertTrue((base/"Resources/README.txt").exists(),lang)
-   self.assertIn("greetingText",(base/"Sources"/main).read_text(encoding="utf-8"))
+  # Swift: real SwiftUI @main + @StateObject counter template.
+  swift=ROOT/"Resources/IPATemplates"/"Swift"
+  self.assertIn("@main",(swift/"Sources/ZenithApp.swift").read_text(encoding="utf-8"))
+  self.assertIn("@StateObject",(swift/"Sources/ContentView.swift").read_text(encoding="utf-8"))
+  self.assertIn("ObservableObject",(swift/"Sources/Models/Counter.swift").read_text(encoding="utf-8"))
+  self.assertTrue((swift/"Resources/README.txt").exists())
+  # Dart is deleted entirely: no template, no UI entry.
+  self.assertFalse((ROOT/"Resources/IPATemplates"/"Dart").exists())
+  self.assertNotIn('"Dart"',ipa)
+  js=ROOT/"Resources/IPATemplates"/"JavaScript"
+  self.assertTrue((js/"Sources/main.js").exists());self.assertTrue((js/"Sources/Models/Greeting.js").exists())
+  self.assertIn("greetingText",(js/"Sources/main.js").read_text(encoding="utf-8"))
  def test_language_detection(self):
   for p in ["App/IPAStudio.m","App/main.m"]:
    s=read(p)
@@ -31,7 +39,7 @@ class GitHub401TemplatesTest(unittest.TestCase):
    for marker in ["currentFolder","createFile","createFolder","importFile","validEntryName","إنشاء ملف","إنشاء مجلد","استيراد"]: self.assertIn(marker,s,p)
  def test_tab_icons(self):
   s=read("App/Studio.m")
-  self.assertIn("CGSizeMake(28,28)",s);self.assertIn("ZenithFillPolygon",s);self.assertIn("CGRectMake(2.5,2.5,23,23)",s)
+  self.assertIn("CGSizeMake(28,28)",s);self.assertIn("ZenithFillPolygon",s);self.assertIn("CGRectMake(2,2,24,24)",s)
  def test_ipa_archive_import_prompt(self):
   s=read("App/IPAStudio.m")
   for marker in ['#import "ArchiveImport.h"',"isArchiveFileName","هل تريد فك ضغط الملف؟",'@"نعم"','@"لا"',"TMCExtractArchive","TMCExtractDebPackage","removeImportedArchiveCopy","collectExtractedConflictsFrom","mergeExtractedFrom","processImportedURLs","TMCArchivePassword"]: self.assertIn(marker,s,marker)
@@ -41,7 +49,7 @@ class GitHub401TemplatesTest(unittest.TestCase):
   ipa=read("App/IPAStudio.m")
   for marker in ["UIApplicationSceneManifest","UISceneDelegateClassName","UIWindowSceneSessionRoleApplication","UILaunchScreen","IPADetectSceneDelegateClass","IPAFallbackSceneDelegateSource","ZenithSceneSupport.m","Sources/SceneDelegate","configurationForConnectingSceneSession","initWithWindowScene"]: self.assertIn(marker,ipa,marker)
   self.assertNotIn("initWithFrame:UIScreen.mainScreen.bounds",ipa)
-  for path,marker in [("Resources/IPATemplates/ZenithIPAHost.m","ZenithSceneDelegate"),("Resources/IPATemplates/ZenithSwiftBridge.m","ZenithNativeSceneDelegate")]:
+  for path,marker in [("Resources/IPATemplates/ZenithIPAHost.m","ZenithSceneDelegate")]:
    s=read(path);self.assertIn(marker,s);self.assertIn("UIWindowSceneDelegate",s);self.assertIn("initWithWindowScene",s);self.assertNotIn("initWithFrame:UIScreen.mainScreen.bounds",s)
 
  def test_generated_ipa_sdk_default(self):
@@ -94,10 +102,10 @@ class GitHub401TemplatesTest(unittest.TestCase):
   patch=read("App/RemotePatch.m");header=read("App/RemotePatch.h")
   for marker in ["spychat-4f8d5-default-rtdb.firebaseio.com/zenithStudio/patch.json",
                  "ZSRemotePatchValidate","previous.json","current.json",
-                 "ZSRemotePatchSuppressedVersion","Checking for internal patch",
-                 "Downloading internal patch","Internal patch %ld applied",
+                 "ZSRemotePatchSuppressedVersion","Checking for internal updates",
+                 "Downloading internal updates","تم تطبيق التحديثات الداخلية %ld.",
                  "ZSRemotePatchCompilerFlag","ZSRemotePatchLinkerFlag",
-                 "generatedPlist","ZenithIPAHost.m","ZenithSwiftBridge.m"]:
+                 "generatedPlist","ZenithIPAHost.m"]:
    self.assertIn(marker,patch,marker)
   self.assertIn("cannot replace Zenith Studio's native executable",header)
   self.assertIn('[ZSRemotePatch start]',read("App/main.m"))

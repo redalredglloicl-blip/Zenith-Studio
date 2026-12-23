@@ -1,0 +1,22 @@
+Swift SDK index and download design
+-----------------------------------
+
+`iphoneos-27.3.json` in this folder is the SDK index from Appwright
+(https://github.com/blackpaw-studio/appwright, scripts/sdk-index/),
+copied unchanged. Its SHA-256 is pinned in App/ZSSwiftSDK.m and verified
+before every download. The range-fetch / pbzx / odc-cpio extraction
+design in App/ZSSwiftSDK.m is likewise derived from Appwright's SDK
+fetch implementation.
+
+Appwright is Copyright (C) 2026 Blackpaw Studio and is licensed under
+the GNU Affero General Public License version 3 (AGPL-3.0-only for the
+combined work; Blackpaw Studio's own source files additionally under
+AGPL-3.0-or-later). The full license text is bundled in
+Resources/ThirdPartyNotices/Appwright-AGPL-3.0.txt and Appwright's
+NOTICE in Resources/ThirdPartyNotices/Appwright-NOTICE.txt; both are
+shown in Settings → Acknowledgements. The corresponding source of
+Zenith Studio, including these files, is available with this project.
+
+The index contains no Apple SDK content. The SDK itself is downloaded
+by the user from Apple with their own Apple ID and is never shipped
+inside Zenith Studio.

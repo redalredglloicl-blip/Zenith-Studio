@@ -1,8 +1,8 @@
-# Swift IPA (Zenith subset)
+# Swift — Zenith Studio
 
-This project uses a documented build-time Swift subset transpiled to the
-JavaScriptCore host. It is not compiled by native `swiftc` unless a future
-iOS-compatible `Toolchains/Swift` bundle with `swift-frontend`, iPhoneOS
-modules, and runtime libraries is installed. SwiftUI, packages, concurrency,
-property wrappers, and unsupported syntax fail the build with a source
-location. See `docs/LANGUAGES.md`.
+مشروع Swift وSwiftUI حقيقي يُجمَّع داخل Zenith Studio.
+
+- نقطة الدخول: `Sources/ZenithApp.swift` مع `@main`.
+- الحالة: `@StateObject` مع `ObservableObject`.
+- غير مدعوم في الوقت الحالي: `@State` و`@Observable` و`#Preview` و`@Model` (تحتاج إضافات مترجم غير مضمّنة).
+- يلزم تنزيل iOS SDK من الإعدادات ← البناء ← Swift SDK بحساب Apple الخاص بك قبل أول بناء.

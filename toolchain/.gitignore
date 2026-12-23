@@ -1,0 +1,7 @@
+# Toolchain CI working area: cloned Swift/LLVM sources, build trees, dist
+# archives and logs. Produced in GitHub Actions; never committed.
+/work/
+*.tar.zst
+*.tar.zst.sha256
+*.tar.zst.part-*
+*.tar.zst.part-*.sha256

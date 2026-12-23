@@ -1,0 +1,47 @@
+LiveContainerSwift — prebuilt on-device Swift toolchain (ToolchainKit)
+----------------------------------------------------------------------
+
+Zenith Studio build 69 ships ToolchainKit.framework: an in-process
+swift-frontend + lld Mach-O linker (otc_frontend / otc_link) with a
+bundled clang ResourceDir. It is the prebuilt binary from
+LiveContainerSwift by ruri1208, release 5.0.0_beta:
+
+  https://github.com/ruri1208/LiveContainerSwift
+  https://github.com/ruri1208/LiveContainerSwift/releases/tag/5.0.0_beta
+
+LiveContainerSwift is licensed under the GNU Affero General Public
+License version 3 (AGPL-3.0); the full text is in
+Appwright-AGPL-3.0.txt in this folder. The corresponding source is
+available at the repository above. ToolchainKit itself derives from
+Appwright by Blackpaw Studio (AGPL-3.0; see Appwright-NOTICE.txt in
+this folder):
+
+  https://github.com/blackpaw-studio/appwright
+
+The Swift compiler and swift-syntax inside ToolchainKit are Apache-2.0
+(Swift-LICENSE.txt, swift-syntax-LICENSE.txt); LLVM/clang/lld are
+Apache-2.0 with LLVM Exceptions (llvm-LICENSE.txt, clang-LICENSE.txt,
+lld-LICENSE.txt); cmark-gfm is BSD-2-Clause / MIT parts
+(cmark-gfm-LICENSE.txt).
+
+What was stripped before shipping
+---------------------------------
+Only libToolchainKit.dylib and the clang builtin headers
+(ResourceDir/clang/**) from the pinned release assets are included;
+their URLs and SHA-256 pins are in dependencies.lock.json in the
+Zenith Studio source. The following parts of the upstream archives
+are NOT extracted and do NOT ship in Zenith Studio:
+
+  * Macro/ — Apple's closed macro plugins (including
+    libSwiftUIMacros.dylib). Without them, macro-dependent APIs such
+    as @State, @Observable, #Preview and @Model are out of scope for
+    build 69; templates use @StateObject instead.
+  * libclang_rt.ios_dynamic.dylib and ResourceDir/libclang_rt.ios.a
+    (compiler runtime of unknown provenance, likely Xcode's).
+
+No Apple SDK ships in the app either: the SDK is downloaded by the
+user from Apple with their own Apple ID (see SwiftSDK/NOTICE.txt).
+
+ToolchainKit requires iOS 17.0 or later. On iOS 15/16 Zenith Studio
+itself still runs, but Swift building reports ToolchainKit as
+unavailable.

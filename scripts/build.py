@@ -52,7 +52,9 @@ app.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(ROOT / 'LICENSE', app / 'LICENSE.txt')
 frameworks = app / 'Frameworks'
 frameworks.mkdir(exist_ok=True)
-names = ['ios_system', 'libLLVM', 'clang', 'lld'] + ([] if args.simulator else ['perl'])
+names = ['ios_system', 'libLLVM', 'clang', 'lld'] + ([] if args.simulator else ['perl', 'ToolchainKit'])
+if args.simulator:
+    print('WARNING: simulator build has no ToolchainKit; Swift builds are device-only in build 69.', flush=True)
 for name in names:
     bundle = pathlib.Path(os.environ.get('ZENITH_TOOLCHAIN_ROOT', str(ROOT))) / 'Vendor' / (name + '.xcframework')
     info = plistlib.loads((bundle / 'Info.plist').read_bytes())
@@ -62,6 +64,32 @@ for name in names:
     source = bundle / match['LibraryIdentifier'] / match['LibraryPath']
     dest = frameworks / source.name
     shutil.copytree(source, dest, dirs_exist_ok=True)
+if not args.simulator:
+    lock = json.loads((ROOT / 'dependencies.lock.json').read_text())
+    toolchain_assets = lock.get('toolchainKit', {}).get('assets', [])
+    if len(toolchain_assets) != 2 or any(
+            not a.get('url', '').startswith('https://')
+            or len(a.get('sha256', '')) != 64
+            or any(c not in '0123456789abcdef' for c in a['sha256'])
+            for a in toolchain_assets):
+        raise SystemExit('ToolchainKit assets are not pinned '
+                         '(dependencies.lock.json toolchainKit.assets needs two '
+                         'https URLs with SHA-256 pins). Fetch them with '
+                         'scripts/fetch_toolchain.py. Refusing to ship without Swift.')
+    toolchain_kit = frameworks / 'ToolchainKit.framework'
+    if not (toolchain_kit / 'ToolchainKit').is_file():
+        raise SystemExit('ToolchainKit.framework missing; run scripts/fetch_toolchain.py. '
+                         'Refusing to ship without Swift.')
+    if not (toolchain_kit / 'ResourceDir').is_dir():
+        raise SystemExit('ToolchainKit.framework/ResourceDir missing; the Swift frontend '
+                         'needs the bundled resource dir. Refusing to ship without Swift.')
+    for path in toolchain_kit.rglob('*'):
+        lowered = path.name.lower()
+        if (lowered.startswith('libclang_rt') or 'plugin' in lowered
+                or lowered.endswith('.sdk')
+                or 'macro' in [part.lower() for part in path.relative_to(toolchain_kit).parts]):
+            raise SystemExit('ToolchainKit must not ship libclang_rt, macro plugins or an '
+                             'Apple SDK: ' + str(path))
 commands = {name: [f'{framework}.framework/{framework}', 'main', '', 'no']
             for name, framework in [('clang', 'clang'), ('ld64.lld', 'lld')]}
 (app / 'commands.plist').write_bytes(plistlib.dumps(commands))
@@ -94,7 +122,7 @@ resource_headers = ROOT / 'Resources/ClangInclude'
 shutil.copytree(resource_headers, app / 'ClangInclude', dirs_exist_ok=True)
 perl_config = (ROOT / 'Resources/Perl/Config.pm').read_text()
 assert '$^V eq 5.34.0' in perl_config and "dlsrc => 'dl_none.xs'" in perl_config, 'Expected iOS Perl 5.34.0 modules'
-resources = ['CompatibilityRules', 'ThirdPartyNotices', 'Editor', 'IPATemplates', 'GitDiff', 'logos', 'Include', 'Perl', 'SampleProject', 'SampleObjectiveC', 'SampleMultiProject', 'FLEXProject', 'VendorFrameworks', 'Terminal']
+resources = ['CompatibilityRules', 'ThirdPartyNotices', 'Editor', 'IPATemplates', 'GitDiff', 'logos', 'Include', 'Perl', 'SampleProject', 'SampleObjectiveC', 'SampleMultiProject', 'FLEXProject', 'VendorFrameworks', 'Terminal', 'SwiftSDK']
 if args.simulator:
     resources.append('SampleLogosGenerated')
     resources.append('SampleMultiObjectiveC')
@@ -131,7 +159,7 @@ info = {
     'CFBundleExecutable': 'ZenithStudio', 'CFBundleIdentifier': args.bundle_id,
     'CFBundleName': 'Zenith Studio', 'CFBundleDisplayName': 'Zenith Studio',
     'CFBundleDevelopmentRegion': 'ar', 'CFBundleLocalizations': ['ar', 'en'],
-    'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.1.4', 'CFBundleVersion': '284',
+    'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.1.5', 'CFBundleVersion': '285',
     'CFBundleDocumentTypes': [{'CFBundleTypeName':'Zenith Studio Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
     'CFBundleURLTypes': [{'CFBundleURLName':'Zenith Studio Incoming','CFBundleURLSchemes':['zenithstudio']}],
     'UIApplicationSceneManifest': {
@@ -211,12 +239,12 @@ if not any(swift_platform in pathlib.PurePath(path).parts for path in swift_lib_
 print('Swift runtime library paths: ' + ', '.join(swift_lib_paths), flush=True)
 cmd = ['xcrun', '--sdk', sdk, 'clang', '-arch', arch, '-isysroot', sysroot,
        '-mios-simulator-version-min=15.0' if args.simulator else '-miphoneos-version-min=15.0',
-       '-fobjc-arc', '-fmodules', '-framework', 'Network', '-framework', 'CoreImage', '-I' + str(ROOT / 'Vendor/libgit2/include'), '-weak_framework', 'BackgroundTasks', '-weak_framework', 'ActivityKit', '-weak_framework', 'WidgetKit', '-framework', 'AVFoundation', '-framework', 'UserNotifications', '-framework', 'AuthenticationServices', '-framework', 'Security', '-framework', 'CoreFoundation', '-liconv', '-framework', 'UIKit', '-framework', 'CoreGraphics', '-framework', 'QuartzCore', '-framework', 'Foundation', '-framework', 'UniformTypeIdentifiers', '-framework', 'WebKit', '-framework', 'JavaScriptCore', '-larchive',
+       '-fobjc-arc', '-fmodules', '-framework', 'Network', '-framework', 'CoreImage', '-I' + str(ROOT / 'Vendor/libgit2/include'), '-weak_framework', 'BackgroundTasks', '-weak_framework', 'ActivityKit', '-weak_framework', 'WidgetKit', '-framework', 'AVFoundation', '-framework', 'UserNotifications', '-framework', 'AuthenticationServices', '-framework', 'Security', '-framework', 'CoreFoundation', '-liconv', '-framework', 'UIKit', '-framework', 'CoreGraphics', '-framework', 'QuartzCore', '-framework', 'Foundation', '-framework', 'UniformTypeIdentifiers', '-framework', 'WebKit', '-framework', 'JavaScriptCore', '-framework', 'Compression', '-larchive',
        '-F' + str(frameworks), '-framework', 'ios_system',
        '-Wl,-needed_framework,libLLVM',
        # /usr/lib/swift: the Swift manager object links @rpath/libswift*.dylib;
        # without this rpath dyld kills the app before main() on launch.
-       '-Wl,-rpath,@executable_path/Frameworks', '-Wl,-rpath,/usr/lib/swift', str(ROOT / 'App/main.m'), str(ROOT / 'App/Build/TMCBuildCheckpoint.m'), str(ROOT / 'App/Build/TFScreenAwake.m'), str(ROOT / 'App/Build/ZSBuildBackground.m'), str(ROOT / 'App/RuntimeDiagnostics.m'), str(ROOT / 'App/ArchiveImport.m'), str(ROOT / 'App/TheosMakefile.m'), str(ROOT / 'App/DebPackage.m'), str(ROOT / 'App/OutputNaming.m'), str(ROOT / 'App/CompatibilityRepair.m'), str(ROOT / 'App/Studio.m'), str(ROOT / 'App/StudioLanguage.m'), str(ROOT / 'App/RemotePatch.m'), str(ROOT / 'App/IPAStudio.m'), str(ROOT / 'App/IPATools.m'), str(ROOT / 'App/IPAProEditor.m'), str(ROOT / 'App/ProjectSafety.m'), str(ROOT / 'App/ProjectTrash.m'), str(ROOT / 'App/GlassSupport.m'), str(ROOT / 'App/GitService.m'), str(ROOT / 'App/GitUI.m'), str(ROOT / 'App/GitHubRepositories.m'), str(ROOT / 'App/GitPATGuide.m'), str(ROOT / 'App/LinkSupport.m'), str(ROOT / 'App/GitAutomation.m'), str(ROOT / 'App/GitDiffView.m'), str(gitlib), str(ROOT / 'Vendor/MBProgressHUD/MBProgressHUD.m'), str(activity_object), '-o', str(app / 'ZenithStudio')]
+       '-Wl,-rpath,@executable_path/Frameworks', '-Wl,-rpath,/usr/lib/swift', str(ROOT / 'App/main.m'), str(ROOT / 'App/Build/TMCBuildCheckpoint.m'), str(ROOT / 'App/Build/TFScreenAwake.m'), str(ROOT / 'App/Build/ZSBuildBackground.m'), str(ROOT / 'App/RuntimeDiagnostics.m'), str(ROOT / 'App/ArchiveImport.m'), str(ROOT / 'App/TheosMakefile.m'), str(ROOT / 'App/DebPackage.m'), str(ROOT / 'App/OutputNaming.m'), str(ROOT / 'App/CompatibilityRepair.m'), str(ROOT / 'App/Studio.m'), str(ROOT / 'App/StudioLanguage.m'), str(ROOT / 'App/RemotePatch.m'), str(ROOT / 'App/IPAStudio.m'), str(ROOT / 'App/ZSSwiftSDK.m'), str(ROOT / 'App/IPATools.m'), str(ROOT / 'App/IPAProEditor.m'), str(ROOT / 'App/ProjectSafety.m'), str(ROOT / 'App/ProjectTrash.m'), str(ROOT / 'App/GlassSupport.m'), str(ROOT / 'App/GitService.m'), str(ROOT / 'App/GitUI.m'), str(ROOT / 'App/GitHubRepositories.m'), str(ROOT / 'App/GitPATGuide.m'), str(ROOT / 'App/LinkSupport.m'), str(ROOT / 'App/GitAutomation.m'), str(ROOT / 'App/GitDiffView.m'), str(gitlib), str(ROOT / 'Vendor/MBProgressHUD/MBProgressHUD.m'), str(activity_object), '-o', str(app / 'ZenithStudio')]
 for swift_lib_path in swift_lib_paths:
     # Search path only: these are build-machine toolchain/SDK directories.
     # The Swift runtime itself ships in /usr/lib/swift on device, so no
@@ -248,12 +276,6 @@ if ish_enabled:
 else:
     cmd.append('-DDYLIX_HAS_ISH=0')
 application_sources = [
-    'App/ZSCertificate.m',
-    'App/ZSCertificateUI.m',
-    'App/ZSSigningCore.c',
-    'App/ZSSigner.m',
-    'App/ZSPreview.m',
-    'App/ZSInstall.m',
     'App/Terminal/Analysis/Binary/ZSTerminalBinary.m',
     'App/Terminal/Analysis/ClassDump/ZSTerminalClassDump.m',
     'App/Terminal/Analysis/ClassDump/ZSTerminalClassDumpExecution.m',
@@ -319,7 +341,7 @@ share.mkdir(parents=True, exist_ok=True)
 share_info = {
  'CFBundleExecutable':'ZenithStudioShare','CFBundleIdentifier':args.bundle_id + '.share',
  'CFBundleName':'Zenith Studio','CFBundleDisplayName':'Zenith Studio','CFBundlePackageType':'XPC!',
- 'CFBundleShortVersionString':'1.1.4','CFBundleVersion':info['CFBundleVersion'],
+ 'CFBundleShortVersionString':'1.1.5','CFBundleVersion':info['CFBundleVersion'],
  'MinimumOSVersion':'15.0','UIDeviceFamily':[1,2],
  'CFBundleSupportedPlatforms':info['CFBundleSupportedPlatforms'],
  'DTSDKName':info['DTSDKName'],'DTPlatformVersion':info['DTPlatformVersion'],
@@ -347,7 +369,7 @@ activity_ext.mkdir(parents=True, exist_ok=True)
 activity_info = {
  'CFBundleExecutable':'ZenithStudioLiveActivity','CFBundleIdentifier':args.bundle_id + '.activity',
  'CFBundleName':'Zenith Studio','CFBundleDisplayName':'Zenith Studio','CFBundlePackageType':'XPC!',
- 'CFBundleShortVersionString':'1.1.4','CFBundleVersion':info['CFBundleVersion'],
+ 'CFBundleShortVersionString':'1.1.5','CFBundleVersion':info['CFBundleVersion'],
  'MinimumOSVersion':'16.1','UIDeviceFamily':[1,2],
  'CFBundleSupportedPlatforms':info['CFBundleSupportedPlatforms'],
  'DTSDKName':info['DTSDKName'],'DTPlatformVersion':info['DTPlatformVersion'],

@@ -14,7 +14,7 @@ place.
 
 - Arabic/English translation overrides.
 - New-project template files for `objc`, `objcxx`, `c`, `cpp`, `swift`,
-  `dart`, and `javascript`. `{{DISPLAY_NAME}}` and `{{PROJECT_TYPE}}` are
+  and `javascript`. `{{DISPLAY_NAME}}` and `{{PROJECT_TYPE}}` are
   replaced when a project is created.
 - Generated-app host assets: `ZenithIPAHost.m`, `ZenithSwiftBridge.h`, and
   `ZenithSwiftBridge.m`. These are data in Studio and are compiled only into

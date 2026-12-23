@@ -5,11 +5,8 @@
 #import "IPAProEditor.h"
 #import "Studio.h"
 #import "StudioLanguage.h"
-#import "ZSCertificate.h"
-#import "ZSSigner.h"
-#import "ZSPreview.h"
-#import "ZSInstall.h"
 #import "RemotePatch.h"
+#import "ZSSwiftSDK.h"
 #import "Build/ZSBuildBackground.h"
 #import <PhotosUI/PhotosUI.h>
 #import <AuthenticationServices/AuthenticationServices.h>
@@ -23,12 +20,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <spawn.h>
-#include <sys/wait.h>
 #include <unistd.h>
 #include <errno.h>
 
-extern char **environ;
 
 static NSString *IPAProjectsRoot(void) {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -104,121 +98,11 @@ static BOOL IPAIsNativeSourceExtension(NSString *extension) {
 static NSString *IPATemplatePath(NSString *language, NSString *file) {
     return [[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"IPATemplates"] stringByAppendingPathComponent:[language stringByAppendingPathComponent:file]];
 }
-static BOOL IPASwiftFrontendTargetsIPhoneOS(NSString *path) {
-    NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
-    if (data.length < sizeof(struct mach_header_64)) return NO;
-    const uint8_t *bytes = data.bytes;
-    struct mach_header_64 header;
-    memcpy(&header, bytes, sizeof(header));
-    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 || header.filetype != MH_EXECUTE) return NO;
-    NSUInteger offset = sizeof(header);
-    BOOL targetsIOS = NO;
-    for (uint32_t index = 0; index < header.ncmds; index++) {
-        if (offset > data.length || data.length - offset < sizeof(struct load_command)) return NO;
-        struct load_command command;
-        memcpy(&command, bytes + offset, sizeof(command));
-        if (command.cmdsize < sizeof(command) || command.cmdsize > data.length - offset) return NO;
-        if (command.cmd == LC_BUILD_VERSION && command.cmdsize >= sizeof(struct build_version_command)) {
-            struct build_version_command build;
-            memcpy(&build, bytes + offset, sizeof(build));
-            targetsIOS = build.platform == PLATFORM_IOS;
-        } else if (command.cmd == LC_VERSION_MIN_IPHONEOS) {
-            targetsIOS = YES;
-        }
-        offset += command.cmdsize;
-    }
-    return targetsIOS;
-}
-static NSString *IPASwiftFrontendPath(void) {
-    NSString *path=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Toolchains/Swift/usr/bin/swift-frontend"];
-    NSString *modules=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Toolchains/Swift/usr/lib/swift/iphoneos"];
-    NSString *core=[modules stringByAppendingPathComponent:@"libswiftCore.dylib"];
-    NSString *swiftModule=[modules stringByAppendingPathComponent:@"Swift.swiftmodule/arm64-apple-ios.swiftmodule"];
-    NSString *swiftInterface=[modules stringByAppendingPathComponent:@"Swift.swiftmodule/arm64-apple-ios.swiftinterface"];
-    NSDictionary *attributes=[NSFileManager.defaultManager attributesOfItemAtPath:core error:nil];
-    BOOL hasModules=[NSFileManager.defaultManager fileExistsAtPath:swiftModule] || [NSFileManager.defaultManager fileExistsAtPath:swiftInterface];
-    return [NSFileManager.defaultManager isExecutableFileAtPath:path] &&
-        IPASwiftFrontendTargetsIPhoneOS(path) &&
-        hasModules &&
-        [attributes[NSFileType] isEqualToString:NSFileTypeRegular] ? path : nil;
-}
-static NSString *IPASwiftRuntimePath(void) {
-    return [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Toolchains/Swift/usr/lib/swift/iphoneos"];
-}
-static int IPARunBundledTool(NSString *executable, NSArray<NSString *> *arguments, NSString **output) {
-    int pipeFD[2];
-    if (pipe(pipeFD)!=0) { if(output)*output=[NSString stringWithFormat:@"تعذر إنشاء قناة سجل Swift: %d",errno]; return 127; }
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_adddup2(&actions,pipeFD[1],STDOUT_FILENO);
-    posix_spawn_file_actions_adddup2(&actions,pipeFD[1],STDERR_FILENO);
-    posix_spawn_file_actions_addclose(&actions,pipeFD[0]);
-    posix_spawn_file_actions_addclose(&actions,pipeFD[1]);
-    NSMutableArray<NSString *> *argvStrings=[NSMutableArray arrayWithObject:executable];
-    [argvStrings addObjectsFromArray:arguments];
-    char **argv=calloc(argvStrings.count+1,sizeof(char *));
-    for(NSUInteger i=0;i<argvStrings.count;i++)argv[i]=(char *)argvStrings[i].UTF8String;
-    pid_t pid=0;
-    int spawnError=posix_spawn(&pid,executable.fileSystemRepresentation,&actions,NULL,argv,environ);
-    posix_spawn_file_actions_destroy(&actions);
-    free(argv);
-    close(pipeFD[1]);
-    if(spawnError!=0){close(pipeFD[0]);if(output)*output=[NSString stringWithFormat:@"تعذر تشغيل swift-frontend: %d",spawnError];return 127;}
-    NSMutableData *captured=[NSMutableData data];
-    uint8_t buffer[8192];
-    ssize_t count=0;
-    while((count=read(pipeFD[0],buffer,sizeof(buffer)))>0){if(captured.length<4*1024*1024)[captured appendBytes:buffer length:MIN((NSUInteger)count,4*1024*1024-captured.length)];}
-    close(pipeFD[0]);
-    int status=0;
-    while(waitpid(pid,&status,0)<0&&errno==EINTR){}
-    if(output)*output=[[NSString alloc]initWithData:captured encoding:NSUTF8StringEncoding]?:@"تعذر فك ترميز سجل swift-frontend.";
-    return WIFEXITED(status)?WEXITSTATUS(status):128;
-}
-static NSString *IPATranspileSource(NSString *source, NSString *language, NSString *file, BOOL entryPoint, NSString **errorMessage) {
-    NSString *transpilerPath = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Editor/zenith-transpile.js"];
-    NSError *readError = nil;
-    NSString *transpiler = [NSString stringWithContentsOfFile:transpilerPath encoding:NSUTF8StringEncoding error:&readError];
-    if (!transpiler) {
-        *errorMessage = [NSString stringWithFormat:@"تعذر تحميل مترجم Zenith: %@", readError.localizedDescription ?: @"ملف المترجم غير موجود."];
-        return nil;
-    }
-    JSContext *context = [JSContext new];
-    __block NSString *runtimeError = nil;
-    context.exceptionHandler = ^(JSContext *context, JSValue *exception) { runtimeError = exception.toString ?: @"خطأ JavaScript غير معروف"; };
-    [context evaluateScript:transpiler withSourceURL:[NSURL fileURLWithPath:transpilerPath]];
-    JSValue *result = [context[@"ZenithTranspile"] callWithArguments:@[source, language, file, @(entryPoint)]];
-    JSValue *transpileError = result[@"error"];
-    NSString *message = transpileError.isUndefined || transpileError.isNull ? @"" : transpileError.toString;
-    if (runtimeError.length || !result || message.length) {
-        *errorMessage = message.length ? message : [NSString stringWithFormat:@"%@: تعذر تحويل المصدر: %@", file, runtimeError ?: @"خطأ غير معروف"];
-        return nil;
-    }
-    NSString *code = result[@"code"].toString;
-    if (!code) {
-        *errorMessage = [NSString stringWithFormat:@"%@: لم ينتج المترجم JavaScript صالحاً.", file];
-        return nil;
-    }
-    JSContext *syntaxContext=[JSContext new];
-    __block NSString *syntaxError=nil;
-    __block NSUInteger syntaxLine=0;
-    syntaxContext.exceptionHandler=^(__unused JSContext *context,JSValue *exception){
-        syntaxError=exception.toString ?: @"خطأ صياغة غير معروف";
-        JSValue *line=exception[@"line"];
-        if (!line.isUndefined && !line.isNull) syntaxLine=line.toUInt32;
-    };
-    JSValue *compiled=[syntaxContext[@"Function"] constructWithArguments:@[code]];
-    if (syntaxError.length || !compiled || compiled.isUndefined) {
-        NSString *location=syntaxLine?[NSString stringWithFormat:@"%@:%lu",file,(unsigned long)syntaxLine]:file;
-        *errorMessage=[NSString stringWithFormat:@"%@: تعذر تحقق JavaScript بعد التحويل: %@",location,syntaxError ?: @"تعليمة غير صالحة."];
-        return nil;
-    }
-    return code;
-}
 static BOOL IPACopyTree(NSString *sourceRoot, NSString *destinationRoot, BOOL projectRoot, NSString *executableName, NSString **errorMessage) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:sourceRoot];
     NSString *relative = nil;
-    NSSet *sourceExtensions = [NSSet setWithArray:@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"h", @"hh", @"hpp", @"swift", @"dart"]];
+    NSSet *sourceExtensions = [NSSet setWithArray:@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"h", @"hh", @"hpp", @"swift"]];
     while ((relative = [enumerator nextObject])) {
         NSString *first = relative.pathComponents.firstObject.lowercaseString;
         if (projectRoot && (([@[@"output", @".ipa-build", @".git", @"resources", @"keyboard"] containsObject:first] || [relative.pathComponents.firstObject isEqual:@"لوحة مفاتيح"]) || [first hasPrefix:@"."])) {
@@ -343,6 +227,14 @@ static NSArray<NSString *> *IPAAutoDetectFrameworks(NSArray<NSString *> *sources
             name=IPANormalizeFrameworkName(name);
             if([known containsObject:name])[detected addObject:name];
         }];
+        // Swift: `import X` (also @testable import / import struct X.Y).
+        if ([source.pathExtension.lowercaseString isEqual:@"swift"]) {
+            NSRegularExpression *swiftImports = [NSRegularExpression regularExpressionWithPattern:@"(?m)^\\s*(?:@\\w+\\s+)?import\\s+(?:(?:struct|class|enum|protocol|typealias|func|var|let)\\s+)?([A-Za-z_]\\w*)" options:0 error:nil];
+            [swiftImports enumerateMatchesInString:text options:0 range:NSMakeRange(0,text.length) usingBlock:^(NSTextCheckingResult *match, NSMatchingFlags flags, BOOL *stop) {
+                NSString *name=IPANormalizeFrameworkName([text substringWithRange:[match rangeAtIndex:1]]);
+                if([known containsObject:name])[detected addObject:name];
+            }];
+        }
         NSRegularExpression *includeImports = [NSRegularExpression regularExpressionWithPattern:@"(?:#include\\s*<([^>/]+)(?:/[^>]*)?>)" options:0 error:nil];
         [includeImports enumerateMatchesInString:text options:0 range:NSMakeRange(0,text.length) usingBlock:^(NSTextCheckingResult *match, NSMatchingFlags flags, BOOL *stop) {
             NSString *name=[[text substringWithRange:[match rangeAtIndex:1]] componentsSeparatedByString:@"/"].firstObject;
@@ -703,12 +595,7 @@ static BOOL IPAConvertLegacyFixupsToChained(NSString *path, NSString **errorMess
     uint8_t *bytes = data.mutableBytes;
     struct mach_header_64 header;
     memcpy(&header, bytes, sizeof(header));
-    // Preview builds link the project as MH_DYLIB; the chained-fixups
-    // conversion (DYLD_CHAINED_PTR_64_OFFSET) and signature-space
-    // reservation are filetype-agnostic, so accept both explicitly.
-    // arm64 + magic are still verified; anything else is rejected.
-    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 ||
-        (header.filetype != MH_EXECUTE && header.filetype != MH_DYLIB)) {
+    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 || header.filetype != MH_EXECUTE) {
         if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج ليس تطبيق arm64 صالحاً.";
         return NO;
     }
@@ -1051,12 +938,7 @@ static BOOL IPAReserveCodeSignatureSpace(NSString *path, NSString **errorMessage
     uint8_t *bytes = data.mutableBytes;
     struct mach_header_64 header;
     memcpy(&header, bytes, sizeof(header));
-    // Preview builds link the project as MH_DYLIB; the chained-fixups
-    // conversion (DYLD_CHAINED_PTR_64_OFFSET) and signature-space
-    // reservation are filetype-agnostic, so accept both explicitly.
-    // arm64 + magic are still verified; anything else is rejected.
-    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 ||
-        (header.filetype != MH_EXECUTE && header.filetype != MH_DYLIB)) {
+    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 || header.filetype != MH_EXECUTE) {
         if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج ليس تطبيق arm64 صالحاً.";
         return NO;
     }
@@ -1586,6 +1468,7 @@ static BOOL IPABuildKeyboardExtension(NSString *projectPath, NSString *buildDir,
             *errorMessage = [NSString stringWithFormat:@"فشل تجميع ملف لوحة المفاتيح %@. راجع سجل البناء.", source.lastPathComponent];
             return NO;
         }
+        if (progress) progress([NSString stringWithFormat:@"تجميع لوحة المفاتيح %lu/%lu", (unsigned long)(index + 1), (unsigned long)sources.count], 0.90 + 0.03 * ((double)(index + 1) / MAX(1, (double)sources.count)));
         [objects addObject:object];
     }
     // Link as an app extension: _NSExtensionMain entry, ad-hoc signed by
@@ -1742,8 +1625,13 @@ else if([type isEqualToString:@"c"]||[type isEqualToString:@"cpp"]){BOOL cpp=[ty
 
 if(cpp){files[@"Sources/Models/Greeting.hpp"]=@"#pragma once\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nconst char *ZenithGreetingText(void);\n#ifdef __cplusplus\n}\n#endif\n";files[@"Sources/main.cpp"]=@"#include \"Models/Greeting.hpp\"\n#include <algorithm>\n#include <string>\n#include <vector>\nconst char *ZenithGreetingText(void){static std::string text;std::vector<std::string> words={\"Zenith\",\"Studio\"};std::sort(words.begin(),words.end());text=words[0]+\" \"+words[1];return text.c_str();}\n";}else{files[@"Sources/Models/Greeting.h"]=@"#pragma once\nconst char *ZenithGreetingText(void);\n";files[@"Sources/main.c"]=@"#include \"Models/Greeting.h\"\nconst char *ZenithGreetingText(void){return \"Zenith Studio\";}\n";}}
 
-else if([type isEqualToString:@"swift"]){files[@"Sources/Models/Greeting.swift"]=@"func greetingText() -> String { return \"Zenith Studio\" }\n";files[@"Sources/main.swift"]=@"// Zenith Swift subset, transpiled to JavaScriptCore; this is not native swiftc.\nvar count: Int = 0\nlet countLabel = Zenith.label(greetingText())\nfunc increment() { count += 1; Zenith.setLabel(countLabel, text: \"العدد: \(count)\") }\nZenith.setTitle(\"Zenith - Swift\")\nZenith.button(\"زيادة العدد\", action: increment)\n";}
-else if([type isEqualToString:@"dart"]){files[@"Sources/Models/Greeting.dart"]=@"String greetingText() { return \"Zenith Studio\"; }\n";files[@"Sources/main.dart"]=@"// Zenith Dart subset, transpiled to JavaScriptCore; this is not Flutter/pub/AOT.\nvar count = 0;\nfinal countLabel = Zenith.label(greetingText());\nvoid increment() { count += 1; Zenith.setLabel(countLabel, \"العدد: $count\"); }\nvoid main() { Zenith.setTitle(\"Zenith - Dart\"); Zenith.button(\"زيادة العدد\", increment); }\n";}
+else if([type isEqualToString:@"swift"]){
+// Synced with Resources/IPATemplates/Swift on disk (same contents).
+files[@"Sources/Models/Counter.swift"]=@"import Foundation\n\nfinal class Counter: ObservableObject {\n    @Published var count = 0\n}\n";
+files[@"Sources/ContentView.swift"]=@"import SwiftUI\n\nstruct ContentView: View {\n    @StateObject private var counter = Counter()\n\n    var body: some View {\n        VStack(spacing: 16) {\n            Text(\"العدد: \\(counter.count)\")\n                .font(.largeTitle)\n            Button(\"زيادة العدد\") {\n                counter.count += 1\n            }\n        }\n        .padding()\n    }\n}\n";
+files[@"Sources/ZenithApp.swift"]=@"import SwiftUI\n\n@main\nstruct ZenithApp: App {\n    var body: some Scene {\n        WindowGroup {\n            ContentView()\n        }\n    }\n}\n";
+files[@"README.md"]=@"# Swift — Zenith Studio\n\nمشروع Swift وSwiftUI حقيقي يُجمَّع داخل Zenith Studio.\n\n- نقطة الدخول: `Sources/ZenithApp.swift` مع `@main`.\n- الحالة: `@StateObject` مع `ObservableObject`.\n- غير مدعوم في الوقت الحالي: `@State` و`@Observable` و`#Preview` و`@Model` (تحتاج إضافات مترجم غير مضمّنة).\n- يلزم تنزيل iOS SDK من الإعدادات ← البناء ← Swift SDK بحساب Apple الخاص بك قبل أول بناء.\n";
+}
 else if([type isEqualToString:@"javascript"]){files[@"Sources/Models/Greeting.js"]=@"function greetingText() { return \"Zenith Studio\"; }\n";files[@"Sources/main.js"]=@"// JavaScriptCore app. See LANGUAGES.md for the native Zenith bridge.\nZenith.setTitle(\"Zenith\");\nvar count = 0;\nvar countLabel = Zenith.label(greetingText());\nZenith.button(\"زيادة العدد\", function () { count += 1; Zenith.setLabel(countLabel, \"العدد: \" + count); });\n";}
 [files addEntriesFromDictionary:[ZSRemotePatch templateFilesForType:type displayName:displayName]];
 return files;}
@@ -1759,82 +1647,35 @@ static BOOL IPACreateProject(NSString *name, NSString *projectType, BOOL keyboar
     if ([fm fileExistsAtPath:path]) { *errorMessage = @"يوجد مشروع IPA بهذا الاسم. اختر اسماً آخر."; return NO; }
     NSError *error = nil;
     if (![fm createDirectoryAtPath:[path stringByAppendingPathComponent:@"Resources"] withIntermediateDirectories:YES attributes:nil error:&error]) { *errorMessage = error.localizedDescription; return NO; }
-    NSDictionary *config = @{@"displayName": name, @"bundleID": @"com.example.myapp", @"version": @"1.0", @"build": @"1", @"minimumIOS": @"15.0", @"sdkVersion": @"16.4", @"frameworks": @"", @"libraries": @"", @"projectType": projectType ?: @"objc", @"keyboardName": name, @"keyboardRequestsOpenAccess": @NO, @"keyboardPrimaryLanguage": @"ar"};
+    NSDictionary *config = @{@"displayName": name, @"bundleID": @"com.example.myapp", @"version": @"1.0", @"build": @"1", @"minimumIOS": @"15.0", @"sdkVersion": [projectType isEqual:@"swift"] ? @"27.3" : @"16.4", @"frameworks": @"", @"libraries": @"", @"projectType": projectType ?: @"objc", @"keyboardName": name, @"keyboardRequestsOpenAccess": @NO, @"keyboardPrimaryLanguage": @"ar"};
     if (!IPAWriteConfig(path, config, &error)) { *errorMessage = error.localizedDescription; return NO; }
     if(!IPATemplateFiles(projectType,name).count){*errorMessage=@"نوع مشروع غير مدعوم.";return NO;} if(!IPAWriteTemplateFiles(path,IPATemplateFiles(projectType,name),errorMessage))return NO; if(keyboardEnabled){ if(!IPAEnsureKeyboardTemplate(path,errorMessage))return NO; if(!IPAWriteTemplateFiles(path,@{@"Sources/ViewController.m":IPAKeyboardHostViewControllerSource()},errorMessage))return NO; } *createdPath = path; return YES;
 }
-
-// Preview entry point compiled into the preview dylib. It instantiates
-// the project's own delegates/root view controller so the preview shows
-// the project's real UI inside Studio's preview window.
-static NSString *IPAPreviewEntrySource(NSArray<NSString *> *sources, NSString *sceneDelegateClass) {
-    NSString *appDelegateClass = nil;
-    NSRegularExpression *appRegex = [NSRegularExpression
-        regularExpressionWithPattern:@"@interface\\s+([A-Za-z_]\\w*)\\s*:[^;{]*UIApplicationDelegate"
-                             options:0 error:nil];
-    for (NSString *source in sources) {
-        NSString *text = [NSString stringWithContentsOfFile:source encoding:NSUTF8StringEncoding error:nil] ?: @"";
-        NSTextCheckingResult *match = [appRegex firstMatchInString:text options:0 range:NSMakeRange(0, text.length)];
-        if (match) { appDelegateClass = [text substringWithRange:[match rangeAtIndex:1]]; break; }
-    }
-    return [NSString stringWithFormat:
-        @"#import <UIKit/UIKit.h>\n"
-        @"static id ZSPreviewRetainedDelegate;\n"
-        @"static UIWindow *ZSPreviewRetainedWindow;\n"
-        @"UIViewController *ZSPreviewCreateRootViewController(UIWindowScene *scene) {\n"
-        @"    Class sceneClass = NSClassFromString(@\"%@\");\n"
-        @"    if (sceneClass && scene) {\n"
-        @"        id delegate = [sceneClass new];\n"
-        @"        ZSPreviewRetainedDelegate = delegate;\n"
-        @"        UIWindow *window = [[UIWindow alloc] initWithWindowScene:scene];\n"
-        @"        ZSPreviewRetainedWindow = window;\n"
-        @"        if ([delegate respondsToSelector:@selector(setWindow:)]) [delegate setWindow:window];\n"
-        @"        if ([delegate respondsToSelector:@selector(scene:willConnectToSession:options:)])\n"
-        @"            [delegate scene:scene willConnectToSession:nil options:nil];\n"
-        @"        if (window.rootViewController) return window.rootViewController;\n"
-        @"        if ([delegate respondsToSelector:@selector(window)]) {\n"
-        @"            UIWindow *delegateWindow = [delegate window];\n"
-        @"            if (delegateWindow.rootViewController) return delegateWindow.rootViewController;\n"
-        @"        }\n"
-        @"    }\n"
-        @"    Class appClass = NSClassFromString(@\"%@\");\n"
-        @"    if (appClass) {\n"
-        @"        id delegate = [appClass new];\n"
-        @"        ZSPreviewRetainedDelegate = delegate;\n"
-        @"        if ([delegate respondsToSelector:@selector(application:didFinishLaunchingWithOptions:)])\n"
-        @"            [delegate application:UIApplication.sharedApplication didFinishLaunchingWithOptions:@{}];\n"
-        @"        if ([delegate respondsToSelector:@selector(window)]) {\n"
-        @"            UIWindow *window = [delegate window];\n"
-        @"            ZSPreviewRetainedWindow = window;\n"
-        @"            if (window.rootViewController) return window.rootViewController;\n"
-        @"        }\n"
-        @"    }\n"
-        @"    for (NSString *name in @[@\"ViewController\", @\"MainViewController\", @\"RootViewController\", @\"HomeViewController\"]) {\n"
-        @"        Class cls = NSClassFromString(name);\n"
-        @"        if (cls && [cls isSubclassOfClass:UIViewController.class]) return [cls new];\n"
-        @"    }\n"
-        @"    return nil;\n"
-        @"}\n",
-        sceneDelegateClass ?: @"", appDelegateClass ?: @""];
-}
-
 typedef void (^IPALogBlock)(NSString *line);
 typedef void (^IPAProgressBlock)(NSString *stage, double fraction);
-static BOOL IPABuildProjectMode(NSString *projectPath, IPALogBlock log, IPAProgressBlock progress, NSString **outputIPA, NSString **errorMessage, NSInteger mode) {
+static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressBlock progress, NSString **outputIPA, NSString **errorMessage) {
     if (progress) progress(@"تجهيز ملفات المشروع", 0.02);
     NSDictionary *config = IPAReadConfig(projectPath);
     NSString *projectType = IPAConfigString(config, @"projectType", @"objc");
-    if ([@[@"swift",@"dart"] containsObject:projectType]) { *errorMessage = @"هذه اللغة البرمجية غير مدعومة بشكل كامل في الوقت الحالي."; return NO; }
-    if (![@[@"objc", @"objcxx", @"c", @"cpp", @"javascript", @"swift", @"dart"] containsObject:projectType]) { *errorMessage = [NSString stringWithFormat:@"نوع مشروع IPA غير معروف: %@.", projectType]; return NO; }
-    BOOL nativeSwiftToolchain = [projectType isEqual:@"swift"] && IPASwiftFrontendPath()!=nil;
-    BOOL usesJavaScriptCoreHost = [@[@"javascript", @"dart"] containsObject:projectType] || ([projectType isEqual:@"swift"] && !nativeSwiftToolchain);
-    BOOL keyboardEnabled = mode != 1 && IPAHasKeyboardSources(projectPath);
-    if (mode == 1 && usesJavaScriptCoreHost) { *errorMessage = @"المعاينة غير مدعومة لمشاريع JavaScript وSwift وDart حالياً. ابنِ IPA ووقّعه وثبّته للتجربة."; return NO; }
+    if ([projectType isEqual:@"dart"]) { *errorMessage = @"هذه اللغة البرمجية غير مدعومة بشكل كامل في الوقت الحالي."; return NO; }
+    if (![@[@"objc", @"objcxx", @"c", @"cpp", @"javascript", @"swift"] containsObject:projectType]) { *errorMessage = [NSString stringWithFormat:@"نوع مشروع IPA غير معروف: %@.", projectType]; return NO; }
+    BOOL isSwiftProject = [projectType isEqual:@"swift"];
+    BOOL usesJavaScriptCoreHost = [projectType isEqual:@"javascript"];
+    BOOL keyboardEnabled = IPAHasKeyboardSources(projectPath);
     NSString *displayName = IPAConfigString(config, @"displayName", projectPath.lastPathComponent);
     NSString *bundleID = IPAConfigString(config, @"bundleID", @"");
     NSString *version = IPAConfigString(config, @"version", @"1.0");
     NSString *buildNumber = IPAConfigString(config, @"build", @"1");
-    NSString *minimumRaw = IPAConfigString(config, @"minimumIOS", @"15.0"); double minimumValue = minimumRaw.doubleValue; NSString *minimum = (!IPAValidVersion(minimumRaw) || minimumValue < 12.0) ? @"15.0" : (minimumValue > 26.0 ? @"26.0" : minimumRaw); if (![minimum isEqual:minimumRaw]) log([NSString stringWithFormat:@"تم إصلاح الحد الأدنى لإصدار iOS تلقائياً من %@ إلى %@.", minimumRaw, minimum]);
+    NSString *minimumRaw = IPAConfigString(config, @"minimumIOS", @"15.0"); double minimumValue = minimumRaw.doubleValue; NSString *minimum = (!IPAValidVersion(minimumRaw) || minimumValue < 12.0) ? @"15.0" : (minimumValue > 26.0 ? @"26.0" : minimumRaw); if (!isSwiftProject && ![minimum isEqual:minimumRaw]) log([NSString stringWithFormat:@"تم إصلاح الحد الأدنى لإصدار iOS تلقائياً من %@ إلى %@.", minimumRaw, minimum]);
+    if (isSwiftProject) {
+        // Explicit Swift minimum: never silently clamp. SwiftUI @main and
+        // @StateObject need iOS 14+; the downloaded SDK is 27.3.
+        if (!IPAValidVersion(minimumRaw) || minimumValue < 14.0 || minimumValue > 27.3) {
+            *errorMessage = @"أقل إصدار iOS لمشروع Swift يجب أن يكون بين 14.0 و27.3 (SwiftUI مع @main و@StateObject يحتاج iOS 14 أو أحدث، وSDK المنزَّل هو 27.3). عدّل أقل iOS في إعدادات المشروع ثم ابنِ من جديد.";
+            return NO;
+        }
+        minimum = minimumRaw;
+    }
     if (!displayName.length) { *errorMessage = @"اسم التطبيق فارغ."; return NO; }
     if (!IPAValidBundleID(bundleID)) { *errorMessage = @"معرّف الحزمة غير صحيح. مثال: com.example.myapp"; return NO; }
     if (!IPAValidVersion(version) || !IPAValidVersion(buildNumber) || !IPAValidVersion(minimum)) { *errorMessage = @"الإصدار أو رقم البناء أو أقل iOS غير صحيح. استخدم أرقاماً ونقاطاً فقط."; return NO; }
@@ -1869,10 +1710,10 @@ static BOOL IPABuildProjectMode(NSString *projectPath, IPALogBlock log, IPAProgr
     [fm removeItemAtPath:buildDir error:nil];
     NSError *error = nil;
     if (![fm createDirectoryAtPath:buildDir withIntermediateDirectories:YES attributes:nil error:&error] || ![fm createDirectoryAtPath:outputDir withIntermediateDirectories:YES attributes:nil error:&error]) { *errorMessage = error.localizedDescription; return NO; }
-    NSString *ipaName = mode == 2 ? [[executableName stringByAppendingString:@"-signed"] stringByAppendingPathExtension:@"ipa"] : [executableName stringByAppendingPathExtension:@"ipa"];
+    NSString *ipaName = [executableName stringByAppendingPathExtension:@"ipa"];
     NSString *finalIPA = [outputDir stringByAppendingPathComponent:ipaName];
     [fm removeItemAtPath:finalIPA error:nil];
-    NSSet *extensions = [NSSet setWithArray:@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"cp", @"c++", @"swift", @"dart", @"js", @"mjs", @"json", @"html", @"css", @"txt", @"png", @"jpg", @"jpeg", @"gif", @"webp", @"svg"]];
+    NSSet *extensions = [NSSet setWithArray:@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"cp", @"c++", @"swift", @"js", @"mjs", @"json", @"html", @"css", @"txt", @"png", @"jpg", @"jpeg", @"gif", @"webp", @"svg"]];
     NSMutableArray<NSString *> *sources = [NSMutableArray array];
     NSMutableArray<NSString *> *languageSources = [NSMutableArray array];
     NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:projectPath];
@@ -1885,22 +1726,22 @@ static BOOL IPABuildProjectMode(NSString *projectPath, IPALogBlock log, IPAProgr
         NSString *extension = full.pathExtension.lowercaseString;
         if (![extensions containsObject:extension]) continue;
         if (IPAIsNativeSourceExtension(extension)) {
-            if (usesJavaScriptCoreHost || nativeSwiftToolchain) {
+            if (usesJavaScriptCoreHost || isSwiftProject) {
                 NSString *contents = [NSString stringWithContentsOfFile:full encoding:NSUTF8StringEncoding error:nil] ?: @"";
                 NSRegularExpression *mainPattern = [NSRegularExpression regularExpressionWithPattern:@"(?m)^\\s*(?:int|void)\\s+main\\s*\\(" options:0 error:nil];
                 if ([mainPattern firstMatchInString:contents options:0 range:NSMakeRange(0, contents.length)]) {
-                    log([NSString stringWithFormat:@"تخطي نقطة الدخول الأصلية %@؛ يستخدم هذا القالب مضيف JavaScriptCore الخاص به.", relative]);
+                    log([NSString stringWithFormat:@"تخطي نقطة الدخول الأصلية %@؛ نقطة دخول هذا المشروع ليست main أصلية.", relative]);
                     continue;
                 }
             }
             [sources addObject:full];
-        } else if ([extension isEqual:@"swift"] || [extension isEqual:@"dart"]) {
+        } else if ([extension isEqual:@"swift"]) {
             [languageSources addObject:full];
         }
     }
     [sources sortUsingSelector:@selector(compare:)];
     [languageSources sortUsingSelector:@selector(compare:)];
-    if (!usesJavaScriptCoreHost && !nativeSwiftToolchain) {
+    if (!usesJavaScriptCoreHost && !isSwiftProject) {
         // Importing a complete project into a newly-created template project
         // leaves the template entry point and delegates beside the imported
         // ones. Duplicate main/AppDelegate/SceneDelegate symbols can make the
@@ -1936,29 +1777,69 @@ static BOOL IPABuildProjectMode(NSString *projectPath, IPALogBlock log, IPAProgr
             log(@"تم استبعاد ملفات قالب البداية لأن المشروع المستورد يحتوي نقطة دخول main خاصة به.");
         }
     }
-    if (mode == 1) {
-        NSRegularExpression *mainPattern = [NSRegularExpression regularExpressionWithPattern:@"(?m)^\\s*(?:int|void)\\s+main\\s*\\(" options:0 error:nil];
-        NSMutableArray<NSString *> *previewSources = [NSMutableArray array];
-        for (NSString *source in sources) {
-            NSString *text = [NSString stringWithContentsOfFile:source encoding:NSUTF8StringEncoding error:nil] ?: @"";
-            if ([mainPattern firstMatchInString:text options:0 range:NSMakeRange(0, text.length)]) continue;
-            [previewSources addObject:source];
-        }
-        sources = previewSources;
-    }
-    if (!usesJavaScriptCoreHost && !nativeSwiftToolchain && !sources.count) { *errorMessage = @"لا توجد ملفات مصدر (.m أو .mm أو .c أو .cpp) في المشروع."; return NO; }
-    if (usesJavaScriptCoreHost && ![projectType isEqual:@"javascript"] && languageSources.count == 0) {
-        *errorMessage = [NSString stringWithFormat:@"لا توجد ملفات .%@ في مشروع %@.", projectType, projectType];
-        return NO;
-    }
+    if (!usesJavaScriptCoreHost && !isSwiftProject && !sources.count) { *errorMessage = @"لا توجد ملفات مصدر (.m أو .mm أو .c أو .cpp) في المشروع."; return NO; }
+    if (isSwiftProject && !languageSources.count) { *errorMessage = @"لا توجد ملفات .swift في مشروع Swift."; return NO; }
     for (NSString *source in languageSources) {
         if (![source.pathExtension isEqual:projectType]) {
-            *errorMessage = [NSString stringWithFormat:@"لا يمكن خلط ملفات Swift وDart في مشروع واحد: %@.", source.lastPathComponent];
+            *errorMessage = [NSString stringWithFormat:@"ملف Swift في مشروع بلغة أخرى: %@.", source.lastPathComponent];
             return NO;
         }
     }
-    if ([projectType isEqual:@"swift"] && ![languageSources containsObject:[projectPath stringByAppendingPathComponent:@"main.swift"]] && ![[languageSources valueForKey:@"lastPathComponent"] containsObject:@"main.swift"]) { *errorMessage = @"نقطة الدخول main.swift غير موجودة."; return NO; }
-    NSString *nativeSwiftSourcePath=nil;
+    BOOL swiftUIApp = NO;
+    if (isSwiftProject) {
+        // Gate: real Swift needs the user-downloaded SDK; never fall back
+        // to a subset/transpile path.
+        if (!ZSSwiftSDKManager.sharedManager.installedSDKPath) {
+            *errorMessage = @"يلزم تنزيل iOS SDK لبناء Swift. افتح الإعدادات ← البناء ← Swift SDK، وسجّل الدخول بحساب Apple الخاص بك لتنزيله، ثم ابنِ من جديد.";
+            return NO;
+        }
+        if (!ZSSwiftResourceDirPath()) {
+            *errorMessage = @"إطار ToolchainKit غير موجود داخل هذه النسخة؛ لا يمكن تجميع Swift.";
+            return NO;
+        }
+        if (!ZSSwiftLinkerCanRunAgain()) {
+            *errorMessage = @"أعد تشغيل Zenith Studio ثم ابنِ Swift من جديد (الرابط الداخلي لا يعمل مرة ثانية في نفس الجلسة).";
+            return NO;
+        }
+        // Exactly one @main entry point; macro-plugin constructs are
+        // honestly out of scope (no plugins are bundled).
+        NSUInteger mainCount = 0;
+        NSRegularExpression *mainRegex = [NSRegularExpression
+            regularExpressionWithPattern:@"(?m)^\\s*@main\\b" options:0 error:nil];
+        NSDictionary<NSString *, NSString *> *scopedOut = @{
+            @"@State": @"@State", @"@Observable": @"@Observable",
+            @"#Preview": @"#Preview", @"@Model": @"@Model"};
+        for (NSString *source in languageSources) {
+            NSString *text = [NSString stringWithContentsOfFile:source
+                encoding:NSUTF8StringEncoding error:nil];
+            if (!text) { *errorMessage = [NSString stringWithFormat:@"تعذر قراءة %@ (الترميز ليس UTF-8).", source.lastPathComponent]; return NO; }
+            mainCount += [mainRegex numberOfMatchesInString:text options:0
+                range:NSMakeRange(0, text.length)];
+            for (NSString *construct in scopedOut) {
+                NSString *pattern = [NSString stringWithFormat:@"%@(?![A-Za-z0-9_])",
+                    [NSRegularExpression escapedPatternForString:construct]];
+                NSRegularExpression *regex = [NSRegularExpression
+                    regularExpressionWithPattern:pattern options:0 error:nil];
+                if ([regex firstMatchInString:text options:0 range:NSMakeRange(0, text.length)]) {
+                    *errorMessage = [NSString stringWithFormat:
+                        @"%@ في %@ غير مدعوم في الوقت الحالي: يحتاج إضافات مترجم (macro plugins) غير مضمّنة. المدعوم: Swift وSwiftUI مع @StateObject وObservableObject.",
+                        construct, source.lastPathComponent];
+                    return NO;
+                }
+            }
+        }
+        if (mainCount == 0) {
+            *errorMessage = @"لا توجد نقطة دخول @main في مشروع Swift. أضف @main إلى بنية App (مثل قالب Swift) ثم ابنِ من جديد.";
+            return NO;
+        }
+        if (mainCount > 1) {
+            *errorMessage = @"يوجد أكثر من @main واحد في مشروع Swift؛ اترك نقطة دخول واحدة فقط ثم ابنِ من جديد.";
+            return NO;
+        }
+        swiftUIApp = YES;
+        log([NSString stringWithFormat:@"بناء Swift حقيقي: %lu ملف .swift، نقطة دخول @main واحدة، أقل iOS %@.",
+             (unsigned long)languageSources.count, minimum]);
+    }
     if (usesJavaScriptCoreHost) {
         NSString *hostTemplate = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"IPATemplates/ZenithIPAHost.m"];
         NSError *hostError = nil;
@@ -1968,66 +1849,20 @@ static BOOL IPABuildProjectMode(NSString *projectPath, IPALogBlock log, IPAProgr
         if (![hostSource writeToFile:hostPath atomically:YES encoding:NSUTF8StringEncoding error:&hostError]) { *errorMessage = hostError.localizedDescription; return NO; }
         [sources addObject:hostPath];
         NSString *javascript = nil;
-        if ([projectType isEqual:@"javascript"]) {
             NSString *entry = [projectPath stringByAppendingPathComponent:@"main.js"];
             if (![fm fileExistsAtPath:entry]) { NSDirectoryEnumerator *jsEn=[fm enumeratorAtPath:projectPath]; NSString *jsRel; while((jsRel=[jsEn nextObject])){if([jsRel.lastPathComponent isEqual:@"main.js"]){entry=[projectPath stringByAppendingPathComponent:jsRel];break;}} }
             javascript = [NSString stringWithContentsOfFile:entry encoding:NSUTF8StringEncoding error:&hostError];
             if (!javascript) { *errorMessage = [NSString stringWithFormat:@"تعذر قراءة نقطة الدخول main.js: %@", hostError.localizedDescription ?: @"الملف غير موجود."]; return NO; }
-        } else {
-            NSString *entryName = [@"main" stringByAppendingPathExtension:projectType];
-            NSString *entryPath = [projectPath stringByAppendingPathComponent:entryName];
-            if (![fm fileExistsAtPath:entryPath]) { for (NSString *cand in languageSources) if ([cand.lastPathComponent isEqual:entryName]) { entryPath = cand; break; } }
-            if (![fm fileExistsAtPath:entryPath]) { *errorMessage = [NSString stringWithFormat:@"نقطة الدخول %@ غير موجودة.", entryName]; return NO; }
-            if ([projectType isEqual:@"swift"]) log(@"لا توجد أداة swift-frontend تنفيذية لـ arm64/iPhoneOS مع الوحدات ومكتبات Swift المناسبة؛ سيُستخدم مسار مجموعة Zenith المحدودة المحوّلة إلى JavaScriptCore، وليس swiftc الأصلي.");
-            NSMutableString *combined = [NSMutableString new];
-            [languageSources sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
-                BOOL aEntry = [a.lastPathComponent isEqual:entryName], bEntry = [b.lastPathComponent isEqual:entryName];
-                if (aEntry != bEntry) return aEntry ? NSOrderedAscending : NSOrderedDescending;
-                return [a compare:b];
-            }];
-            for (NSString *sourcePath in languageSources) {
-                NSString *sourceText = [NSString stringWithContentsOfFile:sourcePath encoding:NSUTF8StringEncoding error:&hostError];
-                if (!sourceText) { *errorMessage = [NSString stringWithFormat:@"تعذر قراءة %@: %@", sourcePath.lastPathComponent, hostError.localizedDescription ?: @"ترميز الملف ليس UTF-8."]; return NO; }
-                NSString *translated = IPATranspileSource(sourceText, projectType, sourcePath.lastPathComponent, [sourcePath.lastPathComponent isEqual:entryName], errorMessage);
-                if (!translated) return NO;
-                [combined appendFormat:@"\n// %@", sourcePath.lastPathComponent];
-                [combined appendString:@"\n"];
-                [combined appendString:translated];
-                [combined appendString:@"\n"];
-            }
-            javascript = combined;
-        }
         NSString *generatedEntry = [buildDir stringByAppendingPathComponent:@"main.js"];
         if (![javascript writeToFile:generatedEntry atomically:YES encoding:NSUTF8StringEncoding error:&hostError]) { *errorMessage = [NSString stringWithFormat:@"تعذر كتابة JavaScript الناتج: %@", hostError.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
-    } else if (nativeSwiftToolchain) {
-        NSString *templateRoot=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"IPATemplates"];
-        NSString *headerTemplate=[templateRoot stringByAppendingPathComponent:@"ZenithSwiftBridge.h"];
-        NSString *implementationTemplate=[templateRoot stringByAppendingPathComponent:@"ZenithSwiftBridge.m"];
-        NSError *loadError = nil;
-        NSString *header=[ZSRemotePatch assetNamed:@"ZenithSwiftBridge.h"] ?: [NSString stringWithContentsOfFile:headerTemplate encoding:NSUTF8StringEncoding error:&loadError];
-        NSString *implementation=[ZSRemotePatch assetNamed:@"ZenithSwiftBridge.m"] ?: [NSString stringWithContentsOfFile:implementationTemplate encoding:NSUTF8StringEncoding error:&loadError];
-        if (!header || !implementation) { *errorMessage=@"عُثر على Swift toolchain لكن ملفات مضيف Zenith Swift الأصلية غير موجودة."; return NO; }
-        NSString *headerPath=[buildDir stringByAppendingPathComponent:@"ZenithSwiftBridge.h"];
-        NSString *bridgePath=[buildDir stringByAppendingPathComponent:@"ZenithSwiftBridge.m"];
-        if (![header writeToFile:headerPath atomically:YES encoding:NSUTF8StringEncoding error:&loadError] || ![implementation writeToFile:bridgePath atomically:YES encoding:NSUTF8StringEncoding error:&loadError]) { *errorMessage=loadError.localizedDescription; return NO; }
-        [sources addObject:bridgePath];
-        NSMutableString *swiftSource=[NSMutableString new];
-        for (NSString *sourcePath in languageSources) {
-            loadError=nil;
-            NSString *text=[NSString stringWithContentsOfFile:sourcePath encoding:NSUTF8StringEncoding error:&loadError];
-            if (!text) { *errorMessage=[NSString stringWithFormat:@"تعذر قراءة %@: %@",sourcePath.lastPathComponent,loadError.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
-            [swiftSource appendFormat:@"\n// %@\n%@\n",sourcePath.lastPathComponent,text];
-        }
-        [swiftSource appendString:@"\nZenith.run()\n"];
-        nativeSwiftSourcePath=[buildDir stringByAppendingPathComponent:@"ZenithNativeMain.swift"];
-        if (![swiftSource writeToFile:nativeSwiftSourcePath atomically:YES encoding:NSUTF8StringEncoding error:&loadError]) { *errorMessage=loadError.localizedDescription; return NO; }
-        log(@"تم العثور على swift-frontend وملفات iPhoneOS Swift؛ سيُستخدم التجميع الأصلي arm64 مع جسر Zenith ومكتبات Swift المضمّنة.");
-    } else if ([projectType isEqual:@"objc"] && languageSources.count) {
-        log(@"تم العثور على ملفات Swift/Dart لكن مشروع Objective-C لا يشغّلها؛ اختر قالب اللغة المناسب.");
+    }
+    else if ([projectType isEqual:@"objc"] && languageSources.count) {
+        log(@"تم العثور على ملفات Swift لكن مشروع Objective-C لا يشغّلها؛ اختر قالب اللغة المناسب.");
     }
     BOOL sceneAware = NO;
-    NSString *sceneDelegateClass = IPADetectSceneDelegateClass(projectPath, sources, &sceneAware);
-    if (!sceneDelegateClass.length) {
+    NSString *sceneDelegateClass = swiftUIApp ? nil
+        : IPADetectSceneDelegateClass(projectPath, sources, &sceneAware);
+    if (!swiftUIApp && !sceneDelegateClass.length) {
         sceneDelegateClass = @"ZenithSceneDelegate";
         for (NSString *source in sources) {
             NSString *text = [NSString stringWithContentsOfFile:source encoding:NSUTF8StringEncoding error:nil];
@@ -2039,20 +1874,11 @@ static BOOL IPABuildProjectMode(NSString *projectPath, IPALogBlock log, IPAProgr
         [sources addObject:sceneSupportPath];
         log(sceneAware ? @"أُضيف SceneDelegate احتياطي لأن المشروع يستخدم المشاهد دون كلاس منفّذ قابل للكشف." : @"أُضيف دعم Scene lifecycle تلقائياً لأن المشروع لا يحتوي SceneDelegate.");
     }
-    if (mode == 1) {
-        NSString *entryPath = [buildDir stringByAppendingPathComponent:@"ZSPreviewEntry.m"];
-        NSError *entryError = nil;
-        if (![IPAPreviewEntrySource(sources, sceneDelegateClass) writeToFile:entryPath atomically:YES encoding:NSUTF8StringEncoding error:&entryError]) {
-            *errorMessage = entryError.localizedDescription ?: @"تعذر تجهيز نقطة دخول المعاينة.";
-            return NO;
-        }
-        [sources addObject:entryPath];
-        log(@"بناء معاينة: تجميع كود المشروع كمكتبة وتوقيعه بالشهادة المستوردة.");
-    }
     log([NSString stringWithFormat:@"بدء بناء IPA: %@ (%@)", displayName, bundleID]);
     if (keyboardEnabled) log([NSString stringWithFormat:@"وُجدت شيفرة لوحة مفاتيح في مجلد Keyboard: %@.keyboard — تنبيه: يستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع.", bundleID]);
-    log([NSString stringWithFormat:@"SceneDelegate داخل التطبيق: %@", sceneDelegateClass]);
-    log([NSString stringWithFormat:@"عدد ملفات المصدر: %lu", (unsigned long)sources.count]); if (progress) progress(@"تجهيز SDK", 0.08);
+    if (swiftUIApp) log(@"دورة حياة المشهد يديرها SwiftUI @main؛ لا SceneDelegate احتياطي ولا UIApplicationSceneManifest مفروض.");
+    else log([NSString stringWithFormat:@"SceneDelegate داخل التطبيق: %@", sceneDelegateClass]);
+    log([NSString stringWithFormat:@"عدد ملفات المصدر: %lu", (unsigned long)(sources.count + (isSwiftProject ? languageSources.count : 0))]); if (progress) progress(@"تجهيز SDK", 0.08);
     NSMutableArray *manualFrameworks = [NSMutableArray array];
     NSMutableArray *manualLibraries = [NSMutableArray array];
     for (NSString *entry in IPAListValue(IPAConfigString(config, @"frameworks", @""))) {
@@ -2087,25 +1913,36 @@ static BOOL IPABuildProjectMode(NSString *projectPath, IPALogBlock log, IPAProgr
             [manualFrameworks addObject:framework];
     for (NSString *library in remoteBuild[@"libraries"] ?: @[])
         if (![manualLibraries containsObject:library]) [manualLibraries addObject:library];
-    NSMutableArray *detectedFrameworks = [IPAAutoDetectFrameworks(sources) mutableCopy];
+    NSMutableArray *detectedFrameworks = [IPAAutoDetectFrameworks(isSwiftProject ? [sources arrayByAddingObjectsFromArray:languageSources] : sources) mutableCopy];
     if (detectedFrameworks.count) {
         log([NSString stringWithFormat:@"الإطارات المكتشفة تلقائياً من المصدر: %@.", [detectedFrameworks componentsJoinedByString:@", "]]);
     }
-    NSMutableDictionary *sdkConfig = [config mutableCopy]; sdkConfig[@"deploymentTarget"] = minimum; sdkConfig[@"sdkVersion"] = @"16.4";
-    // Sole base: Zenith enhanced SDK 16.4 with iOS 26 essentials.
-    // Compilation/linking use only embedded 16.4 and the recorded SDK
-    // stamp stays 16.4; Glass declarations are injected and iOS 26 symbols
-    // resolve by dynamic lookup with runtime fallback only.
-    NSDictionary *sdkSettings = TMCSDKBuildSettings(sdkConfig, NSUserDefaults.standardUserDefaults, &error);
-    if (!sdkSettings) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز إعدادات SDK: %@", error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
-    NSString *sdkVersion = @"16.4"; // explicit stamp, like working Yy.ipa
-    if ([sdkSettings[@"deploymentTarget"] isKindOfClass:NSString.class]) minimum = sdkSettings[@"deploymentTarget"];
-    NSString *toolchainSDKVersion = @"16.4";
-    NSString *cacheRoot = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-    if (progress) progress(@"تجهيز SDK", 0.12); NSString *sdk = TMCPrepareSelectedSDK(NSBundle.mainBundle, cacheRoot, toolchainSDKVersion, &error);
-    if (!sdk.length) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز SDK %@: %@", toolchainSDKVersion, error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
+    NSString *sdk = nil;
+    NSString *sdkVersion = nil;
+    NSString *toolchainSDKVersion = nil;
+    if (isSwiftProject) {
+        sdk = ZSSwiftSDKManager.sharedManager.installedSDKPath;
+        sdkVersion = @"27.3";
+        toolchainSDKVersion = @"27.3";
+        if (progress) progress(@"تجهيز SDK", 0.15);
+        log([NSString stringWithFormat:@"iOS SDK المنزَّل 27.3 — أقل iOS: %@ — arm64.", minimum]);
+    } else {
+        NSMutableDictionary *sdkConfig = [config mutableCopy]; sdkConfig[@"deploymentTarget"] = minimum; sdkConfig[@"sdkVersion"] = @"16.4";
+        // Sole base for non-Swift: Zenith enhanced SDK 16.4 with iOS 26
+        // essentials; the recorded SDK stamp stays 16.4.
+        NSDictionary *sdkSettings = TMCSDKBuildSettings(sdkConfig, NSUserDefaults.standardUserDefaults, &error);
+        if (!sdkSettings) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز إعدادات SDK: %@", error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
+        sdkVersion = @"16.4"; // explicit stamp, like working Yy.ipa
+        if ([sdkSettings[@"deploymentTarget"] isKindOfClass:NSString.class]) minimum = sdkSettings[@"deploymentTarget"];
+        toolchainSDKVersion = @"16.4";
+        NSString *cacheRoot = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+        if (progress) progress(@"تجهيز SDK", 0.10);
+        sdk = TMCPrepareSelectedSDK(NSBundle.mainBundle, cacheRoot, toolchainSDKVersion, &error);
+        if (!sdk.length) { *errorMessage = [NSString stringWithFormat:@"تعذر تجهيز SDK %@: %@", toolchainSDKVersion, error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
+        if (progress) progress(@"تجهيز SDK", 0.15);
+        log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسيات iOS 26 — أقل iOS: %@ — arm64.", minimum]);
+    }
     NSString *linkSDK = sdk;
-log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسيات iOS 26 — أقل iOS: %@ — arm64.", minimum]);
     NSFileManager *sdkFileManager = NSFileManager.defaultManager;
     NSMutableArray *allFrameworks = [NSMutableArray array];
     for (NSString *framework in [detectedFrameworks arrayByAddingObjectsFromArray:manualFrameworks]) {
@@ -2113,10 +1950,14 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
         BOOL exists = [sdkFileManager fileExistsAtPath:[[sdk stringByAppendingPathComponent:@"System/Library/Frameworks"] stringByAppendingPathComponent:[framework stringByAppendingPathExtension:@"framework"]]];
         if (!exists) exists = [sdkFileManager fileExistsAtPath:[[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"VendorFrameworks"] stringByAppendingPathComponent:[framework stringByAppendingPathExtension:@"framework"]]];
         if (!exists) {
-            // Modern framework absent from enhanced 16.4 stubs: do not fail.
-            // Its symbols resolve at runtime via dynamic lookup on newer iOS.
+            if (isSwiftProject) {
+                log([NSString stringWithFormat:@"الإطار %@ غير موجود في SDK المنزَّل؛ لن يُربط.", framework]);
+            } else {
+                // Modern framework absent from enhanced 16.4 stubs: do not fail.
+                // Its symbols resolve at runtime via dynamic lookup on newer iOS.
+                log([NSString stringWithFormat:@"الإطار الحديث %@ سيُحل وقت التشغيل على iOS الأحدث.", framework]);
+            }
             [allFrameworks removeObject:framework];
-            log([NSString stringWithFormat:@"الإطار الحديث %@ سيُحل وقت التشغيل على iOS الأحدث.", framework]);
         }
     }
     if (manualFrameworks.count) log([NSString stringWithFormat:@"الإطارات اليدوية: %@.", [manualFrameworks componentsJoinedByString:@", "]]);
@@ -2127,6 +1968,18 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
     { NSError *glassError = nil;
       if (!TMCWriteEnhancedSDKHeader(glassHeader, &glassError)) { *errorMessage = glassError.localizedDescription; [fm removeItemAtPath:finalIPA error:nil]; return NO; } }
     NSMutableArray<NSString *> *objects = [NSMutableArray array];
+    // Compile progress is weighted by source size so one large file
+    // does not sit still then jump; reports reflect files already
+    // compiled, never the file currently compiling.
+    NSMutableArray<NSNumber *> *sourceWeights = [NSMutableArray array];
+    double totalSourceWeight = 0;
+    for (NSString *weightedSource in sources) {
+        unsigned long long bytes = [[fm attributesOfItemAtPath:weightedSource error:nil][NSFileSize] unsignedLongLongValue];
+        double weight = MAX(1024.0, (double)bytes);
+        [sourceWeights addObject:@(weight)];
+        totalSourceWeight += weight;
+    }
+    double completedSourceWeight = 0;
     for (NSUInteger index = 0; index < sources.count; index++) {
         NSString *source = sources[index];
         NSString *ext = source.pathExtension.lowercaseString;
@@ -2136,8 +1989,7 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
         NSMutableArray *arguments = [@[@"clang", @"-cc1", @"-ferror-limit", @"20", @"-fdiagnostics-parseable-fixits", @"-triple", [NSString stringWithFormat:@"arm64-apple-ios%@", minimum], @"-emit-obj", @"-target-cpu", @"apple-a7", @"-target-feature", @"+neon", @"-target-feature", @"+fp-armv8", @"-target-abi", @"darwinpcs", @"-fgnuc-version=4.2.1", @"-mrelocation-model", @"pic", @"-pic-level", @"2", @"-fblocks", @"-isysroot", sdk, @"-internal-isystem", headers] mutableCopy];
         if (cpp) [arguments addObjectsFromArray:@[@"-stdlib=libc++", @"-std=gnu++17", @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include/c++/v1"]]];
         [arguments addObjectsFromArray:@[@"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"], @"-I", include, @"-I", projectPath, @"-I", source.stringByDeletingLastPathComponent, @"-I", [projectPath stringByAppendingPathComponent:@"Sources"], @"-I", [projectPath stringByAppendingPathComponent:@"App"], @"-I", [projectPath stringByAppendingPathComponent:@"include"], @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-mframe-pointer=non-leaf", @"-funwind-tables=1"]];
-        if (nativeSwiftToolchain) [arguments addObjectsFromArray:@[@"-I", buildDir]];
-        [arguments addObjectsFromArray:@[@"-include", glassHeader]]; if (!cpp) [arguments addObject:@"-std=gnu17"];
+        if (!isSwiftProject) [arguments addObjectsFromArray:@[@"-include", glassHeader]]; if (!cpp) [arguments addObject:@"-std=gnu17"];
         [arguments addObject:[ZSRemotePatch buildSettings][@"optimization"] ?: @"-O2"];
         [arguments addObjectsFromArray:[ZSRemotePatch buildSettings][@"compilerFlags"] ?: @[]];
         if (cpp) [arguments addObjectsFromArray:@[@"-x", objc ? @"objective-c++" : @"c++", @"-fcxx-exceptions"]];
@@ -2146,45 +1998,52 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
         if (objc) [arguments addObjectsFromArray:@[@"-fobjc-arc", [NSString stringWithFormat:@"-fobjc-runtime=ios-%@", minimum], @"-fobjc-exceptions", @"-fexceptions"]];
         if (cpp) [arguments addObject:@"-fexceptions"];
         [arguments addObjectsFromArray:@[@"-o", object, source]];
-        log([NSString stringWithFormat:@"تجميع %lu/%lu: %@", (unsigned long)(index + 1), (unsigned long)sources.count, source.lastPathComponent]); if (progress) progress([NSString stringWithFormat:@"تجميع %lu/%lu: %@", (unsigned long)(index + 1), (unsigned long)sources.count, source.lastPathComponent], 0.15 + 0.65 * ((double)index / MAX(1,(double)sources.count)));
+        log([NSString stringWithFormat:@"تجميع %lu/%lu: %@", (unsigned long)(index + 1), (unsigned long)sources.count, source.lastPathComponent]); if (progress) progress([NSString stringWithFormat:@"تجميع %lu/%lu: %@", (unsigned long)(index + 1), (unsigned long)sources.count, source.lastPathComponent], 0.15 + 0.65 * (totalSourceWeight > 0 ? completedSourceWeight / totalSourceWeight : 0));
         NSString *toolOutput = nil;
         int status = TMCRunCompilerTool(arguments, &toolOutput);
         if (toolOutput.length) log(toolOutput);
-        if (status != 0 || ![fm fileExistsAtPath:object]) { *errorMessage = [NSString stringWithFormat:@"فشل تجميع %@. راجع سجل البناء.", source.lastPathComponent]; [fm removeItemAtPath:finalIPA error:nil]; return NO; } if (progress) progress([NSString stringWithFormat:@"تجميع %lu/%lu: %@", (unsigned long)(index + 1), (unsigned long)sources.count, source.lastPathComponent], 0.15 + 0.65 * ((double)(index + 1) / MAX(1,(double)sources.count)));
+        if (status != 0 || ![fm fileExistsAtPath:object]) { *errorMessage = [NSString stringWithFormat:@"فشل تجميع %@. راجع سجل البناء.", source.lastPathComponent]; [fm removeItemAtPath:finalIPA error:nil]; return NO; } completedSourceWeight += sourceWeights[index].doubleValue; if (progress) progress([NSString stringWithFormat:@"تجميع %lu/%lu: %@", (unsigned long)(index + 1), (unsigned long)sources.count, source.lastPathComponent], 0.15 + 0.65 * (totalSourceWeight > 0 ? completedSourceWeight / totalSourceWeight : 1));
         [objects addObject:object];
     }
-    if (nativeSwiftToolchain) {
-        NSString *swiftObject=[buildDir stringByAppendingPathComponent:@"swift-main.o"];
-        NSString *swiftRoot=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Toolchains/Swift/usr/lib/swift"];
-        NSString *bridgeHeader=[buildDir stringByAppendingPathComponent:@"ZenithSwiftBridge.h"];
-        NSString *frontend=IPASwiftFrontendPath();
-        NSArray *swiftArguments=@[@"-target",[NSString stringWithFormat:@"arm64-apple-ios%@",minimum],@"-sdk",sdk,@"-resource-dir",swiftRoot,@"-module-cache-path",[buildDir stringByAppendingPathComponent:@"swift-module-cache"],@"-import-objc-header",bridgeHeader,@"-emit-object",nativeSwiftSourcePath,@"-o",swiftObject];
-        log(@"تجميع Swift الأصلي arm64 عبر الأداة المضمّنة..."); if (progress) progress(@"تجميع Swift", 0.80);
-        NSString *swiftOutput=nil;
-        int swiftStatus=IPARunBundledTool(frontend,swiftArguments,&swiftOutput);
+    if (isSwiftProject) {
+        // Whole-module in-process frontend (otc_frontend). The stage is
+        // opaque: report the stage-start fraction, then the completion
+        // fraction only after success; elapsed time is shown by the bar.
+        NSString *swiftObject = [buildDir stringByAppendingPathComponent:@"swift-main.o"];
+        NSMutableArray<NSString *> *swiftArguments = [NSMutableArray arrayWithObject:@"-c"];
+        [swiftArguments addObjectsFromArray:languageSources];
+        [swiftArguments addObjectsFromArray:@[
+            @"-target", [NSString stringWithFormat:@"arm64-apple-ios%@", minimum],
+            @"-sdk", sdk,
+            @"-resource-dir", ZSSwiftResourceDirPath(),
+            @"-module-name", @"ZenithApp",
+            @"-Onone", @"-swift-version", @"5",
+            @"-module-cache-path", [buildDir stringByAppendingPathComponent:@"swift-module-cache"],
+            @"-diagnostic-style", @"llvm", @"-no-color-diagnostics",
+            @"-enable-cross-import-overlays",
+            @"-parse-as-library",
+            @"-o", swiftObject]];
+        // No macro-plugin flags: @State/@Observable/#Preview/@Model were
+        // rejected above instead of failing obscurely in the frontend.
+        log(@"تجميع Swift (وحدة كاملة) داخل العملية...");
+        if (progress) progress(@"تجميع Swift", 0.55);
+        NSDate *swiftStart = NSDate.date;
+        NSString *swiftOutput = nil;
+        int swiftStatus = ZSRunSwiftFrontend(swiftArguments, &swiftOutput);
         if (swiftOutput.length) log(swiftOutput);
-        if (swiftStatus!=0 || ![fm fileExistsAtPath:swiftObject]) { *errorMessage=@"فشل swift-frontend في ترجمة Swift الأصلي. راجع سجل البناء وإصدار iPhoneOS Swift modules."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+        log([NSString stringWithFormat:@"استغرق تجميع Swift %.1f ثانية.",
+             -swiftStart.timeIntervalSinceNow]);
+        if (swiftStatus != 0 || ![fm fileExistsAtPath:swiftObject]) {
+            *errorMessage = @"فشل تجميع Swift. راجع سجل البناء لرسائل المترجم.";
+            [fm removeItemAtPath:finalIPA error:nil];
+            return NO;
+        }
+        if (progress) progress(@"تجميع Swift", 0.78);
         [objects addObject:swiftObject];
     }
     NSString *payloadDir = [buildDir stringByAppendingPathComponent:@"Payload"];
     NSString *appDir = [payloadDir stringByAppendingPathComponent:[executableName stringByAppendingPathExtension:@"app"]];
     if (![fm createDirectoryAtPath:appDir withIntermediateDirectories:YES attributes:nil error:&error]) { *errorMessage = error.localizedDescription; return NO; }
-    if (nativeSwiftToolchain) {
-        NSString *runtime=IPASwiftRuntimePath();
-        NSString *frameworks=[appDir stringByAppendingPathComponent:@"Frameworks"];
-        if (![fm createDirectoryAtPath:frameworks withIntermediateDirectories:YES attributes:nil error:&error]) { *errorMessage=error.localizedDescription; return NO; }
-        NSUInteger copied=0;
-        for (NSString *library in [fm contentsOfDirectoryAtPath:runtime error:&error] ?: @[]) {
-            if (![library.pathExtension.lowercaseString isEqual:@"dylib"]) continue;
-            NSString *full=[runtime stringByAppendingPathComponent:library];
-            NSDictionary *attributes=[fm attributesOfItemAtPath:full error:&error];
-            if ([attributes[NSFileType] isEqualToString:NSFileTypeSymbolicLink]) { *errorMessage=[NSString stringWithFormat:@"مكتبة Swift %@ رابط رمزي؛ لا يمكن تضمينها في IPA.",library]; return NO; }
-            if (![attributes[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
-            if (![fm copyItemAtPath:full toPath:[frameworks stringByAppendingPathComponent:library] error:&error]) { *errorMessage=[NSString stringWithFormat:@"تعذر تضمين مكتبة Swift %@: %@",library,error.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
-            copied++;
-        }
-        if (!copied) { *errorMessage=@"لم توجد مكتبات Swift الديناميكية القابلة للتضمين."; return NO; }
-    }
     NSString *executablePath = [appDir stringByAppendingPathComponent:executableName];
     // LLD uses the output file name as the ad-hoc CodeDirectory identifier.
     // Link under the bundle ID first, then move it to CFBundleExecutable, so
@@ -2192,31 +2051,42 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
     // an Xcode-built app instead of being only the display/executable name.
     NSString *linkedExecutablePath = [buildDir stringByAppendingPathComponent:bundleID];
     [fm removeItemAtPath:linkedExecutablePath error:nil];
-    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-adhoc_codesign", @"-headerpad", @"0x4000", @"-platform_version", @"ios", minimum, toolchainSDKVersion, @"-syslibroot", linkSDK, @"-L", [linkSDK stringByAppendingPathComponent:@"usr/lib"], @"-F", [linkSDK stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
+    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-execute", @"-pie", @"-adhoc_codesign", @"-headerpad", @"0x1000", @"-platform_version", @"ios", minimum, toolchainSDKVersion, @"-syslibroot", linkSDK, @"-L", [linkSDK stringByAppendingPathComponent:@"usr/lib"], @"-F", [linkSDK stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
     // Apple ld emits chained fixups for modern iOS. The embedded LLD 14
     // accepts -fixup_chains but does not implement it (verified in the
     // generated IPA: still LC_DYLD_INFO_ONLY, and such apps are killed at
     // launch after signing while an Apple-ld build opens), so keep the
     // flag for a future linker and convert the legacy opcode streams to
     // chained fixups after linking (IPAConvertLegacyFixupsToChained).
-    if (mode == 1) [linkArguments insertObjects:@[@"-dylib", @"-install_name", @"@rpath/ZSPreview.dylib"] atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(3, 3)]];
-    else [linkArguments insertObjects:@[@"-execute", @"-pie"] atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(3, 2)]];
     NSArray<NSString *> *minimumParts = [minimum componentsSeparatedByString:@"."];
     NSInteger minimumMajor = minimumParts.count ? minimumParts[0].integerValue : 0;
     NSInteger minimumMinor = minimumParts.count > 1 ? minimumParts[1].integerValue : 0;
     if (minimumMajor > 13 || (minimumMajor == 13 && minimumMinor >= 4)) [linkArguments addObject:@"-fixup_chains"];
     if (usesJavaScriptCoreHost) [linkArguments addObjectsFromArray:@[@"-framework", @"JavaScriptCore"]];
-    if (nativeSwiftToolchain) {
-        NSString *runtime=IPASwiftRuntimePath();
-        [linkArguments addObjectsFromArray:@[@"-L",runtime,@"-lswiftCore"]];
-        for (NSString *library in [fm contentsOfDirectoryAtPath:runtime error:nil] ?: @[]) {
-            if (![library hasPrefix:@"libswift"] || ![library.pathExtension.lowercaseString isEqual:@"dylib"]) continue;
-            NSString *full=[runtime stringByAppendingPathComponent:library];
-            NSDictionary *attributes=[fm attributesOfItemAtPath:full error:nil];
-            if (![attributes[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
-            NSString *name=[library substringFromIndex:3].stringByDeletingPathExtension;
-            if (![name isEqual:@"swiftCore"]) [linkArguments addObject:[@"-l" stringByAppendingString:name]];
+    if (isSwiftProject) {
+        // Selected Swift runtime libraries from the downloaded SDK;
+        // at run time they resolve from /usr/lib/swift on the device.
+        // No libswift dylibs are embedded in the IPA.
+        [linkArguments addObjectsFromArray:@[
+            @"-L", [linkSDK stringByAppendingPathComponent:@"usr/lib/swift"],
+            @"-rpath", @"/usr/lib/swift"]];
+        for (NSString *library in @[@"swiftCore", @"swiftFoundation", @"swiftDispatch",
+                                    @"swiftObjectiveC", @"swiftUIKit", @"swiftSwiftUI",
+                                    @"swift_Concurrency", @"swiftXPC", @"swiftos",
+                                    @"swiftDarwin", @"swift_errno", @"swift_math",
+                                    @"swift_StringProcessing", @"swiftRegexBuilder",
+                                    @"swiftObservation", @"swiftSynchronization"]) {
+            NSString *path = [[linkSDK stringByAppendingPathComponent:@"usr/lib/swift"]
+                stringByAppendingPathComponent:[NSString stringWithFormat:@"lib%@.tbd", library]];
+            NSString *dylibPath = [[linkSDK stringByAppendingPathComponent:@"usr/lib/swift"]
+                stringByAppendingPathComponent:[NSString stringWithFormat:@"lib%@.dylib", library]];
+            if ([fm fileExistsAtPath:path] || [fm fileExistsAtPath:dylibPath])
+                [linkArguments addObject:[@"-l" stringByAppendingString:library]];
         }
+        // SwiftUI/Combine are not in the default set; link what the
+        // sources import (auto-detected above) plus SwiftUI for @main apps.
+        if (![allFrameworks containsObject:@"SwiftUI"]) [allFrameworks addObject:@"SwiftUI"];
+        if (![allFrameworks containsObject:@"Combine"]) [allFrameworks addObject:@"Combine"];
     }
     NSSet *defaultFrameworks=[NSSet setWithArray:@[@"Foundation",@"UIKit",@"CoreGraphics",@"QuartzCore",@"CoreFoundation"]];
     NSSet *weakFrameworks=[NSSet setWithArray:@[@"ActivityKit",@"WidgetKit",@"Translation",@"AppIntents",@"TipKit",@"Charts",@"VisionKit",@"MusicKit",@"ShazamKit",@"WeatherKit",@"FoundationModels",@"AlarmKit",@"AccessorySetupKit",@"FinanceKit"]];
@@ -2225,11 +2095,24 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
     [linkArguments addObjectsFromArray:[ZSRemotePatch buildSettings][@"linkerFlags"] ?: @[]];
     [linkArguments addObjectsFromArray:objects];
     [linkArguments addObjectsFromArray:@[@"-o", linkedExecutablePath]];
-    log(@"ربط الملف التنفيذي arm64..."); if (progress) progress(@"ربط الملف التنفيذي", 0.85);
+    log(@"ربط الملف التنفيذي arm64..."); if (progress) progress(@"ربط الملف التنفيذي", 0.80);
     NSString *linkOutput = nil;
-    int linkStatus = TMCRunCompilerTool(linkArguments, &linkOutput);
+    int linkStatus;
+    if (isSwiftProject) {
+        // otc_link takes ld64-style arguments without argv[0].
+        linkStatus = ZSRunSwiftLinker(
+            [linkArguments subarrayWithRange:NSMakeRange(1, linkArguments.count - 1)],
+            &linkOutput);
+        if (linkStatus == 126) {
+            *errorMessage = @"أعد تشغيل Zenith Studio ثم ابنِ Swift من جديد (الرابط الداخلي لا يعمل مرة ثانية في نفس الجلسة).";
+            [fm removeItemAtPath:finalIPA error:nil];
+            return NO;
+        }
+    } else {
+        linkStatus = TMCRunCompilerTool(linkArguments, &linkOutput);
+    }
     if (linkOutput.length) log(linkOutput);
-    if ((linkStatus != 0 || ![fm fileExistsAtPath:linkedExecutablePath])  ) {
+    if (!isSwiftProject && (linkStatus != 0 || ![fm fileExistsAtPath:linkedExecutablePath])) {
         // Symbols introduced in iOS 26 (e.g. UIGlassEffect) are absent from
         // the enhanced 16.4 stubs; resolve only those at runtime from the
         // already-loaded system frameworks (dynamic lookup).
@@ -2247,37 +2130,25 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
         if (!IPAConvertLegacyFixupsToChained(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
         log(@"تم تحويل إصلاحات dyld إلى chained fixups مثل بناء Apple.");
     }
-    log(@"ختم SDK التطبيق 16.4 صريح مثل النسخة الشغالة، وGlass بالبحث الديناميكي وقت التشغيل.");
+    log(isSwiftProject ? @"ختم SDK التطبيق 27.3 (SDK المنزَّل)." : @"ختم SDK التطبيق 16.4 صريح مثل النسخة الشغالة، وGlass بالبحث الديناميكي وقت التشغيل.");
     if (!IPAReserveCodeSignatureSpace(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     log(@"تم حجز مساحة توقيع كاملة داخل الملف التنفيذي حتى يكتب الموقّع الاستحقاقات والتوقيع الحقيقي.");
-    if (mode == 1) {
-        NSString *previewOutput = [outputDir stringByAppendingPathComponent:@"ZSPreview.dylib"];
-        [fm removeItemAtPath:previewOutput error:nil];
-        if (![fm copyItemAtPath:executablePath toPath:previewOutput error:&error]) { *errorMessage = error.localizedDescription; return NO; }
-        [fm setAttributes:@{NSFilePosixPermissions: @0755} ofItemAtPath:previewOutput error:nil];
-        log(@"اكتمل بناء مكتبة المعاينة.");
-        *outputIPA = previewOutput;
-        return YES;
-    }
     if (!IPAValidateGeneratedExecutable(executablePath, sdkVersion, minimum, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     [fm setAttributes:@{NSFilePosixPermissions: @0755} ofItemAtPath:executablePath error:nil];
+    if (progress) progress(@"تجهيز الحزمة", 0.86);
     NSString *resourcesDir = [projectPath stringByAppendingPathComponent:@"Resources"];
     if (!IPACopyTree(resourcesDir, appDir, NO, executableName, errorMessage) || !IPACopyTree(projectPath, appDir, YES, executableName, errorMessage)) { [fm removeItemAtPath:finalIPA error:nil]; return NO; }
-    if (usesJavaScriptCoreHost && ![projectType isEqual:@"javascript"]) {
-        NSString *generatedEntry = [buildDir stringByAppendingPathComponent:@"main.js"];
-        NSString *appEntry = [appDir stringByAppendingPathComponent:@"main.js"];
-        if ([fm fileExistsAtPath:appEntry]) { *errorMessage = @"يوجد main.js في موارد مشروع Swift/Dart؛ احذفه لتجنب استبدال نقطة الدخول."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
-        if (![fm copyItemAtPath:generatedEntry toPath:appEntry error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر نسخ نقطة دخول JavaScript: %@", error.localizedDescription ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
-    }
     BOOL hasIcon = [fm fileExistsAtPath:[appDir stringByAppendingPathComponent:@"AppIcon.png"]];
     if (!hasIcon) {
         NSString *icon = [projectPath stringByAppendingPathComponent:@"AppIcon.png"];
         if ([fm fileExistsAtPath:icon]) { [fm copyItemAtPath:icon toPath:[appDir stringByAppendingPathComponent:@"AppIcon.png"] error:nil]; hasIcon = [fm fileExistsAtPath:[appDir stringByAppendingPathComponent:@"AppIcon.png"]]; }
     }
     NSMutableDictionary *plist = [@{@"CFBundleExecutable": executableName, @"CFBundleIdentifier": bundleID, @"CFBundleName": displayName, @"CFBundleDisplayName": displayName, @"CFBundleShortVersionString": version, @"CFBundleVersion": buildNumber, @"CFBundlePackageType": @"APPL", @"CFBundleSignature": @"????", @"LSRequiresIPhoneOS": @YES, @"CFBundleInfoDictionaryVersion": @"6.0", @"MinimumOSVersion": minimum, @"UIDeviceFamily": @[@1, @2], @"UIRequiredDeviceCapabilities": @[@"arm64"], @"UISupportedInterfaceOrientations": @[@"UIInterfaceOrientationPortrait", @"UIInterfaceOrientationLandscapeLeft", @"UIInterfaceOrientationLandscapeRight"], @"CFBundleDevelopmentRegion": @"ar", @"CFBundleLocalizations": @[@"ar", @"en"], @"CFBundleSupportedPlatforms": @[@"iPhoneOS"], @"DTPlatformName": @"iphoneos", @"DTPlatformVersion": sdkVersion, @"DTSDKName": [@"iphoneos" stringByAppendingString:sdkVersion], @"UIApplicationSupportsIndirectInputEvents": @YES} mutableCopy];
-    if (!sceneDelegateClass.length) { *errorMessage = @"تعذر تحديد SceneDelegate منفّذ داخل التطبيق."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
-    NSMutableDictionary *sceneConfiguration = [@{@"UISceneConfigurationName": @"Default Configuration", @"UISceneClassName": @"UIWindowScene", @"UISceneDelegateClassName": sceneDelegateClass} mutableCopy];
-    plist[@"UIApplicationSceneManifest"] = @{@"UIApplicationSupportsMultipleScenes": @NO, @"UISceneConfigurations": @{@"UIWindowSceneSessionRoleApplication": @[sceneConfiguration]}};
+    if (!swiftUIApp) {
+        if (!sceneDelegateClass.length) { *errorMessage = @"تعذر تحديد SceneDelegate منفّذ داخل التطبيق."; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+        NSMutableDictionary *sceneConfiguration = [@{@"UISceneConfigurationName": @"Default Configuration", @"UISceneClassName": @"UIWindowScene", @"UISceneDelegateClassName": sceneDelegateClass} mutableCopy];
+        plist[@"UIApplicationSceneManifest"] = @{@"UIApplicationSupportsMultipleScenes": @NO, @"UISceneConfigurations": @{@"UIWindowSceneSessionRoleApplication": @[sceneConfiguration]}};
+    }
     plist[@"UILaunchScreen"] = @{};
     if (hasIcon) plist[@"CFBundleIcons"] = @{@"CFBundlePrimaryIcon": @{@"CFBundleIconFiles": @[@"AppIcon"], @"UIPrerenderedIcon": @NO}};
     [plist addEntriesFromDictionary:IPADefaultUsageDescriptions()];
@@ -2297,26 +2168,17 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
     plist[@"DTPlatformName"] = @"iphoneos";
     plist[@"DTPlatformVersion"] = sdkVersion;
     plist[@"DTSDKName"] = [@"iphoneos" stringByAppendingString:sdkVersion];
+    if (swiftUIApp) [plist removeObjectForKey:@"UIApplicationSceneManifest"];
     NSData *plistData = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListXMLFormat_v1_0 options:0 error:&error];
     if (!plistData || ![plistData writeToFile:[appDir stringByAppendingPathComponent:@"Info.plist"] options:NSDataWritingAtomic error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر كتابة Info.plist: %@", error.localizedDescription ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     if (![@"APPL????" writeToFile:[appDir stringByAppendingPathComponent:@"PkgInfo"] atomically:YES encoding:NSASCIIStringEncoding error:&error]) { *errorMessage = [NSString stringWithFormat:@"تعذر كتابة PkgInfo: %@", error.localizedDescription ?: @"خطأ غير معروف"]; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    if (progress) progress(@"تجهيز الحزمة", 0.90);
     if (keyboardEnabled) {
         NSString *keyboardError = nil;
         if (!IPABuildKeyboardExtension(projectPath, buildDir, appDir, sdk, headers, include, vendorFrameworks, glassHeader, minimum, sdkVersion, version, buildNumber, bundleID, displayName, config, log, progress, &keyboardError)) { *errorMessage = keyboardError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     }
     NSString *codeResourcesError = nil;
     if (!IPAWriteCodeResources(appDir, executableName, &codeResourcesError)) { *errorMessage = codeResourcesError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
-    if (mode == 2) {
-        if (progress) progress(@"توقيع التطبيق", 0.93);
-        log(@"توقيع التطبيق داخل الستوديو بالشهادة المستوردة...");
-        NSError *signError = nil;
-        if (![ZSSigner signAppBundleAtPath:appDir error:&signError]) {
-            *errorMessage = signError.localizedDescription ?: @"تعذر توقيع التطبيق بالشهادة المستوردة.";
-            [fm removeItemAtPath:finalIPA error:nil];
-            return NO;
-        }
-        log(@"اكتمل التوقيع داخل الستوديو.");
-    }
     if (progress) progress(@"تغليف IPA", 0.95); log(@"تغليف Payload داخل IPA بدون روابط رمزية...");
     NSString *zipError = nil;
     NSString *temporaryIPA = [buildDir stringByAppendingPathComponent:ipaName];
@@ -2325,9 +2187,6 @@ log([NSString stringWithFormat:@"SDK Zenith المطوّر 16.4 مع أساسي�
     unsigned long long size = [fm attributesOfItemAtPath:finalIPA error:nil][NSFileSize] ? [[fm attributesOfItemAtPath:finalIPA error:nil][NSFileSize] unsignedLongLongValue] : 0;
     log([NSString stringWithFormat:@"اكتمل بناء IPA بنجاح: %@ (%llu بايت)", ipaName, size]);
     *outputIPA = finalIPA; return YES;
-}
-static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressBlock progress, NSString **outputIPA, NSString **errorMessage) {
-    return IPABuildProjectMode(projectPath, log, progress, outputIPA, errorMessage, 0);
 }
 static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;return [[docs stringByAppendingPathComponent:@"IPABuildLogs"] stringByAppendingPathComponent:[projectPath.lastPathComponent stringByAppendingPathExtension:@"log"]];} static void IPAPersistLog(NSString *projectPath,NSString *line){NSString *path=IPABuildLogPath(projectPath);[NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];NSData *data=[[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];if(![NSFileManager.defaultManager fileExistsAtPath:path])[data writeToFile:path atomically:YES];else{NSFileHandle *handle=[NSFileHandle fileHandleForWritingAtPath:path];[handle seekToEndOfFile];[handle writeData:data];[handle closeFile];}} static void IPAShowAlert(UIViewController *presenter, NSString *title, NSString *message) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
@@ -2770,7 +2629,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
     }];
 }
 - (void)addFile {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"ملف جديد" message:@"المصادر: .m/.mm/.c/.cpp/.swift/.dart/.js/.mjs؛ والموارد: .json/.html/.css/.txt والصور داخل Resources/." preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"ملف جديد" message:@"المصادر: .m/.mm/.c/.cpp/.swift/.js/.mjs؛ والموارد: .json/.html/.css/.txt والصور داخل Resources/." preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder = @"اسم الملف"; field.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight; }];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
@@ -2870,7 +2729,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 @implementation IPAProjectViewController {
     UITextField *_nameField; UITextField *_bundleField; UITextField *_versionField; UITextField *_buildField;
     UITextField *_minimumField; UITextField *_frameworksField; UITextField *_librariesField;
-    UITextView *_logView; ZSBuildProgressView *_buildProgress; UIButton *_buildButton; UIButton *_shareButton; UIButton *_previewButton; UIButton *_signButton; NSString *_lastIPA; UITextField *_ownerField; UITextField *_repoField; UITextField *_branchField; UITextField *_tokenField; UILabel *_githubStatus; UIImageView *_iconPreview; TFGitHubRepositories *_githubClient; NSString *_backgroundToken; BOOL _githubAuthRecovery; NSString *_githubResumeAction; NSString *_githubResumeOwner; NSString *_githubResumeRepo; NSString *_githubResumeBranch; NSMutableString *_logBuffer; BOOL _logFlushScheduled; NSString *_githubDeviceCode; NSString *_githubUserCode; BOOL _githubPolling; NSUInteger _githubPollGeneration; BOOL _githubPollInFlight; ASWebAuthenticationSession *_githubAuthSession; id _githubActiveObserver;
+    UITextView *_logView; ZSBuildProgressView *_buildProgress; UIButton *_buildButton; UIButton *_shareButton; NSString *_lastIPA; UITextField *_ownerField; UITextField *_repoField; UITextField *_branchField; UITextField *_tokenField; UILabel *_githubStatus; UIImageView *_iconPreview; TFGitHubRepositories *_githubClient; NSString *_backgroundToken; BOOL _githubAuthRecovery; NSString *_githubResumeAction; NSString *_githubResumeOwner; NSString *_githubResumeRepo; NSString *_githubResumeBranch; NSMutableString *_logBuffer; BOOL _logFlushScheduled; NSString *_githubDeviceCode; NSString *_githubUserCode; BOOL _githubPolling; NSUInteger _githubPollGeneration; BOOL _githubPollInFlight; ASWebAuthenticationSession *_githubAuthSession; id _githubActiveObserver;
 }
 - (UITextField *)fieldWithTitle:(NSString *)title value:(NSString *)value stack:(UIStackView *)stack ltr:(BOOL)ltr {
     UILabel *label = [UILabel new]; label.text = title; label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline]; label.textColor = UIColor.labelColor; [stack addArrangedSubview:label];
@@ -2928,8 +2787,6 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
     [self buttonWithTitle:@"ملفات المشروع" action:@selector(openFiles) stack:stack];
     [self buttonWithTitle:@"اختيار أيقونة من الاستوديو أو الملفات" action:@selector(chooseIconSource) stack:stack];
     [self addSectionHeader:@"البناء والمشاركة" stack:stack]; _buildButton = [self buttonWithTitle:@"بناء IPA" action:@selector(buildIPA) stack:stack]; _buildButton.backgroundColor=UIColor.whiteColor; _buildButton.layer.borderColor=UIColor.whiteColor.CGColor; [_buildButton setTitleColor:UIColor.blackColor forState:UIControlStateNormal]; [_buildButton setTitleColor:UIColor.secondaryLabelColor forState:UIControlStateDisabled]; [_buildButton.heightAnchor constraintEqualToConstant:52].active=YES;
-    _previewButton = [self buttonWithTitle:@"معاينة" action:@selector(previewIPA) stack:stack];
-    _signButton = [self buttonWithTitle:@"توقيع وتثبيت" action:@selector(signAndInstallIPA) stack:stack];
     _buildProgress = [ZSBuildProgressView new]; _buildProgress.hidden = YES; [stack addArrangedSubview:_buildProgress];
     _shareButton = [self buttonWithTitle:@"مشاركة / تصدير IPA" action:@selector(shareIPA) stack:stack]; _shareButton.alpha=_shareButton.enabled?1:0.45; _shareButton.enabled = NO;
     UILabel *logLabel = [UILabel new]; logLabel.text = @"سجل البناء"; logLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline]; logLabel.textColor=UIColor.labelColor; [stack addArrangedSubview:logLabel];
@@ -2976,85 +2833,6 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 - (void)flushLogBuffer{_logFlushScheduled=NO;if(!_logBuffer.length||!_logView)return;BOOL nearBottom=_logView.contentSize.height<=_logView.bounds.size.height+80||_logView.contentOffset.y+_logView.bounds.size.height>=_logView.contentSize.height-80;NSString *chunk=[_logBuffer copy];[_logBuffer setString:@""];[_logView.textStorage beginEditing];[_logView.textStorage appendAttributedString:ZSBuildLogAttributedString(chunk,_logView.font,_logView.textColor?:UIColor.labelColor)];NSUInteger cap=120000;if(_logView.textStorage.length>cap){NSUInteger remove=_logView.textStorage.length-cap;NSString *head=[_logView.textStorage.string substringToIndex:MIN(remove+1000,_logView.textStorage.length)];NSRange nl=[head rangeOfString:@"\n" options:0 range:NSMakeRange(remove,head.length-remove)];if(nl.location!=NSNotFound)remove=nl.location+1;[_logView.textStorage deleteCharactersInRange:NSMakeRange(0,remove)];}[_logView.textStorage endEditing];if(nearBottom)[_logView scrollRangeToVisible:NSMakeRange(_logView.text.length,0)];}
 - (void)appendLog:(NSString *)line{IPAPersistLog(self.projectPath,line);dispatch_async(dispatch_get_main_queue(),^{if(!self->_logBuffer)self->_logBuffer=[NSMutableString string];[self->_logBuffer appendFormat:@"%@\n",line];if(self->_logBuffer.length>20000){[self flushLogBuffer];return;}if(!self->_logFlushScheduled){self->_logFlushScheduled=YES;dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.15*NSEC_PER_SEC)),dispatch_get_main_queue(),^{[self flushLogBuffer];});}});}
 - (void)exportLog{NSString *full=[NSString stringWithContentsOfFile:IPABuildLogPath(self.projectPath) encoding:NSUTF8StringEncoding error:nil]?:_logView.text?:@"";NSString *path=[NSTemporaryDirectory() stringByAppendingPathComponent:@"ZenithStudio-BuildLog.txt"];NSError *error=nil;if(![full writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&error]){IPAShowAlert(self,@"تصدير السجل",error.localizedDescription?:@"تعذر إنشاء ملف السجل.");return;}UIActivityViewController *share=[[UIActivityViewController alloc]initWithActivityItems:@[[NSURL fileURLWithPath:path]] applicationActivities:nil];share.popoverPresentationController.sourceView=self.view;share.popoverPresentationController.sourceRect=self.view.bounds;[self presentViewController:share animated:YES completion:nil];}
-
-
-- (BOOL)requireCertificateForAction:(NSString *)action {
-    if (!ZSCertificateStore.sharedStore.hasCertificate) {
-        IPAShowAlert(self, action, @"لا توجد شهادة مستوردة. أضف الشهادة من الإعدادات أولاً: ملف .p12 وملف .mobileprovision وكلمة مرور اختيارية.");
-        return NO;
-    }
-    if (ZSCertificateStore.sharedStore.isExpired) {
-        IPAShowAlert(self, action, @"الشهادة المستوردة منتهية. استبدلها من الإعدادات.");
-        return NO;
-    }
-    return YES;
-}
-- (void)runBuildMode:(NSInteger)mode title:(NSString *)title completion:(void (^)(NSString *output))completion {
-    if (![self saveSettings]) return;
-    if (TMCBuildIsRunning()) { IPAShowAlert(self, @"بناء قيد التشغيل", @"يوجد بناء آخر قيد التشغيل. انتظر حتى ينتهي."); return; }
-    _buildButton.enabled = NO; _previewButton.enabled = NO; _signButton.enabled = NO; _shareButton.enabled = NO;
-    [_buildProgress startWithTitle:title stage:@"تجهيز ملفات المشروع"];
-    _logView.text = @""; [NSFileManager.defaultManager removeItemAtPath:IPABuildLogPath(self.projectPath) error:nil];
-    UIBackgroundTaskIdentifier backgroundTask = ZSBuildBackgroundBegin();
-    NSString *projectPath = self.projectPath;
-    __weak typeof(self) weakSelf = self;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSString *output = nil; NSString *errorMessage = nil;
-        BOOL ok = IPABuildProjectMode(projectPath,
-            ^(NSString *line) { __strong typeof(weakSelf) strongSelf = weakSelf; if (strongSelf) [strongSelf appendLog:line]; else IPAPersistLog(projectPath, line); },
-            ^(NSString *stage, double fraction) { dispatch_async(dispatch_get_main_queue(), ^{ __strong typeof(weakSelf) strongSelf = weakSelf; [strongSelf->_buildProgress updateFraction:fraction stage:stage]; }); },
-            &output, &errorMessage, mode);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            ZSBuildBackgroundEnd(backgroundTask);
-            __strong typeof(weakSelf) strongSelf = weakSelf; if (!strongSelf) return;
-            strongSelf->_buildButton.enabled = YES; strongSelf->_previewButton.enabled = YES; strongSelf->_signButton.enabled = YES;
-            [strongSelf->_buildProgress finishWithSuccess:ok stage:ok?(mode==2?@"جاهز للتثبيت":mode==1?@"اكتمل بناء المعاينة":nil):nil];
-            if (ok) { if (completion) completion(output); }
-            else {
-                [strongSelf appendLog:[NSString stringWithFormat:@"فشل %@: %@", title, errorMessage ?: @"خطأ غير معروف"]];
-                IPAShowAlert(strongSelf, title, errorMessage ?: @"خطأ غير معروف");
-            }
-        });
-    });
-}
-- (void)previewIPA {
-    if (![self requireCertificateForAction:@"المعاينة"]) return;
-    __weak typeof(self) weakSelf = self;
-    [self runBuildMode:1 title:@"المعاينة" completion:^(NSString *output) {
-        __strong typeof(weakSelf) strongSelf = weakSelf; if (!strongSelf) return;
-        // Sign a uniquely named copy so dyld loads fresh code each time
-        // and the build artifact itself is never modified.
-        NSString *previewDir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"ZenithPreview"];
-        [NSFileManager.defaultManager createDirectoryAtPath:previewDir withIntermediateDirectories:YES attributes:nil error:nil];
-        NSString *copy = [previewDir stringByAppendingPathComponent:
-            [NSString stringWithFormat:@"Preview-%@.dylib", NSUUID.UUID.UUIDString]];
-        NSError *error = nil;
-        NSDictionary *config = IPAReadConfig(strongSelf.projectPath);
-        NSString *bundleID = IPAConfigString(config, @"bundleID", @"com.zenith.preview");
-        if (![NSFileManager.defaultManager copyItemAtPath:output toPath:copy error:&error] ||
-            ![ZSSigner signMachOAtPath:copy ident:bundleID entitlements:nil infoPlistData:nil error:&error]) {
-            IPAShowAlert(strongSelf, @"المعاينة", error.localizedDescription ?: @"تعذر توقيع كود المعاينة بالشهادة المستوردة.");
-            return;
-        }
-        if (![ZSPreview presentIPAProjectPreviewDylibAtPath:copy from:strongSelf error:&error])
-            IPAShowAlert(strongSelf, @"المعاينة", error.localizedDescription ?: @"تعذر فتح المعاينة.");
-    }];
-}
-- (void)signAndInstallIPA {
-    if (![self requireCertificateForAction:@"توقيع وتثبيت"]) return;
-    __weak typeof(self) weakSelf = self;
-    [self runBuildMode:2 title:@"توقيع وتثبيت" completion:^(NSString *output) {
-        __strong typeof(weakSelf) strongSelf = weakSelf; if (!strongSelf) return;
-        strongSelf->_lastIPA = output;
-        strongSelf->_shareButton.enabled = YES; strongSelf->_shareButton.alpha = 1;
-        NSDictionary *config = IPAReadConfig(strongSelf.projectPath);
-        [ZSInstall presentInstallForSignedIPAAtPath:output
-                                          bundleID:IPAConfigString(config, @"bundleID", @"com.example.myapp")
-                                           version:IPAConfigString(config, @"version", @"1.0")
-                                              name:IPAConfigString(config, @"displayName", strongSelf.projectPath.lastPathComponent)
-                                              from:strongSelf];
-    }];
-}
 
 - (void)buildIPA {
     if (![self saveSettings]) return;
@@ -3534,14 +3312,21 @@ if (![authSession start]) { strongSelf->_githubAuthSession=nil; [strongSelf fini
         @{@"title":@"C++",@"type":@"cpp"},
         @{@"title":@"JavaScript",@"type":@"javascript"},
         @{@"title":@"لوحة مفاتيح — Objective-C",@"type":@"objc",@"keyboard":@YES},
-        @{@"title":@"Swift",@"type":@"swift"},
-        @{@"title":@"Dart",@"type":@"dart"}
+        @{@"title":@"Swift",@"type":@"swift"}
     ];
     for (NSDictionary *option in options) {
-        BOOL unsupported=[@[@"swift",@"dart"] containsObject:option[@"type"]];
-        NSString *optionTitle=unsupported?[NSString stringWithFormat:@"%@ — غير مدعومة بشكل كامل في الوقت الحالي",option[@"title"]]:option[@"title"];
+        BOOL isSwift=[option[@"type"] isEqual:@"swift"];
+        BOOL swiftSDKReady=ZSSwiftSDKManager.sharedManager.installedSDKPath!=nil;
+        NSString *optionTitle=isSwift&&!swiftSDKReady
+            ?@"Swift — يلزم تنزيل SDK من الإعدادات ← البناء ← Swift SDK"
+            :option[@"title"];
         UIAlertAction *languageAction=[UIAlertAction actionWithTitle:optionTitle style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-            UIAlertController *nameAlert=[UIAlertController alertControllerWithTitle:option[@"title"] message:[option[@"keyboard"] boolValue] ? @"أدخل اسم التطبيق. تنبيه: لوحة المفاتيح تستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع." : @"أدخل اسم التطبيق" preferredStyle:UIAlertControllerStyleAlert];
+            NSString *nameMessage=[option[@"keyboard"] boolValue]
+                ?@"أدخل اسم التطبيق. تنبيه: لوحة المفاتيح تستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع."
+                :(isSwift&&!swiftSDKReady
+                    ?@"أدخل اسم التطبيق. تنبيه: بناء Swift يحتاج تنزيل iOS SDK أولاً من الإعدادات ← البناء ← Swift SDK بحساب Apple الخاص بك؛ يمكنك إنشاء المشروع الآن وتنزيل SDK قبل البناء. حدود Swift: @StateObject يعمل، و@State و@Observable و#Preview و@Model غير مدعومة في الوقت الحالي."
+                    :@"أدخل اسم التطبيق");
+            UIAlertController *nameAlert=[UIAlertController alertControllerWithTitle:option[@"title"] message:nameMessage preferredStyle:UIAlertControllerStyleAlert];
             [nameAlert addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder=@"اسم التطبيق"; }];
             [nameAlert addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
             [nameAlert addAction:[UIAlertAction actionWithTitle:@"إنشاء" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *createAction) {
@@ -3566,7 +3351,9 @@ if (![authSession start]) { strongSelf->_githubAuthSession=nil; [strongSelf fini
             __strong typeof(weakSelf) strongSelf=weakSelf;
             if (strongSelf) [strongSelf presentViewController:nameAlert animated:YES completion:nil];
         }];
-        languageAction.enabled=!unsupported;
+        // Swift stays selectable; without the SDK the name alert below
+        // explains the download step instead of silently disabling it.
+        languageAction.enabled=YES;
         [types addAction:languageAction];
     }
     [types addAction:[UIAlertAction actionWithTitle:@"إلغاء" style:UIAlertActionStyleCancel handler:nil]];
