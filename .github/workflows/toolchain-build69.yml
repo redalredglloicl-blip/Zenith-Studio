@@ -47,7 +47,7 @@ env:
 jobs:
   host:
     name: host (macOS tools)
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 350
     steps:
       - name: Checkout
@@ -145,7 +145,7 @@ jobs:
   ios-llvm:
     name: ios-llvm (LLVM + cmark + compiler-rt)
     needs: host
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 350
     steps:
       - name: Checkout
@@ -283,7 +283,7 @@ jobs:
     # build-ios.sh swift still needs the host tablegens/native tools, so this
     # job restores both the host tree and the iOS LLVM tree.
     needs: [host, ios-llvm]
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 350
     steps:
       - name: Checkout
