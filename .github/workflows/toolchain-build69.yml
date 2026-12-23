@@ -62,14 +62,29 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: toolchain69-host-${{ hashFiles('toolchain/**') }}
+          key: toolchain69-host-v2
           restore-keys: |
             toolchain69-host-
 
+      - name: Reuse published host archive if present
+        id: host-reuse
+        run: |
+          set -uo pipefail
+          mkdir -p toolchain/work/dist-upload
+          if gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'toolchain-host.tar.zst' --pattern 'toolchain-host.tar.zst.sha256' --dir toolchain/work/dist-upload --clobber; then
+            ls -lh toolchain/work/dist-upload/
+            echo "reuse=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no published host archive; building from source"
+            echo "reuse=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Clone pinned sources and apply patches
+        if: steps.host-reuse.outputs.reuse != 'true'
         run: bash toolchain/ci-clone-sources.sh
 
       - name: Build host toolchain
+        if: steps.host-reuse.outputs.reuse != 'true'
         run: |
           set -euo pipefail
           mkdir -p toolchain/work/logs
@@ -83,6 +98,7 @@ jobs:
           du -sh toolchain/work/build/host/*
 
       - name: Verify host outputs
+        if: steps.host-reuse.outputs.reuse != 'true'
         run: |
           set -euo pipefail
           test -x toolchain/work/build/host/llvm-macosx-arm64/bin/llvm-tblgen
@@ -93,6 +109,7 @@ jobs:
           echo "- host tree: $(du -sh toolchain/work/build/host | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Pack host tree (whole, minus objects) and publish
+        if: steps.host-reuse.outputs.reuse != 'true'
         run: |
           set -euo pipefail
           echo "object files to drop: $(find toolchain/work/build/host -name '*.o' | wc -l | tr -d ' ')"
@@ -119,6 +136,7 @@ jobs:
           compression-level: 0
 
       - name: Publish host archive to release
+        if: steps.host-reuse.outputs.reuse != 'true'
         run: bash toolchain/ci-release.sh "$RELEASE_TAG" toolchain/work/dist-upload/toolchain-host.tar.zst
 
       - name: Diagnostics on failure
@@ -160,7 +178,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: toolchain69-ios-llvm-${{ hashFiles('toolchain/**') }}
+          key: toolchain69-ios-llvm-v2
           restore-keys: |
             toolchain69-ios-llvm-
 
@@ -298,7 +316,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: toolchain69-ios-swift-${{ hashFiles('toolchain/**') }}
+          key: toolchain69-ios-swift-v2
           restore-keys: |
             toolchain69-ios-swift-
 
