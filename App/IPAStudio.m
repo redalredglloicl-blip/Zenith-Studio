@@ -677,6 +677,9 @@ static BOOL IPAConvertLegacyFixupsToChained(NSString *path, NSString **errorMess
     }
     NSMutableArray<NSDictionary *> *segments = [NSMutableArray array];
     NSUInteger dyldCommandOffset = NSNotFound;
+    NSUInteger linkeditCommandOffset = NSNotFound;
+    NSUInteger signatureCommandOffset = NSNotFound;
+    struct linkedit_data_command signatureCommand = {0};
     struct dyld_info_command dyldInfo = {0};
     BOOL hasChained = NO;
     NSUInteger offset = sizeof(header);
@@ -699,11 +702,15 @@ static BOOL IPAConvertLegacyFixupsToChained(NSString *path, NSString **errorMess
             [segments addObject:@{@"name": @(name), @"vmaddr": @(segment.vmaddr),
                                   @"vmsize": @(segment.vmsize), @"fileoff": @(segment.fileoff),
                                   @"filesize": @(segment.filesize)}];
+            if (strcmp(name, "__LINKEDIT") == 0) linkeditCommandOffset = offset;
         } else if (command.cmd == LC_DYLD_INFO_ONLY && command.cmdsize >= sizeof(struct dyld_info_command)) {
             dyldCommandOffset = offset;
             memcpy(&dyldInfo, bytes + offset, sizeof(dyldInfo));
         } else if (command.cmd == LC_DYLD_CHAINED_FIXUPS) {
             hasChained = YES;
+        } else if (command.cmd == LC_CODE_SIGNATURE && command.cmdsize >= sizeof(struct linkedit_data_command)) {
+            signatureCommandOffset = offset;
+            memcpy(&signatureCommand, bytes + offset, sizeof(signatureCommand));
         }
         offset += command.cmdsize;
     }
@@ -885,10 +892,74 @@ static BOOL IPAConvertLegacyFixupsToChained(NSString *path, NSString **errorMess
                                   dyldInfo.weak_bind_off + dyldInfo.weak_bind_size,
                                   dyldInfo.lazy_bind_off + dyldInfo.lazy_bind_size};
         for (int i = 0; i < 3; i++) if (streamEnds[i] > regionEnd) regionEnd = streamEnds[i];
-        if (!regionStart || regionEnd > data.length || blobSize > regionEnd - regionStart ||
-            (dyldInfo.export_off && dyldInfo.export_off < regionStart + blobSize)) {
-            if (errorMessage) *errorMessage = @"تعذر تحويل إصلاحات dyld إلى chained fixups: لا توجد مساحة كافية داخل الملف التنفيذي.";
-            return NO;
+        BOOL blobFitsRegion = regionStart && regionEnd <= data.length &&
+            blobSize <= regionEnd - regionStart &&
+            !(dyldInfo.export_off && dyldInfo.export_off < regionStart + blobSize);
+        uint32_t blobOffset = regionStart;
+        if (!blobFitsRegion) {
+            // Grow: blob takes the signature's place at EOF, signature
+            // moves after it. Only when LINKEDIT+signature end at EOF.
+            NSDictionary *linkeditSegment = nil;
+            for (NSDictionary *segment in segments)
+                if ([segment[@"name"] isEqualToString:@"__LINKEDIT"]) linkeditSegment = segment;
+            uint64_t linkeditEnd = linkeditSegment ?
+                [linkeditSegment[@"fileoff"] unsignedLongLongValue] +
+                [linkeditSegment[@"filesize"] unsignedLongLongValue] : 0;
+            if (!regionStart || regionEnd > data.length ||
+                linkeditCommandOffset == NSNotFound ||
+                signatureCommandOffset == NSNotFound ||
+                !signatureCommand.dataoff || !signatureCommand.datasize ||
+                (uint64_t)signatureCommand.dataoff + signatureCommand.datasize != data.length ||
+                linkeditEnd != data.length) {
+                if (errorMessage) *errorMessage = @"تعذر تحويل إصلاحات dyld إلى chained fixups: لا توجد مساحة كافية داخل الملف التنفيذي.";
+                return NO;
+            }
+            blobOffset = (signatureCommand.dataoff + 7) & ~7U;
+            uint32_t newSignatureOffset = (blobOffset + blobSize + 15) & ~15U;
+            NSData *signatureBytes = [data subdataWithRange:
+                NSMakeRange(signatureCommand.dataoff, signatureCommand.datasize)];
+            [data setLength:newSignatureOffset + signatureCommand.datasize];
+            bytes = data.mutableBytes;
+            memset(bytes + signatureCommand.dataoff, 0,
+                   newSignatureOffset - signatureCommand.dataoff);
+            memcpy(bytes + newSignatureOffset, signatureBytes.bytes,
+                   signatureBytes.length);
+            struct linkedit_data_command movedSignature = signatureCommand;
+            movedSignature.dataoff = newSignatureOffset;
+            memcpy(bytes + signatureCommandOffset, &movedSignature,
+                   sizeof(movedSignature));
+            struct segment_command_64 linkedit;
+            memcpy(&linkedit, bytes + linkeditCommandOffset, sizeof(linkedit));
+            linkedit.filesize += newSignatureOffset - signatureCommand.dataoff;
+            uint64_t alignedVMSize = (linkedit.filesize + 0x3fffULL) & ~0x3fffULL;
+            if (alignedVMSize > linkedit.vmsize) linkedit.vmsize = alignedVMSize;
+            memcpy(bytes + linkeditCommandOffset, &linkedit, sizeof(linkedit));
+            // Point the CodeDirectory codeLimit at the moved signature so
+            // the later signature-space reservation refreshes page hashes
+            // over the whole grown file.
+            uint8_t *superBlob = bytes + newSignatureOffset;
+            if (signatureCommand.datasize >= 12 &&
+                IPAReadBE32(superBlob) == 0xfade0cc0U) {
+                uint32_t slotCount = IPAReadBE32(superBlob + 8);
+                if (slotCount <= 64 &&
+                    12 + (uint64_t)slotCount * 8 <= signatureCommand.datasize) {
+                    for (uint32_t slot = 0; slot < slotCount; slot++) {
+                        uint8_t *entry = superBlob + 12 + slot * 8;
+                        if (IPAReadBE32(entry) != 0) continue;
+                        uint32_t cdOffset = IPAReadBE32(entry + 4);
+                        if (cdOffset <= signatureCommand.datasize &&
+                            signatureCommand.datasize - cdOffset >= 44 &&
+                            IPAReadBE32(superBlob + cdOffset) == 0xfade0c02U) {
+                            uint8_t *codeLimitField = superBlob + cdOffset + 32;
+                            codeLimitField[0] = (newSignatureOffset >> 24) & 0xff;
+                            codeLimitField[1] = (newSignatureOffset >> 16) & 0xff;
+                            codeLimitField[2] = (newSignatureOffset >> 8) & 0xff;
+                            codeLimitField[3] = newSignatureOffset & 0xff;
+                        }
+                        break;
+                    }
+                }
+            }
         }
         NSMutableData *blob = [NSMutableData dataWithLength:blobSize];
         uint8_t *blobBytes = blob.mutableBytes;
@@ -972,10 +1043,10 @@ static BOOL IPAConvertLegacyFixupsToChained(NSString *path, NSString **errorMess
             }
         }
         memset(bytes + regionStart, 0, regionEnd - regionStart);
-        memcpy(bytes + regionStart, blobBytes, blobSize);
+        memcpy(bytes + blobOffset, blobBytes, blobSize);
         // Replace LC_DYLD_INFO_ONLY (48 bytes) with the two 16-byte
         // linkedit commands and shift the remaining load commands up.
-        struct linkedit_data_command chained = {LC_DYLD_CHAINED_FIXUPS, 16, regionStart, blobSize};
+        struct linkedit_data_command chained = {LC_DYLD_CHAINED_FIXUPS, 16, blobOffset, blobSize};
         struct linkedit_data_command exports = {LC_DYLD_EXPORTS_TRIE, 16, dyldInfo.export_off, dyldInfo.export_size};
         NSUInteger commandsEnd = sizeof(header) + header.sizeofcmds;
         memcpy(bytes + dyldCommandOffset, &chained, sizeof(chained));
@@ -1022,6 +1093,7 @@ static BOOL IPAReserveCodeSignatureSpace(NSString *path, NSString **errorMessage
     NSUInteger linkeditCommandOffset = NSNotFound;
     struct linkedit_data_command signature = {0};
     struct segment_command_64 linkedit = {0};
+    uint64_t firstSegmentDataOffset = UINT64_MAX;
     NSUInteger offset = sizeof(header);
     for (uint32_t index = 0; index < header.ncmds; index++) {
         if (offset > data.length || data.length - offset < sizeof(struct load_command)) {
@@ -1044,12 +1116,84 @@ static BOOL IPAReserveCodeSignatureSpace(NSString *path, NSString **errorMessage
                 linkeditCommandOffset = offset;
                 linkedit = segment;
             }
+            if (segment.fileoff > 0 && segment.filesize > 0 &&
+                segment.fileoff < firstSegmentDataOffset)
+                firstSegmentDataOffset = segment.fileoff;
         }
         offset += command.cmdsize;
     }
-    if (signatureCommandOffset == NSNotFound || linkeditCommandOffset == NSNotFound) {
+    if (linkeditCommandOffset == NSNotFound) {
         if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج بلا موضع توقيع LC_CODE_SIGNATURE أو مقطع __LINKEDIT.";
         return NO;
+    }
+    if (signatureCommandOffset == NSNotFound) {
+        // Embedded dylibs built elsewhere may carry no signature command
+        // at all (device warning for libZenithTest.dylib). Synthesize an
+        // ad-hoc placeholder: append a minimal SuperBlob+CodeDirectory at
+        // EOF inside __LINKEDIT and add LC_CODE_SIGNATURE in the headerpad
+        // slack after the load commands, so the signer has room to write.
+        NSUInteger commandsEnd = sizeof(header) + header.sizeofcmds;
+        uint64_t linkeditEnd = linkedit.fileoff + linkedit.filesize;
+        if (linkeditEnd != data.length || commandsEnd + 16 > data.length ||
+            commandsEnd + 16 > firstSegmentDataOffset ||
+            memcmp(bytes + commandsEnd, "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 16) != 0) {
+            if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج بلا موضع توقيع LC_CODE_SIGNATURE أو مقطع __LINKEDIT.";
+            return NO;
+        }
+        uint32_t pageSize = 0x4000;
+        uint32_t codeSlots = (uint32_t)((data.length + pageSize - 1) / pageSize);
+        uint32_t hashOffset = 88;
+        uint32_t cdLength = hashOffset + codeSlots * CC_SHA256_DIGEST_LENGTH;
+        uint32_t superLength = 20 + cdLength;
+        uint32_t signatureOffset = (uint32_t)data.length;
+        [data increaseLengthBy:superLength];
+        bytes = data.mutableBytes;
+        uint8_t *superBlob = bytes + signatureOffset;
+        memset(superBlob, 0, superLength);
+        uint8_t *cd = superBlob + 20;
+        // SuperBlob header + one CodeDirectory slot (big-endian fields).
+        #define IPAWriteBE32At(ptr, val) do { uint32_t _v = (val); (ptr)[0]=(_v>>24)&0xff; (ptr)[1]=(_v>>16)&0xff; (ptr)[2]=(_v>>8)&0xff; (ptr)[3]=_v&0xff; } while (0)
+        IPAWriteBE32At(superBlob, 0xfade0cc0U);
+        IPAWriteBE32At(superBlob + 4, superLength);
+        IPAWriteBE32At(superBlob + 8, 1);
+        IPAWriteBE32At(superBlob + 12, 0);
+        IPAWriteBE32At(superBlob + 16, 20);
+        IPAWriteBE32At(cd, 0xfade0c02U);
+        IPAWriteBE32At(cd + 4, cdLength);
+        IPAWriteBE32At(cd + 8, 0x20400U); // version
+        IPAWriteBE32At(cd + 12, 0x2U);    // flags: ad-hoc
+        IPAWriteBE32At(cd + 16, hashOffset);
+        IPAWriteBE32At(cd + 20, 0);       // identOffset
+        IPAWriteBE32At(cd + 24, 0);       // specialSlots
+        IPAWriteBE32At(cd + 28, codeSlots);
+        IPAWriteBE32At(cd + 32, signatureOffset); // codeLimit
+        cd[36] = CC_SHA256_DIGEST_LENGTH;
+        cd[37] = 2;                       // SHA-256
+        cd[38] = 0;                       // platform
+        cd[39] = 14;                      // pageSize 2^14
+        for (uint32_t page = 0; page < codeSlots; page++) {
+            uint64_t start = (uint64_t)page * pageSize;
+            uint32_t length = (uint32_t)MIN((uint64_t)pageSize,
+                                            signatureOffset - start);
+            CC_SHA256(bytes + start, length,
+                      cd + hashOffset + (uint64_t)page * CC_SHA256_DIGEST_LENGTH);
+        }
+        struct linkedit_data_command created = {LC_CODE_SIGNATURE, 16,
+                                                signatureOffset, superLength};
+        memcpy(bytes + commandsEnd, &created, sizeof(created));
+        header.ncmds += 1;
+        header.sizeofcmds += 16;
+        memcpy(bytes, &header, sizeof(header));
+        struct segment_command_64 grownLinkedit = linkedit;
+        grownLinkedit.filesize += superLength;
+        uint64_t aligned = (grownLinkedit.filesize + 0x3fffULL) & ~0x3fffULL;
+        if (aligned > grownLinkedit.vmsize) grownLinkedit.vmsize = aligned;
+        memcpy(bytes + linkeditCommandOffset, &grownLinkedit,
+               sizeof(grownLinkedit));
+        // Fall through: normal padding below grows this to full room.
+        signatureCommandOffset = commandsEnd;
+        signature = created;
+        linkedit = grownLinkedit;
     }
     const uint32_t desiredSignatureSize = 65536;
     if (signature.datasize >= desiredSignatureSize) return YES;
@@ -3082,10 +3226,31 @@ static BOOL IPAFileContainsObjC(NSString *path){NSString *t=[NSString stringWith
 static BOOL IPAFileContainsCxx(NSString *path){NSString *t=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];for(NSString *k in @[@"std::",@"namespace ",@"template<",@"template <",@"#include <vector>",@"#include <string>",@"#include <algorithm>",@"#include <memory>",@"#include <iostream>"])if([t containsString:k])return YES;return NO;}
 static NSString *IPADisplayLogTail(NSString *text){NSUInteger cap=120000;if(text.length<=cap)return text?:@"";NSString *tail=[text substringFromIndex:text.length-cap];NSRange nl=[tail rangeOfString:@"\n"];if(nl.location!=NSNotFound)tail=[tail substringFromIndex:nl.location+1];return [@"… تم اختصار بداية السجل للعرض فقط؛ السجل الكامل محفوظ ويمكن تصديره.\n" stringByAppendingString:tail];}
 static BOOL IPACreateProject(NSString *name, NSString *projectType, BOOL keyboardEnabled, NSString **createdPath, NSString **errorMessage) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    // Name reuse is blocked only by a live project with the same display
+    // name. The on-disk folder is a sanitized form (every Arabic name
+    // becomes ZenithApp), so folder existence alone must not block
+    // creation after a same-named project was deleted.
+    for (NSString *entry in [fm contentsOfDirectoryAtPath:IPAProjectsRoot() error:nil] ?: @[]) {
+        NSString *existing = [IPAProjectsRoot() stringByAppendingPathComponent:entry];
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:existing isDirectory:&isDir] || !isDir) continue;
+        NSString *existingName = IPAConfigString(IPAReadConfig(existing), @"displayName", @"");
+        if (existingName.length &&
+            [existingName caseInsensitiveCompare:IPATrim(name)] == NSOrderedSame) {
+            *errorMessage = @"يوجد مشروع IPA بهذا الاسم. اختر اسماً آخر.";
+            return NO;
+        }
+    }
     NSString *folder = IPAExecutableName(name);
     NSString *path = [IPAProjectsRoot() stringByAppendingPathComponent:folder];
-    NSFileManager *fm = NSFileManager.defaultManager;
-    if ([fm fileExistsAtPath:path]) { *errorMessage = @"يوجد مشروع IPA بهذا الاسم. اختر اسماً آخر."; return NO; }
+    for (NSUInteger suffix = 2; [fm fileExistsAtPath:path]; suffix++) {
+        // Empty stale folder (interrupted create/delete): reclaim it.
+        if (![fm contentsOfDirectoryAtPath:path error:nil].count &&
+            [fm removeItemAtPath:path error:nil]) break;
+        path = [IPAProjectsRoot() stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"%@-%lu", folder, (unsigned long)suffix]];
+    }
     NSError *error = nil;
     if (![fm createDirectoryAtPath:[path stringByAppendingPathComponent:@"Resources"] withIntermediateDirectories:YES attributes:nil error:&error]) { *errorMessage = error.localizedDescription; return NO; }
     NSDictionary *config = @{@"displayName": name, @"bundleID": @"com.example.myapp", @"version": @"1.0", @"build": @"1", @"minimumIOS": @"15.0", @"sdkVersion": [projectType isEqual:@"swift"] ? @"27.3" : @"16.4", @"frameworks": @"", @"libraries": @"", @"projectType": projectType ?: @"objc", @"keyboardName": name, @"keyboardRequestsOpenAccess": @NO, @"keyboardPrimaryLanguage": @"ar"};
@@ -4029,7 +4194,8 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 }
 - (void)extractImportedArchive:(NSURL *)url password:(NSString *)password attempts:(NSUInteger)attempts messages:(NSMutableArray<NSString *> *)messages completion:(void (^)(void))completion {
     NSString *destination = [self currentDirectoryPath];
-    NSString *staging = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"IPAImport-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    NSString *stagingRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"IPAImport-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    NSString *staging = stagingRoot;
     BOOL isDeb = [url.lastPathComponent.lowercaseString hasSuffix:@".deb"];
     __weak typeof(self) weakSelf = self;
     __strong typeof(self) retainedSelf = self;
@@ -4043,6 +4209,26 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
             ok = NO;
             failure = @"الملف المضغوط فارغ.";
         }
+        if (ok && !strongSelf.currentFolder.length &&
+            ![NSFileManager.defaultManager fileExistsAtPath:
+                [staging stringByAppendingPathComponent:@"IPAProject.json"]]) {
+            // Archives often wrap the project in one top folder; unwrap
+            // it so IPAProject.json lands at the project root and its
+            // identity (name/bundle/version) actually applies.
+            NSArray<NSString *> *top = [NSFileManager.defaultManager
+                contentsOfDirectoryAtPath:staging error:nil] ?: @[];
+            NSMutableArray<NSString *> *dirs = [NSMutableArray array];
+            for (NSString *entry in top) {
+                if ([entry hasPrefix:@"."]) continue;
+                BOOL isDir = NO;
+                NSString *child = [staging stringByAppendingPathComponent:entry];
+                if ([NSFileManager.defaultManager fileExistsAtPath:child isDirectory:&isDir] && isDir)
+                    [dirs addObject:child];
+            }
+            if (dirs.count == 1 && [NSFileManager.defaultManager fileExistsAtPath:
+                    [dirs.firstObject stringByAppendingPathComponent:@"IPAProject.json"]])
+                staging = dirs.firstObject;
+        }
         if (ok) {
             NSMutableArray<NSString *> *conflicts = [NSMutableArray array];
             [strongSelf collectExtractedConflictsFrom:staging into:destination relative:@"" conflicts:conflicts];
@@ -4054,7 +4240,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
                 ok = NO;
             }
         }
-        [NSFileManager.defaultManager removeItemAtPath:staging error:nil];
+        [NSFileManager.defaultManager removeItemAtPath:stagingRoot error:nil];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!strongSelf) return;
             if (ok) {
@@ -4398,6 +4584,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 @implementation IPAProjectViewController {
     UITextField *_nameField; UITextField *_bundleField; UITextField *_versionField; UITextField *_buildField;
     UITextField *_minimumField; UITextField *_frameworksField; UITextField *_librariesField;
+    NSDictionary *_loadedFieldValues;
     UITextView *_logView; ZSBuildProgressView *_buildProgress; UIButton *_buildButton; UIButton *_shareButton; NSString *_lastIPA; UITextField *_ownerField; UITextField *_repoField; UITextField *_branchField; UITextField *_tokenField; UILabel *_githubStatus; UIImageView *_iconPreview; TFGitHubRepositories *_githubClient; NSString *_backgroundToken; BOOL _githubAuthRecovery; NSString *_githubResumeAction; NSString *_githubResumeOwner; NSString *_githubResumeRepo; NSString *_githubResumeBranch; NSMutableString *_logBuffer; BOOL _logFlushScheduled; NSString *_githubDeviceCode; NSString *_githubUserCode; BOOL _githubPolling; NSUInteger _githubPollGeneration; BOOL _githubPollInFlight; ASWebAuthenticationSession *_githubAuthSession; id _githubActiveObserver;
 }
 - (UITextField *)fieldWithTitle:(NSString *)title value:(NSString *)value stack:(UIStackView *)stack ltr:(BOOL)ltr {
@@ -4452,6 +4639,12 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
     _repoField = [self hiddenFieldWithValue:IPAConfigString(config, @"githubRepo", @"")];
     _branchField = [self hiddenFieldWithValue:IPAConfigString(config, @"githubBranch", @"main")];
     _tokenField = [self hiddenFieldWithValue:@""];
+    _loadedFieldValues = @{
+        @"displayName": _nameField.text ?: @"", @"bundleID": _bundleField.text ?: @"",
+        @"version": _versionField.text ?: @"", @"build": _buildField.text ?: @"",
+        @"minimumIOS": _minimumField.text ?: @"", @"frameworks": _frameworksField.text ?: @"",
+        @"libraries": _librariesField.text ?: @"",
+    };
       [self addSectionHeader:@"الأيقونة والملفات" stack:stack]; _iconPreview = [UIImageView new]; _iconPreview.contentMode = UIViewContentModeScaleAspectFit; [_iconPreview.heightAnchor constraintEqualToConstant:96].active = YES; [stack addArrangedSubview:_iconPreview]; [self refreshIconPreview];
     [self buttonWithTitle:@"ملفات المشروع" action:@selector(openFiles) stack:stack];
     [self buttonWithTitle:@"اختيار أيقونة من الاستوديو أو الملفات" action:@selector(chooseIconSource) stack:stack];
@@ -4462,8 +4655,41 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
     _logView = [UITextView new]; _logView.editable = NO; _logView.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
     _logView.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor; _logView.layer.cornerRadius=12; _logView.layer.borderWidth=0.5; _logView.layer.borderColor=UIColor.separatorColor.CGColor; _logView.textColor=UIColor.labelColor; _logView.textContainerInset=UIEdgeInsetsMake(12,12,12,12); _logView.selectable = YES; _logView.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive; UILongPressGestureRecognizer *copyLogGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(copyLog:)]; [_logView addGestureRecognizer:copyLogGesture]; NSString *savedLog = [NSString stringWithContentsOfFile:IPABuildLogPath(self.projectPath) encoding:NSUTF8StringEncoding error:nil]; if (savedLog.length) _logView.attributedText = ZSBuildLogAttributedString(IPADisplayLogTail(savedLog), _logView.font, UIColor.labelColor); [_logView.heightAnchor constraintEqualToConstant:260].active = YES; [stack addArrangedSubview:_logView];UIButton *exportLogButton=[UIButton buttonWithType:UIButtonTypeSystem];[exportLogButton setTitle:@"تصدير السجل" forState:UIControlStateNormal];[exportLogButton addTarget:self action:@selector(exportLog) forControlEvents:UIControlEventTouchUpInside];[stack addArrangedSubview:exportLogButton];
 }
+- (void)reloadConfigFieldsIfChangedOnDisk {
+    if (self.gitHubOnly || !_nameField) return;
+    NSDictionary *config = IPAReadConfig(self.projectPath);
+    NSDictionary *disk = @{
+        @"displayName": IPAConfigString(config, @"displayName", self.projectPath.lastPathComponent),
+        @"bundleID": IPAConfigString(config, @"bundleID", @"com.example.myapp"),
+        @"version": IPAConfigString(config, @"version", @"1.0"),
+        @"build": IPAConfigString(config, @"build", @"1"),
+        @"minimumIOS": IPAConfigString(config, @"minimumIOS", @"15.0"),
+        @"frameworks": IPAConfigString(config, @"frameworks", @""),
+        @"libraries": IPAConfigString(config, @"libraries", @""),
+    };
+    if (!_loadedFieldValues) { _loadedFieldValues = disk; return; }
+    // Apply disk values only to fields the user has not edited since
+    // they were loaded, so imported identity wins without losing edits.
+    NSMutableDictionary *loaded = [_loadedFieldValues mutableCopy];
+    struct { NSString *key; UITextField *field; } rows[] = {
+        {@"displayName", _nameField}, {@"bundleID", _bundleField},
+        {@"version", _versionField}, {@"build", _buildField},
+        {@"minimumIOS", _minimumField}, {@"frameworks", _frameworksField},
+        {@"libraries", _librariesField},
+    };
+    for (NSUInteger i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        NSString *key = rows[i].key;
+        if ([IPATrim(rows[i].field.text ?: @"") isEqual:loaded[key] ?: @""] &&
+            ![disk[key] isEqual:loaded[key] ?: @""]) {
+            rows[i].field.text = disk[key];
+            loaded[key] = disk[key];
+        }
+    }
+    _loadedFieldValues = loaded;
+}
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    [self reloadConfigFieldsIfChangedOnDisk];
     [self refreshGitHubStatus];
     [self resumeGitHubDeviceFlow];
     NSString *action = self.pendingGitHubAction;
@@ -4477,12 +4703,21 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 - (void)closeGitHubOnly{[self dismissViewControllerAnimated:YES completion:nil];}
 - (void)setupGitHubOnlyWithConfig:(NSDictionary *)config{self.title=@"GitHub";self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc]initWithTitle:@"إغلاق" style:UIBarButtonItemStylePlain target:self action:@selector(closeGitHubOnly)];_ownerField=[UITextField new];_ownerField.text=IPAConfigString(config,@"githubOwner",@"");_repoField=[UITextField new];_repoField.text=IPAConfigString(config,@"githubRepo",@"");_branchField=[UITextField new];_branchField.text=IPAConfigString(config,@"githubBranch",@"main");_tokenField=[UITextField new];_tokenField.secureTextEntry=YES;_githubStatus=[UILabel new];_githubStatus.numberOfLines=0;_githubStatus.textAlignment=NSTextAlignmentCenter;_githubStatus.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];_githubStatus.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:_githubStatus];UIActivityIndicatorView *spinner=[[UIActivityIndicatorView alloc]initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];spinner.translatesAutoresizingMaskIntoConstraints=NO;[spinner startAnimating];[self.view addSubview:spinner];[NSLayoutConstraint activateConstraints:@[[_githubStatus.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:24],[_githubStatus.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-24],[_githubStatus.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],[spinner.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],[spinner.bottomAnchor constraintEqualToAnchor:_githubStatus.topAnchor constant:-18]]];[self refreshGitHubStatus];}
 - (BOOL)saveSettings { if(self.gitHubOnly){NSMutableDictionary *merged=[IPAReadConfig(self.projectPath) mutableCopy];merged[@"githubOwner"]=IPATrim(_ownerField.text)?:@"";merged[@"githubRepo"]=IPATrim(_repoField.text)?:@"";merged[@"githubBranch"]=IPATrim(_branchField.text).length?IPATrim(_branchField.text):@"main";NSError *writeError=nil;BOOL ok=IPAWriteConfig(self.projectPath,merged,&writeError);if(ok==NO)IPAShowAlert(self,@"GitHub",writeError.localizedDescription?:@"تعذر حفظ ربط GitHub.");return ok;} NSString *minimumRaw = IPATrim(_minimumField.text); double minimumValue = minimumRaw.doubleValue; NSString *minimumFixed = (!IPAValidVersion(minimumRaw) || minimumValue < 12.0) ? @"15.0" : (minimumValue > 26.0 ? @"26.0" : minimumRaw); if (![minimumFixed isEqual:minimumRaw]) { _minimumField.text = minimumFixed; [self appendLog:[NSString stringWithFormat:@"تم إصلاح الحد الأدنى لإصدار iOS تلقائياً إلى %@. النطاق المدعوم 12.0 إلى 26.0.", minimumFixed]]; }
-    NSDictionary *config = @{@"displayName": IPATrim(_nameField.text ?: @""), @"bundleID": IPATrim(_bundleField.text ?: @""), @"version": IPATrim(_versionField.text ?: @""), @"build": IPATrim(_buildField.text ?: @""), @"sdkVersion": @"16.4", @"minimumIOS": IPATrim(_minimumField.text ?: @""), @"frameworks": IPATrim(_frameworksField.text ?: @""), @"libraries": IPATrim(_librariesField.text ?: @""), @"githubOwner": IPATrim(_ownerField.text ?: @""), @"githubRepo": IPATrim(_repoField.text ?: @""), @"githubBranch": IPATrim(_branchField.text ?: @"main")};
+    NSDictionary *diskConfig = IPAReadConfig(self.projectPath);
+    NSString *sdkVersion = IPAConfigString(diskConfig, @"sdkVersion",
+        [IPAConfigString(diskConfig, @"projectType", @"objc") isEqual:@"swift"] ? @"27.3" : @"16.4");
+    NSDictionary *config = @{@"displayName": IPATrim(_nameField.text ?: @""), @"bundleID": IPATrim(_bundleField.text ?: @""), @"version": IPATrim(_versionField.text ?: @""), @"build": IPATrim(_buildField.text ?: @""), @"sdkVersion": sdkVersion, @"minimumIOS": IPATrim(_minimumField.text ?: @""), @"frameworks": IPATrim(_frameworksField.text ?: @""), @"libraries": IPATrim(_librariesField.text ?: @""), @"githubOwner": IPATrim(_ownerField.text ?: @""), @"githubRepo": IPATrim(_repoField.text ?: @""), @"githubBranch": IPATrim(_branchField.text ?: @"main")};
     if (![config[@"displayName"] length]) { IPAShowAlert(self, @"اسم التطبيق فارغ", @"أدخل اسماً للتطبيق."); return NO; }
     if (!IPAValidBundleID(config[@"bundleID"])) { IPAShowAlert(self, @"معرّف حزمة غير صحيح", @"استخدم صيغة مثل com.example.myapp"); return NO; }
     if (!IPAValidVersion(config[@"version"]) || !IPAValidVersion(config[@"build"]) || !IPAValidVersion(config[@"minimumIOS"])) { IPAShowAlert(self, @"قيم غير صحيحة", @"الإصدار ورقم البناء وأقل iOS يجب أن تكون أرقاماً ونقاطاً فقط."); return NO; }
     NSError *error = nil;
     NSMutableDictionary *mergedConfig = [IPAReadConfig(self.projectPath) mutableCopy]; [mergedConfig addEntriesFromDictionary:config]; [mergedConfig removeObjectForKey:@"keyboardEnabled"]; if (!IPAWriteConfig(self.projectPath, mergedConfig, &error)) { IPAShowAlert(self, @"تعذر الحفظ", error.localizedDescription ?: @"خطأ غير معروف"); return NO; }
+    _loadedFieldValues = @{
+        @"displayName": config[@"displayName"], @"bundleID": config[@"bundleID"],
+        @"version": config[@"version"], @"build": config[@"build"],
+        @"minimumIOS": config[@"minimumIOS"], @"frameworks": config[@"frameworks"],
+        @"libraries": config[@"libraries"],
+    };
     return YES;
 }
 - (void)openFiles { IPAFileListViewController *files = [IPAFileListViewController new]; files.projectPath = self.projectPath; [self.navigationController pushViewController:files animated:YES]; }
@@ -4884,7 +5119,14 @@ if (![authSession start]) { strongSelf->_githubAuthSession=nil; [strongSelf fini
     NSMutableArray *projects = [NSMutableArray array]; NSFileManager *fm = NSFileManager.defaultManager;
     for (NSString *name in [fm contentsOfDirectoryAtPath:IPAProjectsRoot() error:nil] ?: @[]) {
         NSString *path = [IPAProjectsRoot() stringByAppendingPathComponent:name]; BOOL isDir = NO;
-        if ([fm fileExistsAtPath:path isDirectory:&isDir] && isDir) [projects addObject:path];
+        if (![fm fileExistsAtPath:path isDirectory:&isDir] || !isDir) continue;
+        // Clean stale empty folders left by interrupted create/delete so
+        // they neither list as projects nor reserve a name.
+        if (![fm contentsOfDirectoryAtPath:path error:nil].count) {
+            [fm removeItemAtPath:path error:nil];
+            continue;
+        }
+        [projects addObject:path];
     }
     [projects sortUsingSelector:@selector(compare:)]; _projects = projects; [self.tableView reloadData];
 }
