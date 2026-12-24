@@ -4195,7 +4195,7 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
 - (void)extractImportedArchive:(NSURL *)url password:(NSString *)password attempts:(NSUInteger)attempts messages:(NSMutableArray<NSString *> *)messages completion:(void (^)(void))completion {
     NSString *destination = [self currentDirectoryPath];
     NSString *stagingRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"IPAImport-" stringByAppendingString:NSUUID.UUID.UUIDString]];
-    NSString *staging = stagingRoot;
+    __block NSString *staging = stagingRoot;
     BOOL isDeb = [url.lastPathComponent.lowercaseString hasSuffix:@".deb"];
     __weak typeof(self) weakSelf = self;
     __strong typeof(self) retainedSelf = self;
