@@ -321,13 +321,29 @@ static NSString *IPAExecutableName(NSString *displayName) {
 }
 static void IPAAppendLE16(NSMutableData *data, uint16_t value) { uint8_t b[2] = {value & 0xff, (value >> 8) & 0xff}; [data appendBytes:b length:2]; }
 static void IPAAppendLE32(NSMutableData *data, uint32_t value) { uint8_t b[4] = {value & 0xff, (value >> 8) & 0xff, (value >> 16) & 0xff, (value >> 24) & 0xff}; [data appendBytes:b length:4]; }
-static uint32_t IPACRC32(NSData *data) {
+static uint32_t IPACRC32Update(uint32_t crc, const uint8_t *bytes,
+                               NSUInteger length) {
     static uint32_t table[256]; static BOOL ready = NO;
     if (!ready) { for (uint32_t i = 0; i < 256; i++) { uint32_t c = i; for (int k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320U ^ (c >> 1)) : (c >> 1); table[i] = c; } ready = YES; }
-    uint32_t crc = 0xffffffffU; const uint8_t *bytes = data.bytes;
-    for (NSUInteger i = 0; i < data.length; i++) crc = table[(crc ^ bytes[i]) & 0xff] ^ (crc >> 8);
-    return crc ^ 0xffffffffU;
+    for (NSUInteger i = 0; i < length; i++)
+        crc = table[(crc ^ bytes[i]) & 0xff] ^ (crc >> 8);
+    return crc;
 }
+static BOOL IPAWriteAll(NSOutputStream *stream, const void *bytes,
+                        NSUInteger length) {
+    const uint8_t *cursor = bytes;
+    while (length) {
+        NSInteger written = [stream write:cursor maxLength:length];
+        if (written <= 0) return NO;
+        cursor += written;
+        length -= (NSUInteger)written;
+    }
+    return YES;
+}
+// Streaming IPA writer (build 75 payload carry): the old writer held
+// the whole IPA plus each file in RAM, which cannot carry a ~460 MB
+// self-build payload on device. Files stream in 1 MB chunks (CRC pass
+// then copy pass); only the central directory stays in memory.
 static BOOL IPAWriteZip(NSString *payloadPath, NSString *zipPath, NSString **errorMessage) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableArray<NSString *> *relativeFiles = [NSMutableArray array];
@@ -340,39 +356,78 @@ static BOOL IPAWriteZip(NSString *payloadPath, NSString *zipPath, NSString **err
         if ([attrs[NSFileType] isEqualToString:NSFileTypeRegular]) [relativeFiles addObject:relative];
     }
     [relativeFiles sortUsingSelector:@selector(compare:)];
-    NSMutableData *zip = [NSMutableData data];
+    [fm removeItemAtPath:zipPath error:nil];
+    NSOutputStream *zip = [NSOutputStream outputStreamToFileAtPath:zipPath
+                                                            append:NO];
+    [zip open];
     NSMutableData *central = [NSMutableData data];
+    uint64_t offset = 0;
+    uint8_t buffer[1024 * 1024];
     for (NSString *rel in relativeFiles) {
         NSString *full = [payloadPath stringByAppendingPathComponent:rel];
-        NSData *contents = [NSData dataWithContentsOfFile:full];
-        if (!contents) { *errorMessage = [NSString stringWithFormat:@"تعذر قراءة الملف: %@", rel]; return NO; }
-        NSString *entryName = [@"Payload" stringByAppendingPathComponent:rel];
-        NSData *nameData = [entryName dataUsingEncoding:NSUTF8StringEncoding];
         NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+        uint64_t fileSize = [attrs fileSize];
+        if (fileSize > 0xffffffffULL || offset > 0xffffffffULL) {
+            [zip close];
+            *errorMessage = @"الحزمة أكبر من حد ZIP الحالي (4 GB).";
+            return NO;
+        }
         uint32_t permissions = [attrs[NSFilePosixPermissions] unsignedIntValue];
         if (!permissions) permissions = 0644;
         uint32_t external = (0100000U | permissions) << 16;
-        uint32_t crc = IPACRC32(contents);
-        uint32_t offset = (uint32_t)zip.length;
-        IPAAppendLE32(zip, 0x04034b50U); IPAAppendLE16(zip, 20); IPAAppendLE16(zip, 0x0800);
-        IPAAppendLE16(zip, 0); IPAAppendLE16(zip, 0); IPAAppendLE16(zip, 0x21);
-        IPAAppendLE32(zip, crc); IPAAppendLE32(zip, (uint32_t)contents.length); IPAAppendLE32(zip, (uint32_t)contents.length);
-        IPAAppendLE16(zip, (uint16_t)nameData.length); IPAAppendLE16(zip, 0);
-        [zip appendData:nameData]; [zip appendData:contents];
+        // CRC pass, streamed.
+        NSInputStream *input = [NSInputStream inputStreamWithFileAtPath:full];
+        if (!input) { [zip close]; *errorMessage = [NSString stringWithFormat:@"تعذر قراءة الملف: %@", rel]; return NO; }
+        [input open];
+        uint32_t crc = 0xffffffffU;
+        NSInteger read = 0;
+        while ((read = [input read:buffer maxLength:sizeof(buffer)]) > 0)
+            crc = IPACRC32Update(crc, buffer, (NSUInteger)read);
+        [input close];
+        if (read < 0) { [zip close]; *errorMessage = [NSString stringWithFormat:@"تعذر قراءة الملف: %@", rel]; return NO; }
+        crc ^= 0xffffffffU;
+        NSString *entryName = [@"Payload" stringByAppendingPathComponent:rel];
+        NSData *nameData = [entryName dataUsingEncoding:NSUTF8StringEncoding];
+        NSMutableData *header = [NSMutableData data];
+        IPAAppendLE32(header, 0x04034b50U); IPAAppendLE16(header, 20); IPAAppendLE16(header, 0x0800);
+        IPAAppendLE16(header, 0); IPAAppendLE16(header, 0); IPAAppendLE16(header, 0x21);
+        IPAAppendLE32(header, crc); IPAAppendLE32(header, (uint32_t)fileSize); IPAAppendLE32(header, (uint32_t)fileSize);
+        IPAAppendLE16(header, (uint16_t)nameData.length); IPAAppendLE16(header, 0);
+        [header appendData:nameData];
+        if (!IPAWriteAll(zip, header.bytes, header.length)) {
+            [zip close]; *errorMessage = @"تعذر كتابة IPA (مساحة التخزين؟).";
+            return NO;
+        }
+        uint32_t entryOffset = (uint32_t)offset;
+        offset += header.length;
+        input = [NSInputStream inputStreamWithFileAtPath:full];
+        [input open];
+        while ((read = [input read:buffer maxLength:sizeof(buffer)]) > 0) {
+            if (!IPAWriteAll(zip, buffer, (NSUInteger)read)) {
+                [input close]; [zip close];
+                *errorMessage = @"تعذر كتابة IPA (مساحة التخزين؟).";
+                return NO;
+            }
+            offset += (uint64_t)read;
+        }
+        [input close];
+        if (read < 0) { [zip close]; *errorMessage = [NSString stringWithFormat:@"تعذر قراءة الملف: %@", rel]; return NO; }
         IPAAppendLE32(central, 0x02014b50U); IPAAppendLE16(central, 0x031e); IPAAppendLE16(central, 20);
         IPAAppendLE16(central, 0x0800); IPAAppendLE16(central, 0); IPAAppendLE16(central, 0); IPAAppendLE16(central, 0x21);
-        IPAAppendLE32(central, crc); IPAAppendLE32(central, (uint32_t)contents.length); IPAAppendLE32(central, (uint32_t)contents.length);
+        IPAAppendLE32(central, crc); IPAAppendLE32(central, (uint32_t)fileSize); IPAAppendLE32(central, (uint32_t)fileSize);
         IPAAppendLE16(central, (uint16_t)nameData.length); IPAAppendLE16(central, 0); IPAAppendLE16(central, 0);
-        IPAAppendLE16(central, 0); IPAAppendLE16(central, 0); IPAAppendLE32(central, external); IPAAppendLE32(central, offset);
+        IPAAppendLE16(central, 0); IPAAppendLE16(central, 0); IPAAppendLE32(central, external); IPAAppendLE32(central, entryOffset);
         [central appendData:nameData];
     }
-    uint32_t centralOffset = (uint32_t)zip.length;
-    [zip appendData:central];
-    IPAAppendLE32(zip, 0x06054b50U); IPAAppendLE16(zip, 0); IPAAppendLE16(zip, 0);
-    IPAAppendLE16(zip, (uint16_t)relativeFiles.count); IPAAppendLE16(zip, (uint16_t)relativeFiles.count);
-    IPAAppendLE32(zip, (uint32_t)central.length); IPAAppendLE32(zip, centralOffset); IPAAppendLE16(zip, 0);
-    NSError *error = nil;
-    if (![zip writeToFile:zipPath options:NSDataWritingAtomic error:&error]) { *errorMessage = error.localizedDescription; return NO; }
+    uint32_t centralOffset = (uint32_t)offset;
+    NSMutableData *tail = [NSMutableData data];
+    [tail appendData:central];
+    IPAAppendLE32(tail, 0x06054b50U); IPAAppendLE16(tail, 0); IPAAppendLE16(tail, 0);
+    IPAAppendLE16(tail, (uint16_t)relativeFiles.count); IPAAppendLE16(tail, (uint16_t)relativeFiles.count);
+    IPAAppendLE32(tail, (uint32_t)central.length); IPAAppendLE32(tail, centralOffset); IPAAppendLE16(tail, 0);
+    BOOL ok = IPAWriteAll(zip, tail.bytes, tail.length);
+    [zip close];
+    if (!ok) { *errorMessage = @"تعذر كتابة IPA (مساحة التخزين؟)."; return NO; }
     return YES;
 }
 
@@ -1841,13 +1896,261 @@ static BOOL IPAMachOFacts(NSString *path, uint32_t *fileType,
     return YES;
 }
 
+// The embedded LLD 14 requires LC_DYLD_INFO_ONLY in every dylib input
+// (fixed upstream in LLVM 15, D129430); modern chained-fixups dylibs
+// carry only LC_DYLD_EXPORTS_TRIE, so linking against the binary
+// fails with "LC_DYLD_INFO_ONLY not found" regardless of
+// -fixup_chains. For such binaries, synthesize a .tbd stub from the
+// export trie and link against the stub; the binary itself is still
+// embedded verbatim.
+static BOOL IPAReadULEB(const uint8_t *bytes, NSUInteger length,
+                        NSUInteger *position, uint64_t *value) {
+    uint64_t result = 0;
+    unsigned shift = 0;
+    while (*position < length && shift < 64) {
+        uint8_t byte = bytes[(*position)++];
+        result |= (uint64_t)(byte & 0x7f) << shift;
+        if (!(byte & 0x80)) { *value = result; return YES; }
+        shift += 7;
+    }
+    return NO;
+}
+static BOOL IPAWalkExportTrie(const uint8_t *trie, NSUInteger length,
+                              NSUInteger position, NSMutableString *prefix,
+                              NSMutableArray *symbols,
+                              NSMutableArray *weakSymbols,
+                              NSMutableArray *threadLocalSymbols,
+                              unsigned depth) {
+    if (depth > 64 || position >= length) return NO;
+    NSUInteger cursor = position;
+    uint8_t terminalSize = trie[cursor++];
+    if (terminalSize) {
+        uint64_t flags = 0;
+        if (!IPAReadULEB(trie, length, &cursor, &flags)) return NO;
+        if (flags & 0x08) { // EXPORT_SYMBOL_FLAGS_REEXPORT
+            uint64_t ordinal = 0;
+            if (!IPAReadULEB(trie, length, &cursor, &ordinal)) return NO;
+            while (cursor < length && trie[cursor]) cursor++;
+            cursor++;
+        } else if (flags & 0x10) { // STUB_AND_RESOLVER
+            uint64_t ignored = 0;
+            if (!IPAReadULEB(trie, length, &cursor, &ignored) ||
+                !IPAReadULEB(trie, length, &cursor, &ignored)) return NO;
+        } else {
+            uint64_t address = 0;
+            if (!IPAReadULEB(trie, length, &cursor, &address)) return NO;
+        }
+        if (flags & 0x04) [weakSymbols addObject:[prefix copy]];
+        else if ((flags & 0x03) == 0x01)
+            [threadLocalSymbols addObject:[prefix copy]];
+        else [symbols addObject:[prefix copy]];
+    }
+    cursor = position + 1 + terminalSize;
+    if (cursor >= length) return NO;
+    uint8_t children = trie[cursor++];
+    for (uint8_t index = 0; index < children; index++) {
+        NSUInteger labelStart = cursor;
+        while (cursor < length && trie[cursor]) cursor++;
+        if (cursor >= length) return NO;
+        NSString *label = [[NSString alloc]
+            initWithBytes:trie + labelStart
+                   length:cursor - labelStart
+                 encoding:NSUTF8StringEncoding];
+        cursor++;
+        uint64_t child = 0;
+        if (!label || !IPAReadULEB(trie, length, &cursor, &child) ||
+            child >= length) return NO;
+        NSUInteger saved = prefix.length;
+        [prefix appendString:label];
+        BOOL ok = IPAWalkExportTrie(trie, length, (NSUInteger)child,
+                                    prefix, symbols, weakSymbols,
+                                    threadLocalSymbols, depth + 1);
+        [prefix deleteCharactersInRange:
+            NSMakeRange(saved, prefix.length - saved)];
+        if (!ok) return NO;
+    }
+    return YES;
+}
+// Returns a .tbd path to link instead of the binary, the binary path
+// itself when LLD 14 can read it, or nil with an Arabic error.
+static NSString *IPADylibLinkInput(NSString *binary, NSString *stubDir,
+                                   NSString *stubName,
+                                   NSString **errorMessage) {
+    NSData *data = [NSData dataWithContentsOfFile:binary
+                                          options:NSDataReadingMappedIfSafe
+                                            error:nil];
+    if (data.length < sizeof(struct mach_header_64)) return binary;
+    const uint8_t *bytes = data.bytes;
+    struct mach_header_64 header;
+    memcpy(&header, bytes, sizeof(header));
+    if (header.magic != MH_MAGIC_64) return binary;
+    BOOL hasDyldInfo = NO;
+    uint32_t trieOffset = 0, trieSize = 0;
+    NSString *installName = nil;
+    NSUInteger offset = sizeof(header);
+    for (uint32_t index = 0; index < header.ncmds; index++) {
+        if (offset > data.length ||
+            data.length - offset < sizeof(struct load_command)) break;
+        struct load_command command;
+        memcpy(&command, bytes + offset, sizeof(command));
+        if (command.cmdsize < sizeof(command) ||
+            command.cmdsize > data.length - offset) break;
+        if (command.cmd == LC_DYLD_INFO_ONLY) hasDyldInfo = YES;
+        if (command.cmd == LC_DYLD_EXPORTS_TRIE &&
+            command.cmdsize >= sizeof(struct linkedit_data_command)) {
+            struct linkedit_data_command linkedit;
+            memcpy(&linkedit, bytes + offset, sizeof(linkedit));
+            trieOffset = linkedit.dataoff;
+            trieSize = linkedit.datasize;
+        }
+        if (command.cmd == LC_ID_DYLIB &&
+            command.cmdsize >= sizeof(struct dylib_command)) {
+            struct dylib_command dylib;
+            memcpy(&dylib, bytes + offset, sizeof(dylib));
+            uint32_t nameOffset = dylib.dylib.name.offset;
+            if (nameOffset < command.cmdsize) {
+                const char *name =
+                    (const char *)(bytes + offset + nameOffset);
+                NSUInteger maxLength = command.cmdsize - nameOffset;
+                NSUInteger length = 0;
+                while (length < maxLength && name[length]) length++;
+                installName = [[NSString alloc] initWithBytes:name
+                    length:length encoding:NSUTF8StringEncoding];
+            }
+        }
+        offset += command.cmdsize;
+    }
+    if (hasDyldInfo) return binary;
+    if (!trieSize || trieOffset >= data.length ||
+        trieSize > data.length - trieOffset) {
+        if (errorMessage) *errorMessage = [NSString stringWithFormat:
+            @"المكتبة %@ بصيغة حديثة بلا صادرات قابلة للقراءة؛ "
+             "أعد بناءها أو ضع نسخة LC_DYLD_INFO_ONLY.",
+            binary.lastPathComponent];
+        return nil;
+    }
+    NSMutableArray *symbols = [NSMutableArray array];
+    NSMutableArray *weakSymbols = [NSMutableArray array];
+    NSMutableArray *threadLocalSymbols = [NSMutableArray array];
+    NSMutableString *prefix = [NSMutableString string];
+    if (!IPAWalkExportTrie(bytes + trieOffset, trieSize, 0, prefix,
+                           symbols, weakSymbols, threadLocalSymbols, 0) ||
+        (!symbols.count && !weakSymbols.count &&
+         !threadLocalSymbols.count)) {
+        if (errorMessage) *errorMessage = [NSString stringWithFormat:
+            @"تعذر قراءة صادرات المكتبة %@ لتوليد ملف ربط.",
+            binary.lastPathComponent];
+        return nil;
+    }
+    if (!installName.length)
+        installName = [@"@rpath/" stringByAppendingString:
+            binary.lastPathComponent];
+    NSMutableArray *objcClasses = [NSMutableArray array];
+    NSMutableArray *objcIvars = [NSMutableArray array];
+    NSMutableArray *plain = [NSMutableArray array];
+    for (NSString *symbol in symbols) {
+        if ([symbol hasPrefix:@"_OBJC_CLASS_$_"])
+            [objcClasses addObject:
+                [symbol substringFromIndex:14]];
+        else if ([symbol hasPrefix:@"_OBJC_METACLASS_$_"]) continue;
+        else if ([symbol hasPrefix:@"_OBJC_IVAR_$_"])
+            [objcIvars addObject:[symbol substringFromIndex:13]];
+        else [plain addObject:symbol];
+    }
+    NSMutableString *tbd = [NSMutableString stringWithFormat:
+        @"--- !tapi-tbd\ntbd-version: 4\n"
+         "targets: [ arm64-ios ]\ninstall-name: '%@'\nexports:\n"
+         "  - targets: [ arm64-ios ]\n", installName];
+    struct { NSString *key; NSArray *values; } sections[] = {
+        {@"symbols", plain}, {@"weak-symbols", weakSymbols},
+        {@"thread-local-symbols", threadLocalSymbols},
+        {@"objc-classes", objcClasses}, {@"objc-ivars", objcIvars}};
+    for (unsigned section = 0; section < 5; section++) {
+        if (!sections[section].values.count) continue;
+        [tbd appendFormat:@"    %@: [ %@ ]\n", sections[section].key,
+            [sections[section].values componentsJoinedByString:@", "]];
+    }
+    [tbd appendString:@"...\n"];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm createDirectoryAtPath:stubDir
+        withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *stubPath = [stubDir stringByAppendingPathComponent:stubName];
+    if (![tbd writeToFile:stubPath atomically:YES
+                 encoding:NSUTF8StringEncoding error:nil]) {
+        if (errorMessage) *errorMessage = [NSString stringWithFormat:
+            @"تعذر كتابة ملف ربط المكتبة %@.",
+            binary.lastPathComponent];
+        return nil;
+    }
+    return stubPath;
+}
+
+
+// Prebuilt static/dynamic libraries carried in the project (the
+// CMake/Meson/Cargo route for self-build) can be pinned by SHA-256:
+// Frameworks/checksums.json and/or Libraries/checksums.json mapping
+// file name -> hex digest. Verification streams in 1 MB chunks so a
+// 187 MB framework never loads whole into RAM.
+static NSString *IPAStreamingSHA256(NSString *path) {
+    NSInputStream *stream = [NSInputStream inputStreamWithFileAtPath:path];
+    if (!stream) return nil;
+    [stream open];
+    CC_SHA256_CTX context;
+    CC_SHA256_Init(&context);
+    uint8_t buffer[1024 * 1024];
+    NSInteger read = 0;
+    while ((read = [stream read:buffer maxLength:sizeof(buffer)]) > 0)
+        CC_SHA256_Update(&context, buffer, (CC_LONG)read);
+    [stream close];
+    if (read < 0) return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, &context);
+    NSMutableString *hex = [NSMutableString string];
+    for (unsigned index = 0; index < CC_SHA256_DIGEST_LENGTH; index++)
+        [hex appendFormat:@"%02x", digest[index]];
+    return hex;
+}
+static BOOL IPAVerifyPinnedLibraries(NSString *projectPath,
+                                     NSString **errorMessage) {
+    for (NSString *folder in @[@"Frameworks", @"Libraries"]) {
+        NSString *dir = [projectPath stringByAppendingPathComponent:folder];
+        NSString *manifestPath =
+            [dir stringByAppendingPathComponent:@"checksums.json"];
+        NSData *data = [NSData dataWithContentsOfFile:manifestPath];
+        if (!data) continue;
+        id parsed = [NSJSONSerialization JSONObjectWithData:data
+                                                    options:0 error:nil];
+        if (![parsed isKindOfClass:NSDictionary.class]) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"%@/checksums.json غير صالح؛ يجب أن يكون قاموس "
+                 "اسم ملف إلى بصمة SHA-256.", folder];
+            return NO;
+        }
+        for (NSString *name in parsed) {
+            NSString *expected = [parsed[name] isKindOfClass:NSString.class]
+                ? [parsed[name] lowercaseString] : @"";
+            NSString *path = [dir stringByAppendingPathComponent:name];
+            NSString *actual = IPAStreamingSHA256(path);
+            if (!actual || ![actual isEqualToString:expected]) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                    @"بصمة %@/%@ لا تطابق المثبّتة؛ أعد تنزيل المكتبة "
+                     "الجاهزة أو حدّث checksums.json.", folder, name];
+                return NO;
+            }
+        }
+    }
+    return YES;
+}
+
 // Scan Frameworks/ and Libraries/ once. Result keys:
 //   frameworkNames  [NSString]  embedded .framework names (link -framework)
 //   linkInputs      [NSString]  absolute paths passed to the linker
 //                               (dylibs and static .a; frameworks link by name)
 //   embedPaths      [NSString]  absolute paths copied into app Frameworks/
 static NSDictionary *IPAEmbeddedLibraries(NSString *projectPath,
+                                          NSString *stubDir,
                                           NSString **errorMessage) {
+    if (!IPAVerifyPinnedLibraries(projectPath, errorMessage)) return nil;
     NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableArray<NSString *> *frameworkNames = [NSMutableArray array];
     NSMutableArray<NSString *> *linkInputs = [NSMutableArray array];
@@ -1871,12 +2174,25 @@ static NSDictionary *IPAEmbeddedLibraries(NSString *projectPath,
                 return nil;
             }
             if (!IPAMachOFacts(binary, NULL, NULL, errorMessage)) return nil;
+            // Chained-fixups-only framework binary: shadow it with a
+            // stub .framework/<base>.tbd in stubDir (searched first).
+            NSString *stubFrameworkDir = [stubDir
+                stringByAppendingPathComponent:name];
+            NSString *linkInput = IPADylibLinkInput(binary,
+                stubFrameworkDir,
+                [base stringByAppendingPathExtension:@"tbd"],
+                errorMessage);
+            if (!linkInput) return nil;
             [frameworkNames addObject:base];
             [embedPaths addObject:full];
         } else if ([name.pathExtension.lowercaseString isEqualToString:@"dylib"] &&
                    [attrs[NSFileType] isEqualToString:NSFileTypeRegular]) {
             if (!IPAMachOFacts(full, NULL, NULL, errorMessage)) return nil;
-            [linkInputs addObject:full];
+            NSString *linkInput = IPADylibLinkInput(full, stubDir,
+                [name.stringByDeletingPathExtension
+                    stringByAppendingPathExtension:@"tbd"], errorMessage);
+            if (!linkInput) return nil;
+            [linkInputs addObject:linkInput];
             [embedPaths addObject:full];
         } else if ([name.pathExtension.lowercaseString isEqualToString:@"a"] &&
                    [attrs[NSFileType] isEqualToString:NSFileTypeRegular]) {
@@ -1888,13 +2204,21 @@ static NSDictionary *IPAEmbeddedLibraries(NSString *projectPath,
         NSString *full = [librariesDir stringByAppendingPathComponent:name];
         NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
         if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
-        if ([name.pathExtension.lowercaseString isEqualToString:@"a"] ||
-            [name.pathExtension.lowercaseString isEqualToString:@"dylib"])
+        if ([name.pathExtension.lowercaseString isEqualToString:@"a"])
             [linkInputs addObject:full];
+        else if ([name.pathExtension.lowercaseString
+                     isEqualToString:@"dylib"]) {
+            NSString *linkInput = IPADylibLinkInput(full, stubDir,
+                [name.stringByDeletingPathExtension
+                    stringByAppendingPathExtension:@"tbd"], errorMessage);
+            if (!linkInput) return nil;
+            [linkInputs addObject:linkInput];
+        }
     }
     return @{@"frameworkNames": frameworkNames,
              @"linkInputs": linkInputs,
-             @"embedPaths": embedPaths};
+             @"embedPaths": embedPaths,
+             @"stubDir": stubDir ?: @""};
 }
 
 // Copy embedded frameworks/dylibs verbatim into <App>.app/Frameworks
@@ -2067,6 +2391,7 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
             return NO;
         }
         NSMutableArray<NSString *> *sources = [NSMutableArray array];
+        NSMutableArray<NSString *> *swiftSources = [NSMutableArray array];
         NSMutableArray<NSString *> *textFiles = [NSMutableArray array];
         NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:extensionDir];
         NSString *relative = nil;
@@ -2082,10 +2407,9 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
             if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
             NSString *ext = relative.pathExtension.lowercaseString;
             if ([ext isEqualToString:@"swift"]) {
-                if (errorMessage) *errorMessage = [NSString stringWithFormat:
-                    @"امتداد %@ يحتوي Swift (%@)؛ امتدادات Swift مرحلة لاحقة، والمدعوم الآن Objective-C وC وC++ داخل Extensions.",
-                    extensionName, relative];
-                return NO;
+                [swiftSources addObject:full];
+                [textFiles addObject:full];
+                continue;
             }
             if (IPAIsNativeSourceExtension(ext)) {
                 [sources addObject:full];
@@ -2095,11 +2419,49 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
             }
         }
         [sources sortUsingSelector:@selector(compare:)];
-        if (!sources.count) {
+        [swiftSources sortUsingSelector:@selector(compare:)];
+        BOOL isSwiftExt = swiftSources.count > 0;
+        if (isSwiftExt && sources.count) {
             if (errorMessage) *errorMessage = [NSString stringWithFormat:
-                @"الامتداد %@ بلا ملفات مصدر (.m أو .mm أو .c أو .cpp).",
+                @"الامتداد %@ يخلط Swift مع Objective-C/C؛ افصلهما في امتدادين أو اجعله Swift فقط.",
                 extensionName];
             return NO;
+        }
+        if (!sources.count && !swiftSources.count) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"الامتداد %@ بلا ملفات مصدر (.swift أو .m أو .mm أو .c أو .cpp).",
+                extensionName];
+            return NO;
+        }
+        // Per-extension SDK values: native extensions use the enhanced
+        // 16.4 SDK; Swift extensions use the downloaded 27.3 SDK and
+        // the host minimum (never the 16.4 clamp).
+        NSString *baseSDK = sdk, *baseSDKVersion = sdkVersion;
+        NSString *baseMinimum = minimum;
+        NSString *swiftModuleName = nil;
+        if (isSwiftExt) {
+            if (!hostIsSwift ||
+                !ZSSwiftSDKManager.sharedManager.installedSDKPath) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                    @"الامتداد %@ بلغة Swift ويحتاج مضيف Swift مع SDK منزَّل من الإعدادات ← البناء ← Swift SDK.",
+                    extensionName];
+                return NO;
+            }
+            sdk = ZSSwiftSDKManager.sharedManager.installedSDKPath;
+            sdkVersion = @"27.3";
+            minimum = hostMinimum;
+            NSMutableString *module = [NSMutableString string];
+            for (NSUInteger i = 0; i < executableName.length; i++) {
+                unichar c = [executableName characterAtIndex:i];
+                BOOL ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                          (c >= '0' && c <= '9') || c == '_';
+                [module appendFormat:@"%C", ok ? c : (unichar)'_'];
+            }
+            if (!module.length ||
+                [module characterAtIndex:0] < 'A' ||
+                [module isEqualToString:@"ZenithApp"])
+                [module insertString:@"Ext" atIndex:0];
+            swiftModuleName = module;
         }
         // Principal class: Extension.json, else the implemented class
         // whose interface declares a superclass.
@@ -2134,7 +2496,57 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
                         [match rangeAtIndex:1]]];
         }
         NSString *principalSuperclass = nil;
-        if (!principalClass.length) {
+        if (isSwiftExt) {
+            NSRegularExpression *swiftMainRegex = [NSRegularExpression
+                regularExpressionWithPattern:
+                    @"@main\\s+(?:struct|class)\\s+([A-Za-z_]\\w*)"
+                                     options:0 error:nil];
+            NSString *mainStruct = nil;
+            NSUInteger swiftMainCount = 0;
+            for (NSString *source in swiftSources) {
+                NSString *text = [NSString stringWithContentsOfFile:source
+                    encoding:NSUTF8StringEncoding error:nil] ?: @"";
+                for (NSString *construct in @[@"@State", @"@Observable",
+                                              @"#Preview", @"@Model"]) {
+                    NSString *pattern = [NSString stringWithFormat:
+                        @"%@(?![A-Za-z0-9_])",
+                        [NSRegularExpression
+                            escapedPatternForString:construct]];
+                    NSRegularExpression *regex = [NSRegularExpression
+                        regularExpressionWithPattern:pattern
+                                             options:0 error:nil];
+                    if ([regex firstMatchInString:text options:0
+                        range:NSMakeRange(0, text.length)]) {
+                        if (errorMessage) *errorMessage =
+                            [NSString stringWithFormat:
+                            @"%@ في %@ غير مدعوم: يحتاج إضافات مترجم غير مضمّنة.",
+                            construct, source.lastPathComponent];
+                        return NO;
+                    }
+                }
+                for (NSTextCheckingResult *match in
+                     [swiftMainRegex matchesInString:text options:0
+                        range:NSMakeRange(0, text.length)]) {
+                    swiftMainCount++;
+                    if (match.numberOfRanges > 1)
+                        mainStruct = [text substringWithRange:
+                            [match rangeAtIndex:1]];
+                }
+            }
+            if (swiftMainCount != 1 || !mainStruct.length) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                    @"الامتداد %@ يحتاج @main واحداً بالضبط (وجد %lu).",
+                    extensionName, (unsigned long)swiftMainCount];
+                return NO;
+            }
+            if (!principalClass.length)
+                principalClass = [NSString stringWithFormat:@"%@.%@",
+                    swiftModuleName, mainStruct];
+            else if (![principalClass containsString:@"."])
+                principalClass = [NSString stringWithFormat:@"%@.%@",
+                    swiftModuleName, principalClass];
+        }
+        if (!isSwiftExt && !principalClass.length) {
             NSMutableArray<NSString *> *candidates = [NSMutableArray array];
             for (NSString *file in textFiles) {
                 NSString *text = [NSString stringWithContentsOfFile:file
@@ -2168,7 +2580,9 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
         NSString *extensionPoint = IPAConfigString(extConfig,
                                                    @"extensionPoint", @"");
         if (!extensionPoint.length) {
-            if ([principalSuperclass isEqualToString:@"UIInputViewController"])
+            if (isSwiftExt)
+                extensionPoint = @"com.apple.widgetkit-extension";
+            else if ([principalSuperclass isEqualToString:@"UIInputViewController"])
                 extensionPoint = @"com.apple.keyboard-service";
             else
                 extensionPoint = @"com.apple.share-services";
@@ -2179,6 +2593,85 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
         log(@"تنبيه: كل امتداد يستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع.");
 
         NSMutableArray<NSString *> *objects = [NSMutableArray array];
+        if (isSwiftExt) {
+            NSString *swiftObject = [buildDir stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"ext-%@-swift.o", extensionName]];
+            NSString *appSupport = NSSearchPathForDirectoriesInDomains(
+                NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+            NSString *swiftModuleCache = [[appSupport
+                stringByAppendingPathComponent:@"ZenithStudio"]
+                stringByAppendingPathComponent:@"SwiftModuleCache-27.3"];
+            [fm createDirectoryAtPath:swiftModuleCache
+                withIntermediateDirectories:YES attributes:nil error:nil];
+            NSMutableArray<NSString *> *swiftArguments =
+                [NSMutableArray arrayWithObject:@"-c"];
+            [swiftArguments addObjectsFromArray:swiftSources];
+            [swiftArguments addObjectsFromArray:@[
+                @"-target", [NSString stringWithFormat:
+                    @"arm64-apple-ios%@", minimum],
+                @"-sdk", sdk,
+                @"-resource-dir", ZSSwiftResourceDirPath(),
+                @"-module-name", swiftModuleName,
+                @"-Onone", @"-swift-version", @"5",
+                @"-module-cache-path", swiftModuleCache,
+                @"-diagnostic-style", @"llvm", @"-no-color-diagnostics",
+                @"-enable-cross-import-overlays",
+                @"-parse-as-library", @"-application-extension",
+                @"-o", swiftObject]];
+            log([NSString stringWithFormat:
+                @"تجميع Swift للامتداد %@ (وحدة كاملة)...", extensionName]);
+            if (progress) progress([NSString stringWithFormat:
+                @"تجميع الامتداد %@", extensionName], 0.94);
+            NSDate *swiftStart = NSDate.date;
+            NSString *swiftOutput = nil;
+            int swiftStatus = ZSRunSwiftFrontend(swiftArguments,
+                                                 &swiftOutput);
+            if (swiftOutput.length) log(swiftOutput);
+            log([NSString stringWithFormat:
+                @"استغرق تجميع Swift للامتداد %.1f ثانية.",
+                -swiftStart.timeIntervalSinceNow]);
+            if (swiftStatus != 0 || ![fm fileExistsAtPath:swiftObject]) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                    @"فشل تجميع Swift للامتداد %@. راجع سجل البناء.",
+                    extensionName];
+                return NO;
+            }
+            [objects addObject:swiftObject];
+            // Availability shim object (built for the host; rebuild
+            // headerless if absent).
+            NSString *shimObject = [buildDir stringByAppendingPathComponent:
+                @"zenith-availability.o"];
+            if (![fm fileExistsAtPath:shimObject]) {
+                NSString *shimSource = [buildDir
+                    stringByAppendingPathComponent:@"ZenithAvailability.c"];
+                NSString *shimCode =
+                    @"typedef unsigned int uint32_t;\n"
+                    @"typedef long NSInteger;\n"
+                    @"struct ZenithOSVersion { NSInteger major; NSInteger minor; NSInteger patch; };\n"
+                    @"extern void *objc_getClass(const char *name);\n"
+                    @"extern void *sel_registerName(const char *name);\n"
+                    @"extern void *objc_msgSend(void *self, void *op, ...);\n"
+                    @"int __isPlatformVersionAtLeast(uint32_t platform, uint32_t major, uint32_t minor, uint32_t subminor) {\n"
+                    @"    (void)platform;\n"
+                    @"    void *cls = objc_getClass(\"NSProcessInfo\");\n"
+                    @"    void *info = objc_msgSend(cls, sel_registerName(\"processInfo\"));\n"
+                    @"    struct ZenithOSVersion v = ((struct ZenithOSVersion (*)(void *, void *))objc_msgSend)(info, sel_registerName(\"operatingSystemVersion\"));\n"
+                    @"    if (v.major != (NSInteger)major) return v.major > (NSInteger)major;\n"
+                    @"    if (v.minor != (NSInteger)minor) return v.minor > (NSInteger)minor;\n"
+                    @"    return v.patch >= (NSInteger)subminor;\n"
+                    @"}\n";
+                [shimCode writeToFile:shimSource atomically:YES
+                             encoding:NSUTF8StringEncoding error:nil];
+                NSString *shimOutput = nil;
+                TMCRunCompilerTool(@[@"clang", @"-cc1", @"-triple",
+                    [NSString stringWithFormat:@"arm64-apple-ios%@",
+                        minimum],
+                    @"-emit-obj", @"-x", @"c", @"-O2",
+                    @"-o", shimObject, shimSource], &shimOutput);
+            }
+            if ([fm fileExistsAtPath:shimObject])
+                [objects addObject:shimObject];
+        }
         for (NSUInteger index = 0; index < sources.count; index++) {
             NSString *source = sources[index];
             NSString *ext = source.pathExtension.lowercaseString;
@@ -2271,14 +2764,42 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
             @"-L", [sdk stringByAppendingPathComponent:@"usr/lib"],
             @"-F", [sdk stringByAppendingPathComponent:
                        @"System/Library/Frameworks"],
-            @"-lSystem", @"-lobjc", @"-lc++",
+            @"-lSystem", @"-lobjc",
             @"-framework", @"Foundation", @"-framework", @"UIKit",
             @"-framework", @"CoreGraphics", @"-framework", @"QuartzCore",
             @"-framework", @"CoreFoundation",
             @"-F", vendorFrameworks,
-            @"-F", [projectPath stringByAppendingPathComponent:@"Frameworks"],
             @"-rpath", @"@executable_path/Frameworks",
             @"-rpath", @"@executable_path/../../Frameworks"] mutableCopy];
+        if (!isSwiftExt) [linkArguments addObject:@"-lc++"];
+        if (isSwiftExt) {
+            [linkArguments addObjectsFromArray:@[
+                @"-L", [sdk stringByAppendingPathComponent:@"usr/lib/swift"],
+                @"-rpath", @"/usr/lib/swift"]];
+            for (NSString *library in @[@"swiftCore", @"swiftFoundation",
+                    @"swiftDispatch", @"swiftObjectiveC", @"swiftUIKit",
+                    @"swiftSwiftUI", @"swift_Concurrency", @"swiftXPC",
+                    @"swiftos", @"swiftDarwin", @"swift_errno",
+                    @"swift_math", @"swift_StringProcessing",
+                    @"swiftRegexBuilder", @"swiftObservation",
+                    @"swiftSynchronization"]) {
+                NSString *libPath = [[sdk stringByAppendingPathComponent:
+                    @"usr/lib/swift"] stringByAppendingPathComponent:
+                    [NSString stringWithFormat:@"lib%@.tbd", library]];
+                NSString *dylibPath = [[sdk stringByAppendingPathComponent:
+                    @"usr/lib/swift"] stringByAppendingPathComponent:
+                    [NSString stringWithFormat:@"lib%@.dylib", library]];
+                if ([fm fileExistsAtPath:libPath] ||
+                    [fm fileExistsAtPath:dylibPath])
+                    [linkArguments addObject:
+                        [@"-l" stringByAppendingString:library]];
+            }
+        }
+        if ([embedded[@"stubDir"] length])
+            [linkArguments addObjectsFromArray:
+                @[@"-F", embedded[@"stubDir"]]];
+        [linkArguments addObjectsFromArray:@[@"-F",
+            [projectPath stringByAppendingPathComponent:@"Frameworks"]]];
         NSArray<NSString *> *minimumParts =
             [minimum componentsSeparatedByString:@"."];
         NSInteger minimumMajor = minimumParts.count
@@ -2297,8 +2818,12 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
             @"AccessorySetupKit", @"FinanceKit"]];
         NSMutableOrderedSet<NSString *> *extFrameworks =
             [NSMutableOrderedSet orderedSet];
-        for (NSString *framework in IPAAutoDetectFrameworks(sources))
+        for (NSString *framework in IPAAutoDetectFrameworks(
+                 isSwiftExt ? swiftSources : sources))
             [extFrameworks addObject:framework];
+        if (isSwiftExt)
+            [extFrameworks addObjectsFromArray:
+                @[@"WidgetKit", @"ActivityKit", @"SwiftUI", @"Combine"]];
         for (NSString *entry in IPAListValue(
                  IPAConfigString(extConfig, @"frameworks", @"")))
             [extFrameworks addObject:IPANormalizeFrameworkName(entry)];
@@ -2328,8 +2853,9 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
                     framework]);
                 continue;
             }
-            BOOL weak = [weakFrameworks containsObject:framework] ||
-                        [extWeak containsObject:framework];
+            BOOL weak = !isSwiftExt &&
+                        ([weakFrameworks containsObject:framework] ||
+                         [extWeak containsObject:framework]);
             [linkArguments addObjectsFromArray:@[
                 weak ? @"-weak_framework" : @"-framework", framework]];
         }
@@ -2343,15 +2869,29 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
         log([NSString stringWithFormat:@"ربط الامتداد %@ arm64...",
              extensionName]);
         NSString *linkOutput = nil;
-        int linkStatus = TMCRunCompilerTool(linkArguments, &linkOutput);
-        if (linkOutput.length) log(linkOutput);
-        if (linkStatus != 0 || ![fm fileExistsAtPath:linkedPath]) {
-            [linkArguments insertObjects:@[@"-undefined", @"dynamic_lookup"]
-                atIndexes:[NSIndexSet indexSetWithIndexesInRange:
-                    NSMakeRange(1, 2)]];
-            linkOutput = nil;
+        int linkStatus;
+        if (isSwiftExt) {
+            linkStatus = ZSRunSwiftLinker([linkArguments
+                subarrayWithRange:NSMakeRange(1, linkArguments.count - 1)],
+                &linkOutput);
+            if (linkOutput.length) log(linkOutput);
+            if (linkStatus == 126) {
+                if (errorMessage) *errorMessage =
+                    @"أعد تشغيل Zenith Studio ثم ابنِ من جديد (الرابط الداخلي لا يعمل مرة ثانية في نفس الجلسة).";
+                return NO;
+            }
+        } else {
             linkStatus = TMCRunCompilerTool(linkArguments, &linkOutput);
             if (linkOutput.length) log(linkOutput);
+            if (linkStatus != 0 || ![fm fileExistsAtPath:linkedPath]) {
+                [linkArguments insertObjects:
+                    @[@"-undefined", @"dynamic_lookup"]
+                    atIndexes:[NSIndexSet indexSetWithIndexesInRange:
+                        NSMakeRange(1, 2)]];
+                linkOutput = nil;
+                linkStatus = TMCRunCompilerTool(linkArguments, &linkOutput);
+                if (linkOutput.length) log(linkOutput);
+            }
         }
         if (linkStatus != 0 || ![fm fileExistsAtPath:linkedPath]) {
             if (errorMessage) *errorMessage = [NSString stringWithFormat:
@@ -2405,6 +2945,7 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
             NSString *ext = relative.pathExtension.lowercaseString;
             NSString *name = relative.lastPathComponent;
             if (IPAIsNativeSourceExtension(ext) ||
+                [ext isEqualToString:@"swift"] ||
                 [@[@"h", @"hh", @"hpp", @"md"] containsObject:ext] ||
                 [@[@"Info.plist", @"PkgInfo", @"Extension.json",
                    @".DS_Store"] containsObject:name] ||
@@ -2498,6 +3039,8 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
                 @"الامتداد %@: %@", extensionName, codeResourcesError ?: @""];
             return NO;
         }
+        sdk = baseSDK; sdkVersion = baseSDKVersion;
+        minimum = baseMinimum;
         log([NSString stringWithFormat:
             @"اكتمل الامتداد: PlugIns/%@.appex (%@)",
             executableName, bundleID]);
@@ -2505,7 +3048,7 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
     return YES;
 }
 
-static NSDictionary<NSString *,NSString *> *IPATemplateFiles(NSString *type, NSString *displayName){NSMutableDictionary *files=[NSMutableDictionary dictionary];files[@"README.md"]=[NSString stringWithFormat:@"# %@\n\nمشروع IPA بلغة %@ منظم مثل مشاريع GitHub.\n\n- `Sources/` شيفرة التطبيق\n- `Sources/Models/` النماذج\n- `Resources/` الموارد\n- `IPAProject.json` إعدادات المشروع\n- `Extensions/<الاسم>/` امتدادات تطبيق (مشاركة وغيرها) بلغة Objective-C أو C أو C++ مع `Extension.json` اختياري\n- `Frameworks/` إطارات ومكتبات مضمّنة (.framework و.dylib و.a) و`Libraries/` مكتبات ثابتة للربط\n- `entitlements` داخل IPAProject.json أو ملف `entitlements.plist`: استحقاقات التطبيق\n- `BridgingHeader.h`: جسر Swift إلى Objective-C، و`Assets.car` جاهز مع `iconName` في الإعدادات\n- `infoPlist` داخل IPAProject.json (اختياري): مفاتيح Info.plist مخصصة، مثل نص إذن الكاميرا NSCameraUsageDescription. أذونات الكاميرا والمايك والصور والموقع وغيرها تُضاف تلقائياً بنصوص عربية.\n",displayName,type];files[@"Resources/README.txt"]=@"ضع هنا الصور والملفات التي يحتاجها التطبيق.\n";
+static NSDictionary<NSString *,NSString *> *IPATemplateFiles(NSString *type, NSString *displayName){NSMutableDictionary *files=[NSMutableDictionary dictionary];files[@"README.md"]=[NSString stringWithFormat:@"# %@\n\nمشروع IPA بلغة %@ منظم مثل مشاريع GitHub.\n\n- `Sources/` شيفرة التطبيق\n- `Sources/Models/` النماذج\n- `Resources/` الموارد\n- `IPAProject.json` إعدادات المشروع\n- `Extensions/<الاسم>/` امتدادات تطبيق (مشاركة وWidgetKit/Live Activity وغيرها) بلغة Swift أو Objective-C أو C أو C++ مع `Extension.json` اختياري، و`Shared/*.swift` مشتركة مع المضيف\n- `Frameworks/` إطارات ومكتبات مضمّنة (.framework و.dylib و.a) و`Libraries/` مكتبات ثابتة للربط، مع `checksums.json` اختياري لتثبيت بصمات SHA-256\n- `entitlements` داخل IPAProject.json أو ملف `entitlements.plist`: استحقاقات التطبيق\n- `BridgingHeader.h`: جسر Swift إلى Objective-C، و`Assets.car` جاهز مع `iconName` في الإعدادات\n- `infoPlist` داخل IPAProject.json (اختياري): مفاتيح Info.plist مخصصة، مثل نص إذن الكاميرا NSCameraUsageDescription. أذونات الكاميرا والمايك والصور والموقع وغيرها تُضاف تلقائياً بنصوص عربية.\n",displayName,type];files[@"Resources/README.txt"]=@"ضع هنا الصور والملفات التي يحتاجها التطبيق.\n";
 
 if([type isEqualToString:@"objc"]||[type isEqualToString:@"objcxx"]){BOOL xx=[type isEqualToString:@"objcxx"];NSString *ext=xx?@"mm":@"m";files[@"Sources/AppDelegate.h"]=@"#import <UIKit/UIKit.h>\n@interface AppDelegate : UIResponder <UIApplicationDelegate>\n@end\n";files[@"Sources/SceneDelegate.h"]=@"#import <UIKit/UIKit.h>\n@interface SceneDelegate : UIResponder <UIWindowSceneDelegate>\n@property(nonatomic,strong) UIWindow *window;\n@end\n";files[[@"Sources/SceneDelegate." stringByAppendingString:ext]]=@"#import \"SceneDelegate.h\"\n#import \"ViewController.h\"\n@implementation SceneDelegate\n- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions{if(![scene isKindOfClass:UIWindowScene.class])return;self.window=[[UIWindow alloc]initWithWindowScene:(UIWindowScene *)scene];self.window.rootViewController=[ViewController new];[self.window makeKeyAndVisible];}\n@end\n";files[[@"Sources/AppDelegate." stringByAppendingString:ext]]=@"#import \"AppDelegate.h\"\n#import \"SceneDelegate.h\"\n@implementation AppDelegate\n- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options{return YES;}\n- (UISceneConfiguration *)application:(UIApplication *)application configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession options:(UISceneConnectionOptions *)options{UISceneConfiguration *configuration=[[UISceneConfiguration alloc]initWithName:@\"Default Configuration\" sessionRole:connectingSceneSession.role];configuration.delegateClass=SceneDelegate.class;return configuration;}\n@end\n";files[@"Sources/ViewController.h"]=@"#import <UIKit/UIKit.h>\n@interface ViewController : UIViewController\n@end\n";files[@"Sources/Models/Greeting.h"]=@"#import <Foundation/Foundation.h>\n@interface Greeting : NSObject\n+ (NSString *)text;\n@end\n";
 
@@ -2638,6 +3181,28 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     }
     [sources sortUsingSelector:@selector(compare:)];
     [languageSources sortUsingSelector:@selector(compare:)];
+    if (isSwiftProject) {
+        // Extensions/<Name>/Shared/*.swift compiles into BOTH host and
+        // extension (e.g. ActivityAttributes defined once, like Xcode).
+        NSString *extensionsRoot = [projectPath
+            stringByAppendingPathComponent:@"Extensions"];
+        for (NSString *extName in
+             [fm contentsOfDirectoryAtPath:extensionsRoot error:nil] ?: @[]) {
+            NSString *sharedDir = [[extensionsRoot
+                stringByAppendingPathComponent:extName]
+                stringByAppendingPathComponent:@"Shared"];
+            for (NSString *file in
+                 [fm contentsOfDirectoryAtPath:sharedDir error:nil] ?: @[]) {
+                if (![file.pathExtension.lowercaseString
+                        isEqualToString:@"swift"]) continue;
+                NSString *full = [sharedDir
+                    stringByAppendingPathComponent:file];
+                if (![languageSources containsObject:full])
+                    [languageSources addObject:full];
+            }
+        }
+        [languageSources sortUsingSelector:@selector(compare:)];
+    }
     if (!usesJavaScriptCoreHost && !isSwiftProject) {
         // Importing a complete project into a newly-created template project
         // leaves the template entry point and delegates beside the imported
@@ -2777,7 +3342,9 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     else log([NSString stringWithFormat:@"SceneDelegate داخل التطبيق: %@", sceneDelegateClass]);
     log([NSString stringWithFormat:@"عدد ملفات المصدر: %lu", (unsigned long)(sources.count + (isSwiftProject ? languageSources.count : 0))]); if (progress) progress(@"تجهيز SDK", 0.08);
     NSString *embeddedError = nil;
-    NSDictionary *embedded = IPAEmbeddedLibraries(projectPath, &embeddedError);
+    NSDictionary *embedded = IPAEmbeddedLibraries(projectPath,
+        [buildDir stringByAppendingPathComponent:@"ZenithStubs"],
+        &embeddedError);
     if (!embedded) { *errorMessage = embeddedError ?: @"تعذر فحص Frameworks وLibraries."; return NO; }
     if ([embedded[@"frameworkNames"] count] || [embedded[@"linkInputs"] count])
         log([NSString stringWithFormat:@"مكتبات مضمّنة: إطارات %@، مدخلات ربط %lu.",
@@ -3105,6 +3672,8 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     // Embedded frameworks/dylibs/static libraries (build 74): link
     // against Frameworks/ and pass dylib/.a paths as link inputs; the
     // binaries themselves are copied into the app after linking.
+    if ([embedded[@"stubDir"] length])
+        [linkArguments addObjectsFromArray:@[@"-F", embedded[@"stubDir"]]];
     [linkArguments addObjectsFromArray:@[@"-F",
         [projectPath stringByAppendingPathComponent:@"Frameworks"]]];
     for (NSString *framework in embedded[@"frameworkNames"])
@@ -3177,13 +3746,60 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         plist[@"UIApplicationSceneManifest"] = @{@"UIApplicationSupportsMultipleScenes": @NO, @"UISceneConfigurations": @{@"UIWindowSceneSessionRoleApplication": @[sceneConfiguration]}};
     }
     plist[@"UILaunchScreen"] = @{};
+    {
+        // WidgetKit/Live Activity extension present: host must declare
+        // NSSupportsLiveActivities or Activity.request fails silently.
+        NSString *extensionsRoot = [projectPath
+            stringByAppendingPathComponent:@"Extensions"];
+        NSDirectoryEnumerator *extEnum =
+            [fm enumeratorAtPath:extensionsRoot];
+        NSString *extRelative = nil;
+        while ((extRelative = [extEnum nextObject])) {
+            if (![extRelative.pathExtension.lowercaseString
+                    isEqualToString:@"swift"]) continue;
+            NSString *text = [NSString stringWithContentsOfFile:
+                [extensionsRoot stringByAppendingPathComponent:extRelative]
+                encoding:NSUTF8StringEncoding error:nil] ?: @"";
+            if ([text containsString:@"ActivityConfiguration"] ||
+                [text containsString:@"WidgetBundle"]) {
+                plist[@"NSSupportsLiveActivities"] = @YES;
+                log(@"أُضيف NSSupportsLiveActivities لوجود امتداد WidgetKit.");
+                break;
+            }
+        }
+    }
     if (hasIcon) plist[@"CFBundleIcons"] = @{@"CFBundlePrimaryIcon": @{@"CFBundleIconFiles": @[@"AppIcon"], @"UIPrerenderedIcon": @NO}};
     {
         // Precompiled Assets.car passthrough (build 74): copied verbatim
         // by the resource passes; config "iconName" references its icon.
-        BOOL hasAssetsCar = [fm fileExistsAtPath:[appDir stringByAppendingPathComponent:@"Assets.car"]];
+        NSString *assetsCarPath = [appDir stringByAppendingPathComponent:@"Assets.car"];
+        BOOL hasAssetsCar = [fm fileExistsAtPath:assetsCarPath];
         NSString *iconName = IPAConfigString(config, @"iconName", @"");
-        if (hasAssetsCar) log(@"وُجد Assets.car جاهز وسيُمرَّر كما هو داخل الحزمة.");
+        if (hasAssetsCar) {
+            // No actool in Studio: a precompiled Assets.car is the
+            // only catalog route. Validate the BOMStore header so a
+            // truncated/renamed file fails loudly here, not on device.
+            NSFileHandle *handle =
+                [NSFileHandle fileHandleForReadingAtPath:assetsCarPath];
+            NSData *magic = [handle readDataOfLength:8];
+            [handle closeFile];
+            unsigned long long carSize = [[fm attributesOfItemAtPath:
+                assetsCarPath error:nil] fileSize];
+            if (!carSize || ![magic isEqualToData:
+                    [@"BOMStore" dataUsingEncoding:NSASCIIStringEncoding]])
+                log(@"تنبيه: Assets.car غير صالح (بلا ترويسة BOMStore)؛ "
+                     "قد لا تظهر الأيقونة. ضع ملفاً مولّداً من Xcode.");
+            else
+                log([NSString stringWithFormat:
+                    @"وُجد Assets.car جاهز (%.1f MB) وسيُمرَّر كما هو.",
+                    carSize / 1048576.0]);
+            if (!iconName.length)
+                log(@"تنبيه: Assets.car موجود بلا iconName في الإعدادات؛ "
+                     "لن تُربط أيقونته تلقائياً.");
+        } else if (iconName.length) {
+            log(@"تنبيه: iconName مضبوط بلا Assets.car؛ ضع Assets.car "
+                 "جاهزاً في Resources أو احذف iconName.");
+        }
         if (iconName.length) {
             NSMutableDictionary *primaryIcon = [@{@"CFBundleIconName": iconName} mutableCopy];
             if (hasIcon) primaryIcon[@"CFBundleIconFiles"] = @[@"AppIcon"];
