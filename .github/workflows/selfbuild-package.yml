@@ -1,0 +1,95 @@
+name: Build Zenith Studio self-build package
+# Manual only. Parent adds this file on branch selfbuild/package via
+# the browser (connector workflow writes return 403) and runs it with
+# workflow_dispatch. It builds Studio exactly like ios-unsigned-ipa.yml,
+# then assembles ZenithStudio-SelfBuild.zip and publishes it as a
+# release asset with SHA256SUMS.
+'on':
+  workflow_dispatch: null
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: macos-latest
+    env:
+      TOOLCHAINS: com.apple.dt.toolchain.XcodeDefault
+      DYLIX_LLD: /opt/homebrew/opt/llvm/bin/ld.lld
+      GH_TOKEN: ${{ github.token }}
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Select newest Xcode (iOS 26 SDK)
+      run: ls -d /Applications/Xcode*.app; XCODE=$(ls -d /Applications/Xcode_2*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -1); echo Selected $XCODE; echo DEVELOPER_DIR=$XCODE/Contents/Developer >> $GITHUB_ENV; export DEVELOPER_DIR=$XCODE/Contents/Developer; xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version
+    - name: Install build tools
+      run: |
+        set -euo pipefail
+        brew install cmake meson ninja llvm lld
+        if ! command -v rustup >/dev/null 2>&1; then curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain stable; fi
+        export PATH="/opt/homebrew/opt/llvm/bin:$HOME/.cargo/bin:$PATH"
+        rustup default stable
+        rustup target add aarch64-apple-ios x86_64-apple-ios
+        python3 --version; cmake --version; cargo --version; xcodebuild -version; ld.lld --version
+    - name: Fetch vendored toolchain
+      run: |
+        set -euo pipefail
+        export PATH="$HOME/.cargo/bin:$PATH"
+        python3 scripts/fetch_toolchain.py
+    - name: Build unsigned Zenith Studio app
+      run: |
+        set -euo pipefail
+        export PATH="/opt/homebrew/opt/llvm/bin:$HOME/.cargo/bin:$PATH"
+        python3 scripts/build.py --bundle-id com.zenith.studio
+        test -d build/device/ZenithStudio.app
+        ls -l build/device/ZenithStudio.app/ZenithStudio
+    - name: Assemble self-build project package
+      run: |
+        set -euo pipefail
+        python3 scripts/make_selfbuild_project.py
+        test -f build/ZenithStudio-SelfBuild.zip
+        cp build/ZenithStudio-SelfBuild.zip ZenithStudio-SelfBuild.zip
+        shasum -a 256 ZenithStudio-SelfBuild.zip | tee SHA256SUMS
+        stat -f "%z bytes" ZenithStudio-SelfBuild.zip
+        python3 - <<'PY'
+        import json, zipfile
+        with zipfile.ZipFile("ZenithStudio-SelfBuild.zip") as z:
+            names = z.namelist()
+            assert not any((i.external_attr >> 16) & 0o170000 == 0o120000
+                           for i in z.infolist()), "symlink found"
+            root = "ZenithStudio-SelfBuild/"
+            for required in ("IPAProject.json", "README.md",
+                             "Extensions/Share/Extension.json",
+                             "Extensions/Activity/Extension.json",
+                             "Frameworks/checksums.json",
+                             "Libraries/checksums.json",
+                             "Frameworks/ToolchainKit.framework/ToolchainKit",
+                             "Resources/SDK.zip", "Resources/Assets.car"):
+                assert root + required in names, required
+            config = json.loads(z.read(root + "IPAProject.json"))
+            assert config["bundleID"] == "com.zenith.studio", config
+            assert config["projectType"] == "objc", config
+            print("Package verified:", len(names), "files,",
+                  config["displayName"], config["version"],
+                  "(" + config["build"] + ")")
+        PY
+    - name: Publish self-build package release
+      run: |
+        set -euo pipefail
+        SHORT_SHA="$(git rev-parse --short HEAD)"
+        TAG="selfbuild-$SHORT_SHA"
+        if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          echo "Release $TAG already exists"
+          exit 1
+        fi
+        cat > release-notes.md <<EOF
+        Zenith Studio self-build package
+
+        - Source commit: $GITHUB_SHA
+        - Build run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+        - Asset: ZenithStudio-SelfBuild.zip (Studio project, import into build 79+)
+        - Checksums: SHA256SUMS
+        - Host bundle ID: com.zenith.studio (plus .share and .activity extensions)
+        - NOT device-proven yet: first on-device self-build attempt, see docs/SELF_BUILD.md
+        - Signing stays outside Studio; three App IDs and the shared app group are required
+        EOF
+        gh release create "$TAG" ZenithStudio-SelfBuild.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Zenith Studio self-build package ($SHORT_SHA)" --notes-file release-notes.md
+        gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,name,isDraft,isPrerelease,url,assets
