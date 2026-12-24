@@ -2017,6 +2017,15 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         // opaque: report the stage-start fraction, then the completion
         // fraction only after success; elapsed time is shown by the bar.
         NSString *swiftObject = [buildDir stringByAppendingPathComponent:@"swift-main.o"];
+        // Persistent module cache across builds (build 72 speed): the
+        // per-build .ipa-build cache forced the frontend to reload the
+        // whole SwiftUI/Foundation module graph every build (~90s on
+        // device). Appwright keeps its cache in Caches per target/SDK,
+        // which is why repeat builds there take seconds.
+        NSString *appSupport = NSSearchPathForDirectoriesInDomains(
+            NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+        NSString *swiftModuleCache = [[appSupport stringByAppendingPathComponent:@"ZenithStudio"]
+            stringByAppendingPathComponent:@"SwiftModuleCache-27.3"];
         NSMutableArray<NSString *> *swiftArguments = [NSMutableArray arrayWithObject:@"-c"];
         [swiftArguments addObjectsFromArray:languageSources];
         [swiftArguments addObjectsFromArray:@[
@@ -2025,7 +2034,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
             @"-resource-dir", ZSSwiftResourceDirPath(),
             @"-module-name", @"ZenithApp",
             @"-Onone", @"-swift-version", @"5",
-            @"-module-cache-path", [buildDir stringByAppendingPathComponent:@"swift-module-cache"],
+            @"-module-cache-path", swiftModuleCache,
             @"-diagnostic-style", @"llvm", @"-no-color-diagnostics",
             @"-enable-cross-import-overlays",
             // No -num-threads: with several inputs and one -o it switches
@@ -2044,7 +2053,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         [swiftArguments addObjectsFromArray:@[@"-o", swiftObject]];
         // No macro-plugin flags: @State/@Observable/#Preview/@Model were
         // rejected above instead of failing obscurely in the frontend.
-        [fm createDirectoryAtPath:[buildDir stringByAppendingPathComponent:@"swift-module-cache"]
+        [fm createDirectoryAtPath:swiftModuleCache
             withIntermediateDirectories:YES attributes:nil error:nil];
         log(@"تجميع Swift (وحدة كاملة) داخل العملية...");
         if (progress) progress(@"تجميع Swift", 0.55);
