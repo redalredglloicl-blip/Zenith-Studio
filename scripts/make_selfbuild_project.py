@@ -415,6 +415,59 @@ config = {
 - أي فشل: أرسل سجل البناء كاملاً، ولا تعيد البناء قبل تشخيصه.
 ''', encoding='utf-8')
 
+# --- Guard-aware import extraction for both audits. ---
+# Vendored headers (libarchive) include <windows.h> under #ifdef
+# _WIN32; that branch never compiles on iOS, so flagging it is a
+# false positive. Track preprocessor conditionals and skip imports
+# inside branches guarded by a foreign-platform macro. Everything
+# else stays strict.
+FOREIGN_PLATFORM_MACROS = (
+    '_WIN32', '_WIN64', 'WIN32', 'WIN64', '_MSC_VER', '__MINGW32__',
+    '__MINGW64__', '__CYGWIN__', '__ANDROID__', '__linux__',
+    '__FreeBSD__', '__OpenBSD__', '__NetBSD__', '__sun', '_AIX',
+)
+
+
+def _foreign_guard(condition):
+    """True if condition requires a foreign platform; False if it
+    requires its absence; None if unrelated."""
+    for macro in FOREIGN_PLATFORM_MACROS:
+        if re.search(r'!\s*(?:defined\s*\(?\s*)?' + macro + r'\b',
+                     condition):
+            return False
+        if re.search(r'\b' + macro + r'\b', condition):
+            return True
+    return None
+
+
+def unguarded_imports(text, pattern):
+    """Imports matching pattern outside foreign-platform branches."""
+    found = []
+    stack = []  # per level: True while current branch is foreign-only
+    for line in text.splitlines():
+        directive = re.match(r'\s*#\s*(ifdef|ifndef|if|elif|else|endif)\b'
+                             r'\s*(.*)', line)
+        if directive:
+            kind, rest = directive.groups()
+            if kind in ('ifdef', 'ifndef', 'if'):
+                foreign = _foreign_guard(rest)
+                if kind == 'ifndef' and foreign is not None:
+                    foreign = not foreign
+                stack.append(foreign is True)
+            elif kind == 'elif' and stack:
+                stack[-1] = _foreign_guard(rest) is True
+            elif kind == 'else' and stack:
+                # #else may compile on iOS; keep the audit strict.
+                stack[-1] = False
+            elif kind == 'endif' and stack:
+                stack.pop()
+            continue
+        if any(stack):
+            continue
+        found += re.findall(pattern, line)
+    return found
+
+
 # --- Audit quoted imports: every relative path must resolve. ---
 # Attempt 1 on device failed on ../Vendor/libarchive-headers because
 # headers were only in include/. Fail here instead of on device.
@@ -424,8 +477,8 @@ for area in ('Sources', 'Extensions'):
         if source.suffix not in ('.m', '.mm', '.c', '.cpp', '.h', '.inc'):
             continue
         text = source.read_text(encoding='utf-8', errors='ignore')
-        for imported in re.findall(
-                r'#(?:import|include)\s*"([^"]+)"', text):
+        for imported in unguarded_imports(
+                text, r'#(?:import|include)\s*"([^"]+)"'):
             if '/' not in imported:
                 continue  # bare name: same dir / header_dirs -I paths
             candidates = [source.parent / imported]
@@ -453,8 +506,8 @@ for area in ('Sources', 'Extensions'):
         if source.suffix not in ('.m', '.mm', '.c', '.cpp', '.h', '.inc'):
             continue
         text = source.read_text(encoding='utf-8', errors='ignore')
-        for imported in re.findall(
-                r'#(?:import|include)\s*<([A-Za-z0-9_./+-]+)>', text):
+        for imported in unguarded_imports(
+                text, r'#(?:import|include)\s*<([A-Za-z0-9_./+-]+)>'):
             candidates = [PROJECT / base / imported
                           for base in include_paths]
             candidates += [
