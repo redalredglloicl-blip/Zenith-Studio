@@ -158,6 +158,27 @@ for header in sorted((ROOT / 'Vendor/libarchive-headers').glob('*.h')):
 for include in sorted((ROOT / 'tests').glob('*.inc')):
     copy_file(include, PROJECT / 'Sources/tests' / include.name)
 
+
+# --- Minimal declaration headers for frameworks absent from SDK 16.4. ---
+# The enhanced SDK 16.4 inside Studio has no WebKit, JavaScriptCore or
+# AuthenticationServices framework at all (no headers, no .tbd in the
+# tracked SDK), yet Studio's sources import all three (attempt 2 on
+# device died at GitDiffView.m: 'WebKit/WebKit.h' file not found).
+# Linking already resolves them from the downloaded SDK fallback
+# search path (mixed Swift host) and the system at run time, so the
+# package only needs declarations covering the API surface the
+# sources actually use. They ride in include/, an existing -I path,
+# so no Studio builder change is needed.
+STUB_HEADERS = {
+    'WebKit/WebKit.h': "#pragma once\n// Minimal WebKit declarations for the self-build package.\n//\n// The enhanced SDK 16.4 shipped inside Zenith Studio has no WebKit\n// framework at all (no headers, no .tbd), yet Studio's own sources\n// import <WebKit/WebKit.h>. The real framework is linked at build\n// time from the downloaded SDK fallback search path (mixed Swift\n// host) and resolved from the system at run time; only the\n// declarations below, covering exactly the API surface Studio's\n// sources use, are needed to compile against SDK 16.4.\n#import <Foundation/Foundation.h>\n#import <UIKit/UIKit.h>\n\nNS_ASSUME_NONNULL_BEGIN\n\n@class WKWebView, WKWebViewConfiguration, WKWebsiteDataStore;\n@class WKUserContentController, WKNavigation, WKNavigationAction;\n@class WKNavigationResponse, WKFrameInfo, WKWindowFeatures;\n@class WKScriptMessage, WKContentWorld, WKHTTPCookieStore;\n@class WKSnapshotConfiguration;\n\ntypedef NS_ENUM(NSInteger, WKNavigationActionPolicy) {\n    WKNavigationActionPolicyCancel = 0,\n    WKNavigationActionPolicyAllow = 1,\n};\ntypedef NS_ENUM(NSInteger, WKNavigationResponsePolicy) {\n    WKNavigationResponsePolicyCancel = 0,\n    WKNavigationResponsePolicyAllow = 1,\n};\n\n@protocol WKNavigationDelegate <NSObject>\n@optional\n- (void)webView:(WKWebView *)webView\n    decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction\n                    decisionHandler:\n                        (void (^)(WKNavigationActionPolicy))decisionHandler;\n- (void)webView:(WKWebView *)webView\n    decidePolicyForNavigationResponse:(WKNavigationResponse *)navigationResponse\n                      decisionHandler:\n                          (void (^)(WKNavigationResponsePolicy))decisionHandler;\n- (void)webView:(WKWebView *)webView\n    didFinishNavigation:(nullable WKNavigation *)navigation;\n- (void)webView:(WKWebView *)webView\n    didFailNavigation:(nullable WKNavigation *)navigation\n            withError:(NSError *)error;\n- (void)webView:(WKWebView *)webView\n    didFailProvisionalNavigation:(nullable WKNavigation *)navigation\n                       withError:(NSError *)error;\n- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView;\n@end\n\n@protocol WKUIDelegate <NSObject>\n@optional\n- (nullable WKWebView *)webView:(WKWebView *)webView\n    createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration\n               forNavigationAction:(WKNavigationAction *)navigationAction\n                    windowFeatures:(WKWindowFeatures *)windowFeatures;\n@end\n\n@protocol WKScriptMessageHandler <NSObject>\n- (void)userContentController:(WKUserContentController *)userContentController\n      didReceiveScriptMessage:(WKScriptMessage *)message;\n@end\n\n@protocol WKHTTPCookieStoreObserver <NSObject>\n- (void)cookiesDidChangeInCookieStore:(WKHTTPCookieStore *)cookieStore;\n@end\n\n@interface WKFrameInfo : NSObject\n@property (nonatomic, readonly, getter=isMainFrame) BOOL mainFrame;\n@property (nonatomic, readonly, copy) NSURLRequest *request;\n@end\n\n@interface WKNavigationAction : NSObject\n@property (nonatomic, readonly, copy) NSURLRequest *request;\n@property (nonatomic, readonly, nullable) WKFrameInfo *targetFrame;\n@property (nonatomic, readonly) BOOL shouldPerformDownload;\n@end\n\n@interface WKNavigationResponse : NSObject\n@property (nonatomic, readonly, copy) NSURLResponse *response;\n@end\n\n@interface WKNavigation : NSObject\n@end\n\n@interface WKWindowFeatures : NSObject\n@end\n\n@interface WKScriptMessage : NSObject\n@property (nonatomic, readonly, copy) id body;\n@property (nonatomic, readonly, copy) NSString *name;\n@property (nonatomic, readonly) WKFrameInfo *frameInfo;\n@end\n\n@interface WKContentWorld : NSObject\n@property (class, nonatomic, readonly) WKContentWorld *defaultClientWorld;\n@end\n\n@interface WKHTTPCookieStore : NSObject\n- (void)addObserver:(id<WKHTTPCookieStoreObserver>)observer;\n- (void)removeObserver:(id<WKHTTPCookieStoreObserver>)observer;\n- (void)getAllCookies:\n    (void (^)(NSArray<NSHTTPCookie *> *))completionHandler;\n@end\n\n@interface WKWebsiteDataStore : NSObject\n@property (class, nonatomic, readonly)\n    WKWebsiteDataStore *nonPersistentDataStore;\n@property (nonatomic, readonly) WKHTTPCookieStore *httpCookieStore;\n@end\n\n@interface WKUserContentController : NSObject\n- (void)addScriptMessageHandler:(id<WKScriptMessageHandler>)scriptMessageHandler\n                           name:(NSString *)name;\n- (void)removeScriptMessageHandlerForName:(NSString *)name;\n@end\n\n@interface WKWebViewConfiguration : NSObject\n@property (nonatomic, strong) WKWebsiteDataStore *websiteDataStore;\n@property (nonatomic, readonly, strong)\n    WKUserContentController *userContentController;\n@end\n\n@interface WKSnapshotConfiguration : NSObject\n@end\n\n@interface WKWebView : UIView\n- (instancetype)initWithFrame:(CGRect)frame\n                configuration:(WKWebViewConfiguration *)configuration;\n@property (nonatomic, readonly, copy) WKWebViewConfiguration *configuration;\n@property (nonatomic, weak, nullable) id<WKNavigationDelegate> navigationDelegate;\n@property (nonatomic, weak, nullable) id<WKUIDelegate> UIDelegate;\n@property (nonatomic, readonly, nullable, copy) NSURL *URL;\n@property (nonatomic, readonly) UIScrollView *scrollView;\n- (nullable WKNavigation *)loadRequest:(NSURLRequest *)request;\n- (nullable WKNavigation *)loadFileURL:(NSURL *)URL\n              allowingReadAccessToURL:(NSURL *)readAccessURL;\n- (void)stopLoading;\n- (void)evaluateJavaScript:(NSString *)javaScriptString\n         completionHandler:\n             (void (^ _Nullable)(id _Nullable, NSError * _Nullable))completionHandler;\n- (void)evaluateJavaScript:(NSString *)javaScriptString\n                   inFrame:(nullable WKFrameInfo *)frame\n            inContentWorld:(WKContentWorld *)contentWorld\n         completionHandler:\n             (void (^)(id _Nullable, NSError * _Nullable))completionHandler;\n- (void)takeSnapshotWithConfiguration:\n            (nullable WKSnapshotConfiguration *)snapshotConfiguration\n                    completionHandler:\n                        (void (^)(UIImage * _Nullable, NSError * _Nullable))completionHandler;\n@end\n\nNS_ASSUME_NONNULL_END\n",
+    'JavaScriptCore/JavaScriptCore.h': "#pragma once\n// Minimal JavaScriptCore declarations for the self-build package;\n// see WebKit/WebKit.h in this package for why these exist. Covers\n// exactly the API surface Studio's sources use (OAuth response\n// parsing in IPAStudio.m). The real framework is linked from the\n// downloaded SDK fallback and resolved from the system at run time.\n#import <Foundation/Foundation.h>\n\nNS_ASSUME_NONNULL_BEGIN\n\n@class JSContext, JSValue;\n\n@interface JSValue : NSObject\n- (nullable JSValue *)callWithArguments:(NSArray *)arguments;\n- (nullable NSDictionary *)toDictionary;\n@property (nonatomic, readonly, copy) NSString *toString;\n@end\n\n@interface JSContext : NSObject\n@property (nonatomic, copy, nullable)\n    void (^exceptionHandler)(JSContext *context, JSValue *exception);\n- (JSValue *)evaluateScript:(NSString *)script;\n- (JSValue *)evaluateScript:(NSString *)script\n              withSourceURL:(nullable NSURL *)sourceURL;\n- (JSValue *)objectForKeyedSubscript:(id)key;\n@end\n\nNS_ASSUME_NONNULL_END\n",
+    'AuthenticationServices/AuthenticationServices.h': "#pragma once\n// Minimal AuthenticationServices declarations for the self-build\n// package; see WebKit/WebKit.h in this package for why these exist.\n// Covers exactly the API surface Studio's sources use (GitHub\n// ASWebAuthenticationSession sign-in in IPAStudio.m). The real\n// framework is linked from the downloaded SDK fallback and resolved\n// from the system at run time.\n#import <Foundation/Foundation.h>\n#import <UIKit/UIKit.h>\n\nNS_ASSUME_NONNULL_BEGIN\n\n@class ASWebAuthenticationSession;\n\ntypedef UIWindow *ASPresentationAnchor;\n\ntypedef NS_ENUM(NSInteger, ASWebAuthenticationSessionErrorCode) {\n    ASWebAuthenticationSessionErrorCodeCanceledLogin = 1,\n};\n\n@protocol ASWebAuthenticationPresentationContextProviding <NSObject>\n- (ASPresentationAnchor)presentationAnchorForWebAuthenticationSession:\n    (ASWebAuthenticationSession *)session;\n@end\n\n@interface ASWebAuthenticationSession : NSObject\n- (instancetype)initWithURL:(NSURL *)URL\n          callbackURLScheme:(nullable NSString *)callbackURLScheme\n          completionHandler:(void (^)(NSURL * _Nullable callbackURL,\n                                      NSError * _Nullable error))completionHandler;\n@property (nonatomic, weak, nullable)\n    id<ASWebAuthenticationPresentationContextProviding>\n        presentationContextProvider;\n@property (nonatomic) BOOL prefersEphemeralWebBrowserSession;\n- (BOOL)start;\n- (void)cancel;\n@end\n\nNS_ASSUME_NONNULL_END\n",
+}
+for relative, content in sorted(STUB_HEADERS.items()):
+    destination = PROJECT / 'include' / relative
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(content, encoding='utf-8')
+
 # Include paths: every Sources directory that carries a header, plus
 # the library header roots. Relative, as build 79 requires.
 include_paths = ['include', 'include/libgit2', 'include/ish',
@@ -417,6 +438,46 @@ for area in ('Sources', 'Extensions'):
 if missing_imports:
     die('unresolved quoted imports:\n  ' + '\n  '.join(missing_imports))
 print('Quoted-import audit: all relative paths resolve', flush=True)
+
+
+# --- Audit angle-bracket imports against SDK 16.4 + package paths. ---
+# Attempt 2 died on <WebKit/WebKit.h>: the tracked enhanced SDK has
+# no such framework. Resolve every <...> import the way the device
+# compile does (SDK frameworks/usr/include, ClangInclude, project
+# include paths, embedded Frameworks/) and fail here, in CI, instead
+# of one file at a time on device.
+sdk_root = ROOT / 'Resources/SDK'
+missing_angle = []
+for area in ('Sources', 'Extensions'):
+    for source in sorted((PROJECT / area).rglob('*')):
+        if source.suffix not in ('.m', '.mm', '.c', '.cpp', '.h', '.inc'):
+            continue
+        text = source.read_text(encoding='utf-8', errors='ignore')
+        for imported in re.findall(
+                r'#(?:import|include)\s*<([A-Za-z0-9_./+-]+)>', text):
+            candidates = [PROJECT / base / imported
+                          for base in include_paths]
+            candidates += [
+                sdk_root / 'usr/include' / imported,
+                sdk_root / 'usr/include/c++/v1' / imported,
+                ROOT / 'Resources/ClangInclude' / imported,
+            ]
+            if '/' in imported:
+                framework, rest = imported.split('/', 1)
+                candidates += [
+                    sdk_root / 'System/Library/Frameworks' /
+                    (framework + '.framework') / 'Headers' / rest,
+                    PROJECT / 'Frameworks' /
+                    (framework + '.framework') / 'Headers' / rest,
+                ]
+            if not any(c.exists() for c in candidates):
+                missing_angle.append('%s -> <%s>' % (
+                    source.relative_to(PROJECT), imported))
+if missing_angle:
+    die('unresolved angle-bracket imports:\n  ' +
+        '\n  '.join(sorted(set(missing_angle))))
+print('Angle-import audit: all imports resolve against SDK 16.4 '
+      'and package headers', flush=True)
 
 # --- Verify staging, then stream the zip. ---
 file_count = 0
