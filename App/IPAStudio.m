@@ -1672,13 +1672,16 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     // never hand the frontend a pre-17 Swift target.
     if (isSwiftProject && minimum.doubleValue < 17.0) { minimum = @"17.0"; log(@"الحد الأدنى لـ Swift هو iOS 17.0؛ تم رفعه تلقائياً."); } if (!isSwiftProject && ![minimum isEqual:minimumRaw]) log([NSString stringWithFormat:@"تم إصلاح الحد الأدنى لإصدار iOS تلقائياً من %@ إلى %@.", minimumRaw, minimum]);
     if (isSwiftProject) {
-        // Explicit Swift minimum: never silently clamp. SwiftUI @main and
-        // @StateObject need iOS 14+; the downloaded SDK is 27.3.
+        // Explicit Swift minimum: never silently clamp down. SwiftUI @main
+        // and @StateObject need iOS 14+; the downloaded SDK is 27.3. The
+        // raised 17.0 floor above must survive into -target/link/plist:
+        // build 71 overwrote it with minimumRaw here, so the log claimed
+        // 17.0 while the frontend still targeted iOS 15.0.
         if (!IPAValidVersion(minimumRaw) || minimumValue < 14.0 || minimumValue > 27.3) {
             *errorMessage = @"أقل إصدار iOS لمشروع Swift يجب أن يكون بين 14.0 و27.3 (SwiftUI مع @main و@StateObject يحتاج iOS 14 أو أحدث، وSDK المنزَّل هو 27.3). عدّل أقل iOS في إعدادات المشروع ثم ابنِ من جديد.";
             return NO;
         }
-        minimum = minimumRaw;
+        minimum = minimumValue < 17.0 ? @"17.0" : minimumRaw;
     }
     if (!displayName.length) { *errorMessage = @"اسم التطبيق فارغ."; return NO; }
     if (!IPAValidBundleID(bundleID)) { *errorMessage = @"معرّف الحزمة غير صحيح. مثال: com.example.myapp"; return NO; }
@@ -2025,9 +2028,12 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
             @"-module-cache-path", [buildDir stringByAppendingPathComponent:@"swift-module-cache"],
             @"-diagnostic-style", @"llvm", @"-no-color-diagnostics",
             @"-enable-cross-import-overlays",
-            // One frontend thread: whole-module compilation already
-            // peaks memory on iPhone 11; parallel jobs multiply it.
-            @"-num-threads", @"1",
+            // No -num-threads: with several inputs and one -o it switches
+            // the frontend to per-file outputs and fails at the end with
+            // "too few output file names specified" (build 71 device log,
+            // after 88s of successful typechecking). Appwright's verified
+            // whole-module invocation passes no such flag and no WMO flag:
+            // plain inputs + single -o is whole-module mode.
             @"-parse-as-library"]];
         // Remote-patch channel (build 70): safe Swift frontend flags
         // can be adjusted without a new IPA.
@@ -2055,6 +2061,38 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         }
         if (progress) progress(@"تجميع Swift", 0.78);
         [objects addObject:swiftObject];
+        // Availability checks in the Swift object call
+        // ___isPlatformVersionAtLeast, normally from Apple's
+        // libclang_rt.ios.a, which we must not redistribute (Appwright
+        // links it explicitly). Provide our own implementation so the
+        // link stage does not fail on the next cycle.
+        NSString *shimSource = [buildDir stringByAppendingPathComponent:@"ZenithAvailability.m"];
+        NSString *shimObject = [buildDir stringByAppendingPathComponent:@"zenith-availability.o"];
+        NSString *shimCode = @"#import <Foundation/Foundation.h>\n"
+            "#include <stdint.h>\n#include <stdbool.h>\n"
+            "bool __isPlatformVersionAtLeast(uint32_t platform, uint32_t major, uint32_t minor, uint32_t subminor) {\n"
+            "    (void)platform;\n"
+            "    NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;\n"
+            "    if (v.majorVersion != (NSInteger)major) return v.majorVersion > (NSInteger)major;\n"
+            "    if (v.minorVersion != (NSInteger)minor) return v.minorVersion > (NSInteger)minor;\n"
+            "    return v.patchVersion >= (NSInteger)subminor;\n"
+            "}\n";
+        if ([shimCode writeToFile:shimSource atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+            NSArray *shimArguments = @[@"clang", @"-cc1", @"-triple",
+                [NSString stringWithFormat:@"arm64-apple-ios%@", minimum],
+                @"-emit-obj", @"-isysroot", sdk, @"-internal-isystem", headers,
+                @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"],
+                @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"],
+                @"-fobjc-arc", @"-x", @"objective-c", @"-O2",
+                @"-o", shimObject, shimSource];
+            NSString *shimOutput = nil;
+            int shimStatus = TMCRunCompilerTool(shimArguments, &shimOutput);
+            if (shimStatus == 0 && [fm fileExistsAtPath:shimObject]) {
+                [objects addObject:shimObject];
+            } else {
+                log([NSString stringWithFormat:@"تعذر بناء بديل فحص الإصدار؛ قد يفشل الربط. %@", shimOutput ?: @""]);
+            }
+        }
     }
     NSString *payloadDir = [buildDir stringByAppendingPathComponent:@"Payload"];
     NSString *appDir = [payloadDir stringByAppendingPathComponent:[executableName stringByAppendingPathExtension:@"app"]];

@@ -245,11 +245,11 @@ static BOOL ZSRemotePatchValidate(NSDictionary *patch, NSString **reason) {
                 for (id value in swiftFlags) {
                     BOOL valid = [value isKindOfClass:NSString.class] &&
                         ([@[@"-Onone", @"-O", @"-Osize", @"-parse-as-library",
+                            @"-whole-module-optimization", @"-wmo", @"-no-whole-module-optimization",
                             @"-enable-cross-import-overlays", @"-disable-cross-import-overlays",
                             @"-warn-concurrency", @"-strict-concurrency=minimal",
                             @"-strict-concurrency=targeted", @"-strict-concurrency=complete"] containsObject:value] ||
-                         [value hasPrefix:@"-D"] || [value hasPrefix:@"-num-threads"] ||
-                         [value isEqual:@"1"] || [value isEqual:@"2"] || [value isEqual:@"4"]);
+                         [value hasPrefix:@"-D"]);
                     if (!valid) { *reason = @"swiftFrontendFlags"; return NO; }
                 }
             }
