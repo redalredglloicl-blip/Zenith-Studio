@@ -159,7 +159,7 @@ info = {
     'CFBundleExecutable': 'ZenithStudio', 'CFBundleIdentifier': args.bundle_id,
     'CFBundleName': 'Zenith Studio', 'CFBundleDisplayName': 'Zenith Studio',
     'CFBundleDevelopmentRegion': 'ar', 'CFBundleLocalizations': ['ar', 'en'],
-    'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.1.8', 'CFBundleVersion': '288',
+    'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.1.9', 'CFBundleVersion': '289',
     'CFBundleDocumentTypes': [{'CFBundleTypeName':'Zenith Studio Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
     'CFBundleURLTypes': [{'CFBundleURLName':'Zenith Studio Incoming','CFBundleURLSchemes':['zenithstudio']}],
     'UIApplicationSceneManifest': {
@@ -350,7 +350,7 @@ share.mkdir(parents=True, exist_ok=True)
 share_info = {
  'CFBundleExecutable':'ZenithStudioShare','CFBundleIdentifier':args.bundle_id + '.share',
  'CFBundleName':'Zenith Studio','CFBundleDisplayName':'Zenith Studio','CFBundlePackageType':'XPC!',
- 'CFBundleShortVersionString':'1.1.8','CFBundleVersion':info['CFBundleVersion'],
+ 'CFBundleShortVersionString':'1.1.9','CFBundleVersion':info['CFBundleVersion'],
  'MinimumOSVersion':'15.0','UIDeviceFamily':[1,2],
  'CFBundleSupportedPlatforms':info['CFBundleSupportedPlatforms'],
  'DTSDKName':info['DTSDKName'],'DTPlatformVersion':info['DTPlatformVersion'],
@@ -378,7 +378,7 @@ activity_ext.mkdir(parents=True, exist_ok=True)
 activity_info = {
  'CFBundleExecutable':'ZenithStudioLiveActivity','CFBundleIdentifier':args.bundle_id + '.activity',
  'CFBundleName':'Zenith Studio','CFBundleDisplayName':'Zenith Studio','CFBundlePackageType':'XPC!',
- 'CFBundleShortVersionString':'1.1.8','CFBundleVersion':info['CFBundleVersion'],
+ 'CFBundleShortVersionString':'1.1.9','CFBundleVersion':info['CFBundleVersion'],
  'MinimumOSVersion':'16.1','UIDeviceFamily':[1,2],
  'CFBundleSupportedPlatforms':info['CFBundleSupportedPlatforms'],
  'DTSDKName':info['DTSDKName'],'DTPlatformVersion':info['DTPlatformVersion'],

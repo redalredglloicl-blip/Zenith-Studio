@@ -2075,24 +2075,36 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         // libclang_rt.ios.a, which we must not redistribute (Appwright
         // links it explicitly). Provide our own implementation so the
         // link stage does not fail on the next cycle.
-        NSString *shimSource = [buildDir stringByAppendingPathComponent:@"ZenithAvailability.m"];
+        // Pure C, headerless (build 73): the embedded clang 14 cannot
+        // parse SDK 27.3 Foundation headers (175 errors on device in
+        // build 72), and this shim needs none of them. It declares the
+        // ObjC runtime entry points itself and reads the OS version
+        // through objc_msgSend; NSOperatingSystemVersion is three
+        // NSInteger fields. Signature matches libclang_rt:
+        // int __isPlatformVersionAtLeast(uint32_t, uint32_t, uint32_t, uint32_t).
+        NSString *shimSource = [buildDir stringByAppendingPathComponent:@"ZenithAvailability.c"];
         NSString *shimObject = [buildDir stringByAppendingPathComponent:@"zenith-availability.o"];
-        NSString *shimCode = @"#import <Foundation/Foundation.h>\n"
-            "#include <stdint.h>\n#include <stdbool.h>\n"
-            "bool __isPlatformVersionAtLeast(uint32_t platform, uint32_t major, uint32_t minor, uint32_t subminor) {\n"
+        NSString *shimCode =
+            "typedef unsigned int uint32_t;\n"
+            "typedef long NSInteger;\n"
+            "struct ZenithOSVersion { NSInteger major; NSInteger minor; NSInteger patch; };\n"
+            "extern void *objc_getClass(const char *name);\n"
+            "extern void *sel_registerName(const char *name);\n"
+            "extern void *objc_msgSend(void *self, void *op, ...);\n"
+            "int __isPlatformVersionAtLeast(uint32_t platform, uint32_t major, uint32_t minor, uint32_t subminor) {\n"
             "    (void)platform;\n"
-            "    NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;\n"
-            "    if (v.majorVersion != (NSInteger)major) return v.majorVersion > (NSInteger)major;\n"
-            "    if (v.minorVersion != (NSInteger)minor) return v.minorVersion > (NSInteger)minor;\n"
-            "    return v.patchVersion >= (NSInteger)subminor;\n"
+            "    void *cls = objc_getClass(\"NSProcessInfo\");\n"
+            "    void *info = objc_msgSend(cls, sel_registerName(\"processInfo\"));\n"
+            "    struct ZenithOSVersion v = ((struct ZenithOSVersion (*)(void *, void *))objc_msgSend)"
+            "(info, sel_registerName(\"operatingSystemVersion\"));\n"
+            "    if (v.major != (NSInteger)major) return v.major > (NSInteger)major;\n"
+            "    if (v.minor != (NSInteger)minor) return v.minor > (NSInteger)minor;\n"
+            "    return v.patch >= (NSInteger)subminor;\n"
             "}\n";
         if ([shimCode writeToFile:shimSource atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
             NSArray *shimArguments = @[@"clang", @"-cc1", @"-triple",
                 [NSString stringWithFormat:@"arm64-apple-ios%@", minimum],
-                @"-emit-obj", @"-isysroot", sdk, @"-internal-isystem", headers,
-                @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"],
-                @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"],
-                @"-fobjc-arc", @"-x", @"objective-c", @"-O2",
+                @"-emit-obj", @"-x", @"c", @"-O2",
                 @"-o", shimObject, shimSource];
             NSString *shimOutput = nil;
             int shimStatus = TMCRunCompilerTool(shimArguments, &shimOutput);
@@ -2113,7 +2125,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     // an Xcode-built app instead of being only the display/executable name.
     NSString *linkedExecutablePath = [buildDir stringByAppendingPathComponent:bundleID];
     [fm removeItemAtPath:linkedExecutablePath error:nil];
-    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-execute", @"-pie", @"-adhoc_codesign", @"-headerpad", @"0x1000", @"-platform_version", @"ios", minimum, toolchainSDKVersion, @"-syslibroot", linkSDK, @"-L", [linkSDK stringByAppendingPathComponent:@"usr/lib"], @"-F", [linkSDK stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
+    NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64", @"-execute", @"-pie", @"-adhoc_codesign", @"-headerpad", @"0x1000", @"-platform_version", @"ios", minimum, toolchainSDKVersion, @"-syslibroot", linkSDK, @"-L", [linkSDK stringByAppendingPathComponent:@"usr/lib"], @"-F", [linkSDK stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-lSystem", @"-lobjc", @"-framework", @"Foundation", @"-framework", @"UIKit",@"-framework",@"CoreGraphics",@"-framework",@"QuartzCore",@"-framework",@"CoreFoundation", @"-F", vendorFrameworks, @"-rpath", @"@executable_path/Frameworks"] mutableCopy];
     // Apple ld emits chained fixups for modern iOS. The embedded LLD 14
     // accepts -fixup_chains but does not implement it (verified in the
     // generated IPA: still LC_DYLD_INFO_ONLY, and such apps are killed at
@@ -2124,6 +2136,11 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     NSInteger minimumMajor = minimumParts.count ? minimumParts[0].integerValue : 0;
     NSInteger minimumMinor = minimumParts.count > 1 ? minimumParts[1].integerValue : 0;
     if (minimumMajor > 13 || (minimumMajor == 13 && minimumMinor >= 4)) [linkArguments addObject:@"-fixup_chains"];
+    // -lc++ only for the enhanced 16.4 SDK, which ships libc++.tbd;
+    // the downloaded SDK 27.3 index has no usr/lib/libc++.tbd and
+    // Appwright's Swift link passes no -lc++ either (build 72 log:
+    // "library not found for -lc++").
+    if (!isSwiftProject) [linkArguments addObject:@"-lc++"];
     if (usesJavaScriptCoreHost) [linkArguments addObjectsFromArray:@[@"-framework", @"JavaScriptCore"]];
     if (isSwiftProject) {
         // Selected Swift runtime libraries from the downloaded SDK;
