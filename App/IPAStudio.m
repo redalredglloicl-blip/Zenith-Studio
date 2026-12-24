@@ -362,7 +362,10 @@ static BOOL IPAWriteZip(NSString *payloadPath, NSString *zipPath, NSString **err
     [zip open];
     NSMutableData *central = [NSMutableData data];
     uint64_t offset = 0;
-    uint8_t buffer[1024 * 1024];
+    // Heap buffer: a 1 MB stack array overflowed the 544 KB GCD
+    // thread stack (build 76 crash in IPAWriteCodeResources).
+    NSMutableData *bufferData = [NSMutableData dataWithLength:1024 * 1024];
+    uint8_t *buffer = bufferData.mutableBytes;
     for (NSString *rel in relativeFiles) {
         NSString *full = [payloadPath stringByAppendingPathComponent:rel];
         NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
@@ -381,7 +384,7 @@ static BOOL IPAWriteZip(NSString *payloadPath, NSString *zipPath, NSString **err
         [input open];
         uint32_t crc = 0xffffffffU;
         NSInteger read = 0;
-        while ((read = [input read:buffer maxLength:sizeof(buffer)]) > 0)
+        while ((read = [input read:buffer maxLength:bufferData.length]) > 0)
             crc = IPACRC32Update(crc, buffer, (NSUInteger)read);
         [input close];
         if (read < 0) { [zip close]; *errorMessage = [NSString stringWithFormat:@"تعذر قراءة الملف: %@", rel]; return NO; }
@@ -402,7 +405,7 @@ static BOOL IPAWriteZip(NSString *payloadPath, NSString *zipPath, NSString **err
         offset += header.length;
         input = [NSInputStream inputStreamWithFileAtPath:full];
         [input open];
-        while ((read = [input read:buffer maxLength:sizeof(buffer)]) > 0) {
+        while ((read = [input read:buffer maxLength:bufferData.length]) > 0) {
             if (!IPAWriteAll(zip, buffer, (NSUInteger)read)) {
                 [input close]; [zip close];
                 *errorMessage = @"تعذر كتابة IPA (مساحة التخزين؟).";
@@ -467,10 +470,11 @@ static BOOL IPAWriteCodeResources(NSString *appDir, NSString *executableName, NS
             [input open];
             CC_SHA1_CTX sha1Context; CC_SHA1_Init(&sha1Context);
             CC_SHA256_CTX sha256Context; CC_SHA256_Init(&sha256Context);
-            uint8_t buffer[1024 * 1024];
+            NSMutableData *bufferData = [NSMutableData dataWithLength:1024 * 1024];
+            uint8_t *buffer = bufferData.mutableBytes;
             NSInteger read = 0;
             while ((read = [input read:buffer
-                             maxLength:sizeof(buffer)]) > 0) {
+                             maxLength:bufferData.length]) > 0) {
                 CC_SHA1_Update(&sha1Context, buffer, (CC_LONG)read);
                 CC_SHA256_Update(&sha256Context, buffer, (CC_LONG)read);
             }
@@ -2249,9 +2253,10 @@ static NSString *IPAStreamingSHA256(NSString *path) {
     [stream open];
     CC_SHA256_CTX context;
     CC_SHA256_Init(&context);
-    uint8_t buffer[1024 * 1024];
+    NSMutableData *bufferData = [NSMutableData dataWithLength:1024 * 1024];
+    uint8_t *buffer = bufferData.mutableBytes;
     NSInteger read = 0;
-    while ((read = [stream read:buffer maxLength:sizeof(buffer)]) > 0)
+    while ((read = [stream read:buffer maxLength:bufferData.length]) > 0)
         CC_SHA256_Update(&context, buffer, (CC_LONG)read);
     [stream close];
     if (read < 0) return nil;
@@ -4744,7 +4749,9 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
     _buildButton.enabled = NO; _shareButton.enabled = NO; [_buildProgress startWithTitle:@"بناء IPA" stage:@"تجهيز ملفات المشروع"]; _logView.text = @""; _lastIPA = nil; [NSFileManager.defaultManager removeItemAtPath:IPABuildLogPath(self.projectPath) error:nil]; UIBackgroundTaskIdentifier backgroundTask = ZSBuildBackgroundBegin(); [self appendLog:@"بدأ البناء. قد يستمر التنفيذ لفترة محدودة بعد مغادرة التطبيق، وفقاً لما يسمح به iOS."];
     NSString *projectPath = self.projectPath;
     __weak typeof(self) weakSelf = self;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    // Dedicated 64 MB-stack thread (build 77): GCD worker stacks are
+    // 544 KB and the build path (clang/lld in-process) needs far more.
+    NSThread *buildThread = [[NSThread alloc] initWithBlock:^{
         NSString *output = nil; NSString *errorMessage = nil;
         BOOL ok = IPABuildProject(projectPath, ^(NSString *line) { __strong typeof(weakSelf) strongSelf = weakSelf; if (strongSelf) [strongSelf appendLog:line]; else IPAPersistLog(projectPath, line); }, ^(NSString *stage, double fraction) { dispatch_async(dispatch_get_main_queue(), ^{ __strong typeof(weakSelf) strongSelf = weakSelf; [strongSelf->_buildProgress updateFraction:fraction stage:stage]; }); }, &output, &errorMessage); dispatch_async(dispatch_get_main_queue(), ^{ ZSBuildBackgroundEnd(backgroundTask); });
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -4752,7 +4759,10 @@ static NSString *IPABuildLogPath(NSString *projectPath){NSString *docs=NSSearchP
             if (ok) { strongSelf->_lastIPA = output; strongSelf->_shareButton.enabled = YES; strongSelf->_shareButton.alpha=1; IPAShowAlert(strongSelf, @"اكتمل بناء IPA", [NSString stringWithFormat:@"الملف جاهز للمشاركة أو التصدير: %@", output.lastPathComponent]); }
             else { [strongSelf appendLog:[NSString stringWithFormat:@"فشل البناء: %@", errorMessage ?: @"خطأ غير معروف"]]; IPAShowAlert(strongSelf, @"فشل بناء IPA", errorMessage ?: @"خطأ غير معروف"); }
         });
-    });
+    }];
+    buildThread.stackSize = 64 * 1024 * 1024;
+    buildThread.qualityOfService = NSQualityOfServiceUserInitiated;
+    [buildThread start];
 }
 - (void)settingsButtonPressed:(UIButton *)button { [UIView animateWithDuration:0.12 animations:^{ button.alpha=0.72; button.transform=CGAffineTransformMakeScale(0.985,0.985); }]; }
 - (void)settingsButtonReleased:(UIButton *)button { [UIView animateWithDuration:0.16 animations:^{ button.alpha=button.enabled?1.0:0.45; button.transform=CGAffineTransformIdentity; }]; }
