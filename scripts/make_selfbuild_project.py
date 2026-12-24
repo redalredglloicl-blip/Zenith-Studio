@@ -148,6 +148,15 @@ for header in sorted(meson_headers.rglob('*.h')):
               PROJECT / 'include/ish-meson' / header.relative_to(meson_headers))
 for header in sorted((ROOT / 'Vendor/libarchive-headers').glob('*.h')):
     copy_file(header, PROJECT / 'include/libarchive' / header.name)
+    # Host sources import these by relative path
+    # (../Vendor/libarchive-headers/archive.h from Sources/App), so
+    # the tree must also exist at Sources/Vendor/ exactly as in repo.
+    copy_file(header,
+              PROJECT / 'Sources/Vendor/libarchive-headers' / header.name)
+# App/GitUI.m and App/Studio.m include ../tests/*.inc by relative
+# path; mirror them at Sources/tests/.
+for include in sorted((ROOT / 'tests').glob('*.inc')):
+    copy_file(include, PROJECT / 'Sources/tests' / include.name)
 
 # Include paths: every Sources directory that carries a header, plus
 # the library header roots. Relative, as build 79 requires.
@@ -161,12 +170,21 @@ include_paths = ['Sources'] + header_dirs + include_paths
 
 # --- Extensions. ---
 share_dir = PROJECT / 'Extensions/Share'
+# Keep the repo-relative layout inside the extension so quoted
+# imports resolve: ShareExtension/*.m import ../App/Incoming/*.h and
+# ../Vendor/libarchive-headers/*.h. Every directory directly under
+# Extensions/ is built as an extension, so the mirrored trees must
+# live inside Extensions/Share/, not beside it.
 for source in sorted((ROOT / 'ShareExtension').iterdir()):
     if source.is_file():
-        copy_file(source, share_dir / source.name)
+        copy_file(source, share_dir / 'ShareExtension' / source.name)
 for name in ('TFShareTransfer.m', 'TFShareTransfer.h',
-             'TFShareGroups.m', 'TFShareGroups.h'):
-    copy_file(ROOT / 'App/Incoming' / name, share_dir / name)
+             'TFShareGroups.m', 'TFShareGroups.h', 'TFIncoming.h'):
+    copy_file(ROOT / 'App/Incoming' / name,
+              share_dir / 'App/Incoming' / name)
+for header in sorted((ROOT / 'Vendor/libarchive-headers').glob('*.h')):
+    copy_file(header,
+              share_dir / 'Vendor/libarchive-headers' / header.name)
 (share_dir / 'Extension.json').write_text(json.dumps({
     'displayName': 'ZenithStudioShare',
     'bundleIDSuffix': 'share',
@@ -375,6 +393,30 @@ config = {
   لا CMake ولا Meson ولا actool على الجهاز، وAssets.car جاهز.
 - أي فشل: أرسل سجل البناء كاملاً، ولا تعيد البناء قبل تشخيصه.
 ''', encoding='utf-8')
+
+# --- Audit quoted imports: every relative path must resolve. ---
+# Attempt 1 on device failed on ../Vendor/libarchive-headers because
+# headers were only in include/. Fail here instead of on device.
+missing_imports = []
+for area in ('Sources', 'Extensions'):
+    for source in sorted((PROJECT / area).rglob('*')):
+        if source.suffix not in ('.m', '.mm', '.c', '.cpp', '.h', '.inc'):
+            continue
+        text = source.read_text(encoding='utf-8', errors='ignore')
+        for imported in re.findall(
+                r'#(?:import|include)\s*"([^"]+)"', text):
+            if '/' not in imported:
+                continue  # bare name: same dir / header_dirs -I paths
+            candidates = [source.parent / imported]
+            candidates += [PROJECT / base / imported
+                           for base in include_paths]
+            if not any(c.resolve().exists() if '..' in imported
+                       else c.exists() for c in candidates):
+                missing_imports.append('%s -> %s' % (
+                    source.relative_to(PROJECT), imported))
+if missing_imports:
+    die('unresolved quoted imports:\n  ' + '\n  '.join(missing_imports))
+print('Quoted-import audit: all relative paths resolve', flush=True)
 
 # --- Verify staging, then stream the zip. ---
 file_count = 0
