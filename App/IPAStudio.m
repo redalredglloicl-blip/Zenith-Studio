@@ -105,7 +105,7 @@ static BOOL IPACopyTree(NSString *sourceRoot, NSString *destinationRoot, BOOL pr
     NSSet *sourceExtensions = [NSSet setWithArray:@[@"m", @"mm", @"c", @"cpp", @"cc", @"cxx", @"h", @"hh", @"hpp", @"swift"]];
     while ((relative = [enumerator nextObject])) {
         NSString *first = relative.pathComponents.firstObject.lowercaseString;
-        if (projectRoot && (([@[@"output", @".ipa-build", @".git", @"resources", @"keyboard"] containsObject:first] || [relative.pathComponents.firstObject isEqual:@"لوحة مفاتيح"]) || [first hasPrefix:@"."])) {
+        if (projectRoot && (([@[@"output", @".ipa-build", @".git", @"resources", @"keyboard", @"extensions", @"frameworks", @"libraries"] containsObject:first] || [relative.pathComponents.firstObject isEqual:@"لوحة مفاتيح"]) || [first hasPrefix:@"."])) {
             [enumerator skipDescendants];
             continue;
         }
@@ -119,7 +119,8 @@ static BOOL IPACopyTree(NSString *sourceRoot, NSString *destinationRoot, BOOL pr
         NSString *name = relative.lastPathComponent;
         NSString *extension = relative.pathExtension.lowercaseString;
         if ([name isEqual:@"Info.plist"] || [name isEqual:executableName]) continue;
-        if (projectRoot && ([@[@"IPAProject.json", @"README.md"] containsObject:name] || [sourceExtensions containsObject:extension])) continue;
+        if (projectRoot && ([@[@"IPAProject.json", @"README.md", @"entitlements.plist"] containsObject:name] || [sourceExtensions containsObject:extension])) continue;
+        if ([relative containsString:@".xcassets/"] || [relative hasSuffix:@".xcassets"]) { [enumerator skipDescendants]; continue; }
         NSString *destinationRelative = projectRoot ? relative : relative;
         NSString *destination = [destinationRoot stringByAppendingPathComponent:destinationRelative];
         if ([fm fileExistsAtPath:destination]) {
@@ -938,7 +939,7 @@ static BOOL IPAReserveCodeSignatureSpace(NSString *path, NSString **errorMessage
     uint8_t *bytes = data.mutableBytes;
     struct mach_header_64 header;
     memcpy(&header, bytes, sizeof(header));
-    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 || header.filetype != MH_EXECUTE) {
+    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64 || (header.filetype != MH_EXECUTE && header.filetype != MH_DYLIB)) {
         if (errorMessage) *errorMessage = @"الملف التنفيذي الناتج ليس تطبيق arm64 صالحاً.";
         return NO;
     }
@@ -1615,7 +1616,896 @@ static BOOL IPABuildKeyboardExtension(NSString *projectPath, NSString *buildDir,
     return YES;
 }
 
-static NSDictionary<NSString *,NSString *> *IPATemplateFiles(NSString *type, NSString *displayName){NSMutableDictionary *files=[NSMutableDictionary dictionary];files[@"README.md"]=[NSString stringWithFormat:@"# %@\n\nمشروع IPA بلغة %@ منظم مثل مشاريع GitHub.\n\n- `Sources/` شيفرة التطبيق\n- `Sources/Models/` النماذج\n- `Resources/` الموارد\n- `IPAProject.json` إعدادات المشروع\n- `infoPlist` داخل IPAProject.json (اختياري): مفاتيح Info.plist مخصصة، مثل نص إذن الكاميرا NSCameraUsageDescription. أذونات الكاميرا والمايك والصور والموقع وغيرها تُضاف تلقائياً بنصوص عربية.\n",displayName,type];files[@"Resources/README.txt"]=@"ضع هنا الصور والملفات التي يحتاجها التطبيق.\n";
+// MARK: - Build 74: embedded frameworks, entitlements, generic extensions
+// Phase 1 of building Studio inside Studio: a project may now carry
+// Frameworks/ (embedded .framework/.dylib, linked and copied into
+// <App>.app/Frameworks), Libraries/ (static .a linked, not embedded),
+// Extensions/<Name>/ (generic ObjC/C/C++ app extensions built into
+// PlugIns/<Name>.appex, like the keyboard path but configurable through
+// Extension.json), entitlements (config "entitlements" dict or a root
+// entitlements.plist, embedded as the XML entitlements blob in the
+// placeholder signature), a Swift bridging header, and a precompiled
+// Assets.car with config "iconName". Swift extensions, install-name
+// rewriting, actool/ibtool and package managers remain later phases
+// (docs/SELF_BUILD.md).
+
+static void IPAWriteBE32(uint8_t *p, uint32_t v) {
+    p[0] = (v >> 24) & 0xff; p[1] = (v >> 16) & 0xff;
+    p[2] = (v >> 8) & 0xff; p[3] = v & 0xff;
+}
+
+// Embed XML entitlements as CSSLOT_ENTITLEMENTS (5) in the ad-hoc
+// SuperBlob, inside the 64 KB signature room reserved earlier. The
+// CodeDirectory blob is copied verbatim (its page hashes and codeLimit
+// stay valid); the external signer may still replace entitlements from
+// its provisioning profile, exactly as with an Xcode-built app.
+static BOOL IPAEmbedEntitlements(NSString *path, NSDictionary *entitlements,
+                                 NSString **errorMessage) {
+    if (!entitlements.count) return YES;
+    NSError *error = nil;
+    NSData *xml = [NSPropertyListSerialization
+        dataWithPropertyList:entitlements
+                      format:NSPropertyListXMLFormat_v1_0
+                     options:0 error:&error];
+    if (!xml) {
+        if (errorMessage) *errorMessage = [NSString stringWithFormat:
+            @"تعذر ترميز الاستحقاقات: %@", error.localizedDescription ?: @""];
+        return NO;
+    }
+    NSMutableData *data = [NSMutableData dataWithContentsOfFile:path];
+    if (data.length < sizeof(struct mach_header_64)) {
+        if (errorMessage) *errorMessage = @"الملف التنفيذي ناقص؛ تعذر تضمين الاستحقاقات.";
+        return NO;
+    }
+    uint8_t *bytes = data.mutableBytes;
+    struct mach_header_64 header;
+    memcpy(&header, bytes, sizeof(header));
+    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64) {
+        if (errorMessage) *errorMessage = @"الملف التنفيذي ليس arm64؛ تعذر تضمين الاستحقاقات.";
+        return NO;
+    }
+    struct linkedit_data_command signature = {0};
+    BOOL foundSignature = NO;
+    NSUInteger offset = sizeof(header);
+    for (uint32_t index = 0; index < header.ncmds; index++) {
+        if (offset > data.length || data.length - offset < sizeof(struct load_command)) break;
+        struct load_command command;
+        memcpy(&command, bytes + offset, sizeof(command));
+        if (command.cmdsize < sizeof(command) || command.cmdsize > data.length - offset) break;
+        if (command.cmd == LC_CODE_SIGNATURE &&
+            command.cmdsize >= sizeof(struct linkedit_data_command)) {
+            memcpy(&signature, bytes + offset, sizeof(signature));
+            foundSignature = YES;
+        }
+        offset += command.cmdsize;
+    }
+    if (!foundSignature || signature.dataoff > data.length ||
+        signature.datasize > data.length - signature.dataoff ||
+        signature.datasize < 12) {
+        if (errorMessage) *errorMessage = @"لا موضع توقيع صالح لتضمين الاستحقاقات.";
+        return NO;
+    }
+    uint8_t *superBlob = bytes + signature.dataoff;
+    if (IPAReadBE32(superBlob) != 0xfade0cc0U) { // CSMAGIC_EMBEDDED_SIGNATURE
+        if (errorMessage) *errorMessage = @"بنية التوقيع غير معروفة؛ تعذر تضمين الاستحقاقات.";
+        return NO;
+    }
+    uint32_t slotCount = IPAReadBE32(superBlob + 8);
+    if (slotCount > 64 || 12 + (uint64_t)slotCount * 8 > signature.datasize) {
+        if (errorMessage) *errorMessage = @"بنية التوقيع تالفة؛ تعذر تضمين الاستحقاقات.";
+        return NO;
+    }
+    // Collect existing blobs (except any old entitlements slot).
+    NSMutableArray<NSNumber *> *slotTypes = [NSMutableArray array];
+    NSMutableArray<NSData *> *slotBlobs = [NSMutableArray array];
+    for (uint32_t slot = 0; slot < slotCount; slot++) {
+        uint8_t *entry = superBlob + 12 + slot * 8;
+        uint32_t type = IPAReadBE32(entry);
+        uint32_t blobOffset = IPAReadBE32(entry + 4);
+        if (type == 5) continue; // CSSLOT_ENTITLEMENTS, replaced below
+        if (blobOffset > signature.datasize ||
+            signature.datasize - blobOffset < 8) {
+            if (errorMessage) *errorMessage = @"بنية التوقيع تالفة؛ تعذر تضمين الاستحقاقات.";
+            return NO;
+        }
+        uint32_t blobLength = IPAReadBE32(superBlob + blobOffset + 4);
+        if (blobLength < 8 || blobLength > signature.datasize - blobOffset) {
+            if (errorMessage) *errorMessage = @"بنية التوقيع تالفة؛ تعذر تضمين الاستحقاقات.";
+            return NO;
+        }
+        [slotTypes addObject:@(type)];
+        [slotBlobs addObject:[NSData dataWithBytes:superBlob + blobOffset
+                                            length:blobLength]];
+    }
+    NSMutableData *entitlementsBlob = [NSMutableData dataWithLength:8];
+    IPAWriteBE32(entitlementsBlob.mutableBytes, 0xfade7171U); // CSMAGIC_ENTITLEMENTS
+    IPAWriteBE32((uint8_t *)entitlementsBlob.mutableBytes + 4,
+                 (uint32_t)(8 + xml.length));
+    [entitlementsBlob appendData:xml];
+    // Insert keeping slot types ascending, as codesign emits them.
+    NSUInteger insertAt = slotTypes.count;
+    for (NSUInteger i = 0; i < slotTypes.count; i++)
+        if (slotTypes[i].unsignedIntValue > 5) { insertAt = i; break; }
+    [slotTypes insertObject:@5 atIndex:insertAt];
+    [slotBlobs insertObject:entitlementsBlob atIndex:insertAt];
+    uint32_t newCount = (uint32_t)slotTypes.count;
+    uint64_t total = 12 + (uint64_t)newCount * 8;
+    for (NSData *blob in slotBlobs) total += (blob.length + 15) & ~15ULL;
+    if (total > signature.datasize) {
+        if (errorMessage) *errorMessage = @"الاستحقاقات أكبر من مساحة التوقيع المحجوزة.";
+        return NO;
+    }
+    memset(superBlob, 0, signature.datasize);
+    IPAWriteBE32(superBlob, 0xfade0cc0U);
+    IPAWriteBE32(superBlob + 4, (uint32_t)total);
+    IPAWriteBE32(superBlob + 8, newCount);
+    uint32_t cursor = 12 + newCount * 8;
+    for (NSUInteger i = 0; i < slotTypes.count; i++) {
+        NSData *blob = slotBlobs[i];
+        uint8_t *entry = superBlob + 12 + i * 8;
+        IPAWriteBE32(entry, slotTypes[i].unsignedIntValue);
+        IPAWriteBE32(entry + 4, cursor);
+        memcpy(superBlob + cursor, blob.bytes, blob.length);
+        cursor += (uint32_t)((blob.length + 15) & ~15ULL);
+    }
+    if (![data writeToFile:path options:NSDataWritingAtomic error:&error]) {
+        if (errorMessage) *errorMessage = [NSString stringWithFormat:
+            @"تعذر كتابة الاستحقاقات: %@", error.localizedDescription ?: @""];
+        return NO;
+    }
+    return YES;
+}
+
+// Entitlements for the host: config "entitlements" dictionary, else a
+// root entitlements.plist file. Returns nil when neither exists.
+static NSDictionary *IPAProjectEntitlements(NSDictionary *config,
+                                            NSString *projectPath,
+                                            NSString **errorMessage) {
+    id value = config[@"entitlements"];
+    if ([value isKindOfClass:NSDictionary.class]) {
+        for (id key in (NSDictionary *)value)
+            if (![key isKindOfClass:NSString.class] ||
+                !IPAIsPlistValue(((NSDictionary *)value)[key])) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                    @"مفتاح استحقاقات غير صالح: %@", key];
+                return nil;
+            }
+        return value;
+    }
+    NSString *plistPath = [projectPath stringByAppendingPathComponent:@"entitlements.plist"];
+    NSData *data = [NSData dataWithContentsOfFile:plistPath];
+    if (!data) return nil;
+    id parsed = [NSPropertyListSerialization propertyListWithData:data
+                                                            options:0
+                                                             format:nil
+                                                              error:nil];
+    if (![parsed isKindOfClass:NSDictionary.class]) {
+        if (errorMessage) *errorMessage =
+            @"ملف entitlements.plist غير صالح؛ يجب أن يكون قاموساً.";
+        return nil;
+    }
+    return parsed;
+}
+
+// Thin arm64 Mach-O facts for an embedded binary: file type and
+// LC_ID_DYLIB install name. Fat binaries are rejected with guidance
+// (the signer and dyld both prefer the thin arm64 slice here).
+static BOOL IPAMachOFacts(NSString *path, uint32_t *fileType,
+                          NSString **installName, NSString **errorMessage) {
+    NSData *data = [NSData dataWithContentsOfFile:path
+                                          options:NSDataReadingMappedIfSafe
+                                            error:nil];
+    if (data.length < sizeof(struct mach_header_64)) {
+        if (errorMessage) *errorMessage = [NSString stringWithFormat:
+            @"الملف %@ ليس Mach-O صالحاً.", path.lastPathComponent];
+        return NO;
+    }
+    const uint8_t *bytes = data.bytes;
+    struct mach_header_64 header;
+    memcpy(&header, bytes, sizeof(header));
+    if (header.magic == 0xcafebabeU || header.magic == 0xbebafecaU) {
+        if (errorMessage) *errorMessage = [NSString stringWithFormat:
+            @"الملف %@ سمين (fat)؛ ضع شريحة arm64 وحدها.", path.lastPathComponent];
+        return NO;
+    }
+    if (header.magic != MH_MAGIC_64 || header.cputype != CPU_TYPE_ARM64) {
+        if (errorMessage) *errorMessage = [NSString stringWithFormat:
+            @"الملف %@ ليس arm64.", path.lastPathComponent];
+        return NO;
+    }
+    if (fileType) *fileType = header.filetype;
+    if (installName) *installName = nil;
+    NSUInteger offset = sizeof(header);
+    for (uint32_t index = 0; index < header.ncmds; index++) {
+        if (offset > data.length || data.length - offset < sizeof(struct load_command)) break;
+        struct load_command command;
+        memcpy(&command, bytes + offset, sizeof(command));
+        if (command.cmdsize < sizeof(command) || command.cmdsize > data.length - offset) break;
+        if (command.cmd == LC_ID_DYLIB && installName &&
+            command.cmdsize >= sizeof(struct dylib_command)) {
+            struct dylib_command dylib;
+            memcpy(&dylib, bytes + offset, sizeof(dylib));
+            uint32_t nameOffset = dylib.dylib.name.offset;
+            if (nameOffset < command.cmdsize) {
+                const char *name = (const char *)(bytes + offset + nameOffset);
+                NSUInteger maxLength = command.cmdsize - nameOffset;
+                NSUInteger length = 0;
+                while (length < maxLength && name[length]) length++;
+                *installName = [[NSString alloc] initWithBytes:name
+                                                        length:length
+                                                      encoding:NSUTF8StringEncoding];
+            }
+        }
+        offset += command.cmdsize;
+    }
+    return YES;
+}
+
+// Scan Frameworks/ and Libraries/ once. Result keys:
+//   frameworkNames  [NSString]  embedded .framework names (link -framework)
+//   linkInputs      [NSString]  absolute paths passed to the linker
+//                               (dylibs and static .a; frameworks link by name)
+//   embedPaths      [NSString]  absolute paths copied into app Frameworks/
+static NSDictionary *IPAEmbeddedLibraries(NSString *projectPath,
+                                          NSString **errorMessage) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray<NSString *> *frameworkNames = [NSMutableArray array];
+    NSMutableArray<NSString *> *linkInputs = [NSMutableArray array];
+    NSMutableArray<NSString *> *embedPaths = [NSMutableArray array];
+    NSString *frameworksDir = [projectPath stringByAppendingPathComponent:@"Frameworks"];
+    for (NSString *name in [fm contentsOfDirectoryAtPath:frameworksDir error:nil] ?: @[]) {
+        NSString *full = [frameworksDir stringByAppendingPathComponent:name];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+        if ([attrs[NSFileType] isEqualToString:NSFileTypeSymbolicLink]) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"Frameworks/%@ رابط رمزي؛ لا تُقبل الروابط داخل IPA.", name];
+            return nil;
+        }
+        if ([name.pathExtension isEqualToString:@"framework"] &&
+            [attrs[NSFileType] isEqualToString:NSFileTypeDirectory]) {
+            NSString *base = name.stringByDeletingPathExtension;
+            NSString *binary = [full stringByAppendingPathComponent:base];
+            if (![fm fileExistsAtPath:binary]) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                    @"الإطار %@ بلا ملف تنفيذي بنفس الاسم.", name];
+                return nil;
+            }
+            if (!IPAMachOFacts(binary, NULL, NULL, errorMessage)) return nil;
+            [frameworkNames addObject:base];
+            [embedPaths addObject:full];
+        } else if ([name.pathExtension.lowercaseString isEqualToString:@"dylib"] &&
+                   [attrs[NSFileType] isEqualToString:NSFileTypeRegular]) {
+            if (!IPAMachOFacts(full, NULL, NULL, errorMessage)) return nil;
+            [linkInputs addObject:full];
+            [embedPaths addObject:full];
+        } else if ([name.pathExtension.lowercaseString isEqualToString:@"a"] &&
+                   [attrs[NSFileType] isEqualToString:NSFileTypeRegular]) {
+            [linkInputs addObject:full]; // static: linked, never embedded
+        }
+    }
+    NSString *librariesDir = [projectPath stringByAppendingPathComponent:@"Libraries"];
+    for (NSString *name in [fm contentsOfDirectoryAtPath:librariesDir error:nil] ?: @[]) {
+        NSString *full = [librariesDir stringByAppendingPathComponent:name];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+        if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
+        if ([name.pathExtension.lowercaseString isEqualToString:@"a"] ||
+            [name.pathExtension.lowercaseString isEqualToString:@"dylib"])
+            [linkInputs addObject:full];
+    }
+    return @{@"frameworkNames": frameworkNames,
+             @"linkInputs": linkInputs,
+             @"embedPaths": embedPaths};
+}
+
+// Copy embedded frameworks/dylibs verbatim into <App>.app/Frameworks
+// (Info.plist and headers preserved, unlike the resource tree pass),
+// reserve signer room in each binary, and warn when an install name
+// will not resolve through @executable_path/Frameworks.
+static BOOL IPAEmbedFrameworks(NSDictionary *embedded, NSString *appDir,
+                               void (^log)(NSString *),
+                               NSString **errorMessage) {
+    NSArray<NSString *> *embedPaths = embedded[@"embedPaths"];
+    if (!embedPaths.count) return YES;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *destinationDir = [appDir stringByAppendingPathComponent:@"Frameworks"];
+    NSError *error = nil;
+    if (![fm createDirectoryAtPath:destinationDir
+       withIntermediateDirectories:YES attributes:nil error:&error]) {
+        if (errorMessage) *errorMessage = [NSString stringWithFormat:
+            @"تعذر إنشاء مجلد Frameworks: %@", error.localizedDescription ?: @""];
+        return NO;
+    }
+    for (NSString *source in embedPaths) {
+        NSString *destination = [destinationDir
+            stringByAppendingPathComponent:source.lastPathComponent];
+        if ([fm fileExistsAtPath:destination]) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"يتكرر %@ داخل Frameworks والموارد.", source.lastPathComponent];
+            return NO;
+        }
+        // Reject symlinks anywhere inside an embedded framework.
+        NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:source];
+        NSString *relative = nil;
+        while ((relative = [enumerator nextObject])) {
+            NSDictionary *attrs = [fm attributesOfItemAtPath:
+                [source stringByAppendingPathComponent:relative] error:nil];
+            if ([attrs[NSFileType] isEqualToString:NSFileTypeSymbolicLink]) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                    @"داخل %@ رابط رمزي (%@)؛ استبدله بالملف الحقيقي.",
+                    source.lastPathComponent, relative];
+                return NO;
+            }
+        }
+        if (![fm copyItemAtPath:source toPath:destination error:&error]) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"تعذر تضمين %@: %@", source.lastPathComponent,
+                error.localizedDescription ?: @""];
+            return NO;
+        }
+        NSString *binary = [destination.pathExtension isEqualToString:@"framework"]
+            ? [destination stringByAppendingPathComponent:
+                  destination.lastPathComponent.stringByDeletingPathExtension]
+            : destination;
+        NSString *installName = nil;
+        uint32_t fileType = 0;
+        if (IPAMachOFacts(binary, &fileType, &installName, NULL)) {
+            if (installName.length &&
+                ![installName hasPrefix:@"@rpath/"] &&
+                ![installName hasPrefix:@"@executable_path/Frameworks/"])
+                log([NSString stringWithFormat:
+                    @"تنبيه: اسم تثبيت %@ هو %@؛ قد لا يجده dyld. الأفضل @rpath/%@.",
+                    binary.lastPathComponent, installName,
+                    binary.lastPathComponent]);
+            NSString *reserveError = nil;
+            if (fileType == MH_DYLIB &&
+                !IPAReserveCodeSignatureSpace(binary, &reserveError))
+                log([NSString stringWithFormat:
+                    @"تنبيه: تعذر حجز مساحة توقيع في %@: %@",
+                    binary.lastPathComponent, reserveError ?: @""]);
+        }
+        [fm setAttributes:@{NSFilePosixPermissions: @0755}
+             ofItemAtPath:binary error:nil];
+        log([NSString stringWithFormat:@"ضُمّن داخل Frameworks: %@",
+             source.lastPathComponent]);
+    }
+    return YES;
+}
+
+// Generic app extensions: Extensions/<Name>/ with ObjC/C/C++ sources
+// and an optional Extension.json:
+//   {"displayName": "...", "bundleID": "com.example.app.share" (or
+//    "bundleIDSuffix": "share"), "principalClass": "ShareViewController",
+//    "extensionPoint": "com.apple.share-services",
+//    "frameworks": "Social", "libraries": "", "weakFrameworks": "",
+//    "infoPlist": {...}, "entitlements": {...}}
+// Built exactly like the keyboard appex (clang + ld64.lld
+// -application_extension -e _NSExtensionMain, chained fixups, reserved
+// signature room, own CodeResources) against the enhanced 16.4 SDK,
+// so it also works inside a Swift host. Swift extension sources are a
+// later phase and fail with a clear message.
+static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
+                                      NSString *appDir, NSString *hostSDK,
+                                      NSString *headers, NSString *include,
+                                      NSString *vendorFrameworks,
+                                      NSString *glassHeader,
+                                      NSString *hostMinimum,
+                                      NSString *hostSDKVersion,
+                                      BOOL hostIsSwift,
+                                      NSDictionary *embedded,
+                                      NSString *version, NSString *buildNumber,
+                                      NSString *hostBundleID,
+                                      void (^log)(NSString *),
+                                      void (^progress)(NSString *, double),
+                                      NSString **errorMessage) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *extensionsDir = [projectPath stringByAppendingPathComponent:@"Extensions"];
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:extensionsDir isDirectory:&isDir] || !isDir)
+        return YES;
+    NSMutableArray<NSString *> *extensionNames = [NSMutableArray array];
+    for (NSString *name in [fm contentsOfDirectoryAtPath:extensionsDir error:nil] ?: @[]) {
+        NSString *full = [extensionsDir stringByAppendingPathComponent:name];
+        BOOL dir = NO;
+        if ([fm fileExistsAtPath:full isDirectory:&dir] && dir &&
+            ![name hasPrefix:@"."])
+            [extensionNames addObject:name];
+    }
+    [extensionNames sortUsingSelector:@selector(compare:)];
+    if (!extensionNames.count) return YES;
+
+    // Extensions always compile against the enhanced 16.4 SDK with the
+    // embedded clang; a Swift host's downloaded 27.3 headers cannot be
+    // parsed by clang 14 (build 72 device log).
+    NSString *sdk = hostSDK;
+    NSString *sdkVersion = hostSDKVersion;
+    NSString *minimum = hostMinimum;
+    if (hostIsSwift) {
+        NSString *cacheRoot = NSSearchPathForDirectoriesInDomains(
+            NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+        NSError *sdkError = nil;
+        sdk = TMCPrepareSelectedSDK(NSBundle.mainBundle, cacheRoot,
+                                    @"16.4", &sdkError);
+        if (!sdk.length) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"تعذر تجهيز SDK 16.4 لبناء الامتدادات: %@",
+                sdkError.localizedDescription ?: @""];
+            return NO;
+        }
+        sdkVersion = @"16.4";
+        if (minimum.doubleValue > 16.4) minimum = @"16.4";
+    }
+
+    for (NSString *extensionName in extensionNames) {
+        NSString *extensionDir = [extensionsDir
+            stringByAppendingPathComponent:extensionName];
+        NSDictionary *extConfig = @{};
+        NSData *configData = [NSData dataWithContentsOfFile:
+            [extensionDir stringByAppendingPathComponent:@"Extension.json"]];
+        if (configData) {
+            id parsed = [NSJSONSerialization JSONObjectWithData:configData
+                                                          options:0 error:nil];
+            if (![parsed isKindOfClass:NSDictionary.class]) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                    @"ملف Extensions/%@/Extension.json غير صالح.", extensionName];
+                return NO;
+            }
+            extConfig = parsed;
+        }
+        NSString *displayName = IPAConfigString(extConfig, @"displayName",
+                                                extensionName);
+        NSString *executableName = IPAExecutableName(displayName);
+        NSString *bundleID = IPAConfigString(extConfig, @"bundleID", @"");
+        if (!bundleID.length) {
+            NSString *suffix = IPAConfigString(extConfig, @"bundleIDSuffix",
+                extensionName.lowercaseString);
+            bundleID = [NSString stringWithFormat:@"%@.%@",
+                        hostBundleID, suffix];
+        }
+        if (!IPAValidBundleID(bundleID)) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"معرّف حزمة الامتداد %@ غير صحيح: %@", extensionName, bundleID];
+            return NO;
+        }
+        NSMutableArray<NSString *> *sources = [NSMutableArray array];
+        NSMutableArray<NSString *> *textFiles = [NSMutableArray array];
+        NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:extensionDir];
+        NSString *relative = nil;
+        while ((relative = [enumerator nextObject])) {
+            NSString *full = [extensionDir stringByAppendingPathComponent:relative];
+            NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+            if ([attrs[NSFileType] isEqualToString:NSFileTypeSymbolicLink]) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                    @"الملف %@ داخل Extensions/%@ رابط رمزي.",
+                    relative, extensionName];
+                return NO;
+            }
+            if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
+            NSString *ext = relative.pathExtension.lowercaseString;
+            if ([ext isEqualToString:@"swift"]) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                    @"امتداد %@ يحتوي Swift (%@)؛ امتدادات Swift مرحلة لاحقة، والمدعوم الآن Objective-C وC وC++ داخل Extensions.",
+                    extensionName, relative];
+                return NO;
+            }
+            if (IPAIsNativeSourceExtension(ext)) {
+                [sources addObject:full];
+                [textFiles addObject:full];
+            } else if ([@[@"h", @"hh", @"hpp"] containsObject:ext]) {
+                [textFiles addObject:full];
+            }
+        }
+        [sources sortUsingSelector:@selector(compare:)];
+        if (!sources.count) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"الامتداد %@ بلا ملفات مصدر (.m أو .mm أو .c أو .cpp).",
+                extensionName];
+            return NO;
+        }
+        // Principal class: Extension.json, else the implemented class
+        // whose interface declares a superclass.
+        NSString *principalClass = IPAConfigString(extConfig,
+                                                   @"principalClass", @"");
+        NSRegularExpression *mainRegex = [NSRegularExpression
+            regularExpressionWithPattern:@"(?m)^\\s*(?:int|void)\\s+main\\s*\\("
+                                 options:0 error:nil];
+        NSRegularExpression *implementationRegex = [NSRegularExpression
+            regularExpressionWithPattern:@"@implementation\\s+([A-Za-z_]\\w*)"
+                                 options:0 error:nil];
+        NSRegularExpression *interfaceRegex = [NSRegularExpression
+            regularExpressionWithPattern:
+                @"@interface\\s+([A-Za-z_]\\w*)\\s*:\\s*([A-Za-z_]\\w*)"
+                                 options:0 error:nil];
+        NSMutableSet<NSString *> *implemented = [NSMutableSet set];
+        for (NSString *source in sources) {
+            NSString *text = [NSString stringWithContentsOfFile:source
+                encoding:NSUTF8StringEncoding error:nil] ?: @"";
+            if ([mainRegex firstMatchInString:text options:0
+                                        range:NSMakeRange(0, text.length)]) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                    @"ملف الامتداد %@ يحتوي دالة main؛ احذفها، فنقطة دخول الامتداد هي _NSExtensionMain.",
+                    source.lastPathComponent];
+                return NO;
+            }
+            for (NSTextCheckingResult *match in
+                 [implementationRegex matchesInString:text options:0
+                                                range:NSMakeRange(0, text.length)])
+                if (match.numberOfRanges > 1)
+                    [implemented addObject:[text substringWithRange:
+                        [match rangeAtIndex:1]]];
+        }
+        NSString *principalSuperclass = nil;
+        if (!principalClass.length) {
+            NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+            for (NSString *file in textFiles) {
+                NSString *text = [NSString stringWithContentsOfFile:file
+                    encoding:NSUTF8StringEncoding error:nil] ?: @"";
+                for (NSTextCheckingResult *match in
+                     [interfaceRegex matchesInString:text options:0
+                                               range:NSMakeRange(0, text.length)]) {
+                    if (match.numberOfRanges < 3) continue;
+                    NSString *candidate = [text substringWithRange:
+                        [match rangeAtIndex:1]];
+                    if ([implemented containsObject:candidate] &&
+                        ![candidates containsObject:candidate]) {
+                        [candidates addObject:candidate];
+                        if (!principalSuperclass)
+                            principalSuperclass = [text substringWithRange:
+                                [match rangeAtIndex:2]];
+                    }
+                }
+            }
+            if (candidates.count == 1) {
+                principalClass = candidates.firstObject;
+            } else {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                    @"تعذر تحديد الكلاس الرئيسي للامتداد %@ (المرشحون: %@). حدّد principalClass في Extension.json.",
+                    extensionName,
+                    candidates.count ? [candidates componentsJoinedByString:@", "]
+                                     : @"لا أحد"];
+                return NO;
+            }
+        }
+        NSString *extensionPoint = IPAConfigString(extConfig,
+                                                   @"extensionPoint", @"");
+        if (!extensionPoint.length) {
+            if ([principalSuperclass isEqualToString:@"UIInputViewController"])
+                extensionPoint = @"com.apple.keyboard-service";
+            else
+                extensionPoint = @"com.apple.share-services";
+        }
+        log([NSString stringWithFormat:
+            @"بناء امتداد: %@ (%@) — الكلاس الرئيسي: %@ — النقطة: %@",
+            displayName, bundleID, principalClass, extensionPoint]);
+        log(@"تنبيه: كل امتداد يستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع.");
+
+        NSMutableArray<NSString *> *objects = [NSMutableArray array];
+        for (NSUInteger index = 0; index < sources.count; index++) {
+            NSString *source = sources[index];
+            NSString *ext = source.pathExtension.lowercaseString;
+            BOOL cpp = [@[@"mm", @"cpp", @"cc", @"cxx", @"cp", @"c++"]
+                        containsObject:ext];
+            BOOL objc = [@[@"m", @"mm"] containsObject:ext];
+            NSString *object = [buildDir stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"ext-%@-%lu.o",
+                    extensionName, (unsigned long)index]];
+            NSMutableArray *arguments = [@[@"clang", @"-cc1",
+                @"-ferror-limit", @"20", @"-fdiagnostics-parseable-fixits",
+                @"-triple", [NSString stringWithFormat:@"arm64-apple-ios%@", minimum],
+                @"-emit-obj", @"-target-cpu", @"apple-a7",
+                @"-target-feature", @"+neon", @"-target-feature", @"+fp-armv8",
+                @"-target-abi", @"darwinpcs", @"-fgnuc-version=4.2.1",
+                @"-mrelocation-model", @"pic", @"-pic-level", @"2",
+                @"-fblocks", @"-isysroot", sdk,
+                @"-internal-isystem", headers] mutableCopy];
+            if (cpp) [arguments addObjectsFromArray:@[@"-stdlib=libc++",
+                @"-std=gnu++17", @"-internal-isystem",
+                [sdk stringByAppendingPathComponent:@"usr/include/c++/v1"]]];
+            [arguments addObjectsFromArray:@[@"-internal-isystem",
+                [sdk stringByAppendingPathComponent:@"usr/include"],
+                @"-I", include, @"-I", projectPath, @"-I", extensionDir,
+                @"-I", source.stringByDeletingLastPathComponent,
+                @"-I", [projectPath stringByAppendingPathComponent:@"Sources"],
+                @"-I", [projectPath stringByAppendingPathComponent:@"App"],
+                @"-I", [projectPath stringByAppendingPathComponent:@"include"],
+                @"-F", [sdk stringByAppendingPathComponent:
+                           @"System/Library/Frameworks"],
+                @"-F", [projectPath stringByAppendingPathComponent:@"Frameworks"],
+                @"-mframe-pointer=non-leaf", @"-funwind-tables=1"]];
+            [arguments addObjectsFromArray:@[@"-include", glassHeader]];
+            if (!cpp) [arguments addObject:@"-std=gnu17"];
+            [arguments addObject:[ZSRemotePatch buildSettings][@"optimization"]
+                                 ?: @"-O2"];
+            [arguments addObjectsFromArray:
+                [ZSRemotePatch buildSettings][@"compilerFlags"] ?: @[]];
+            if (cpp) [arguments addObjectsFromArray:@[@"-x",
+                objc ? @"objective-c++" : @"c++", @"-fcxx-exceptions"]];
+            else if (objc) [arguments addObjectsFromArray:@[@"-x",
+                @"objective-c"]];
+            else [arguments addObjectsFromArray:@[@"-x", @"c"]];
+            if (objc) [arguments addObjectsFromArray:@[@"-fobjc-arc",
+                [NSString stringWithFormat:@"-fobjc-runtime=ios-%@", minimum],
+                @"-fobjc-exceptions", @"-fexceptions"]];
+            if (cpp) [arguments addObject:@"-fexceptions"];
+            [arguments addObjectsFromArray:@[@"-o", object, source]];
+            log([NSString stringWithFormat:@"تجميع الامتداد %@ %lu/%lu: %@",
+                 extensionName, (unsigned long)(index + 1),
+                 (unsigned long)sources.count, source.lastPathComponent]);
+            if (progress) progress([NSString stringWithFormat:
+                @"تجميع الامتداد %@", extensionName], 0.94);
+            NSString *toolOutput = nil;
+            int status = TMCRunCompilerTool(arguments, &toolOutput);
+            if (toolOutput.length) log(toolOutput);
+            if (status != 0 || ![fm fileExistsAtPath:object]) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                    @"فشل تجميع ملف الامتداد %@ (%@). راجع سجل البناء.",
+                    extensionName, source.lastPathComponent];
+                return NO;
+            }
+            [objects addObject:object];
+        }
+
+        NSString *appexDir = [[appDir stringByAppendingPathComponent:@"PlugIns"]
+            stringByAppendingPathComponent:
+                [executableName stringByAppendingPathExtension:@"appex"]];
+        NSError *error = nil;
+        if ([fm fileExistsAtPath:appexDir]) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"يوجد مسبقاً PlugIns/%@.appex داخل موارد المشروع؛ احذفه حتى يُبنى الامتداد من Extensions/%@.",
+                executableName, extensionName];
+            return NO;
+        }
+        if (![fm createDirectoryAtPath:appexDir
+           withIntermediateDirectories:YES attributes:nil error:&error]) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"تعذر إنشاء مجلد الامتداد %@: %@", extensionName,
+                error.localizedDescription ?: @""];
+            return NO;
+        }
+        NSString *linkedPath = [buildDir stringByAppendingPathComponent:bundleID];
+        [fm removeItemAtPath:linkedPath error:nil];
+        NSMutableArray *linkArguments = [@[@"ld64.lld", @"-arch", @"arm64",
+            @"-execute", @"-pie", @"-adhoc_codesign",
+            @"-application_extension", @"-e", @"_NSExtensionMain",
+            @"-headerpad", @"0x1000", @"-platform_version", @"ios",
+            minimum, sdkVersion, @"-syslibroot", sdk,
+            @"-L", [sdk stringByAppendingPathComponent:@"usr/lib"],
+            @"-F", [sdk stringByAppendingPathComponent:
+                       @"System/Library/Frameworks"],
+            @"-lSystem", @"-lobjc", @"-lc++",
+            @"-framework", @"Foundation", @"-framework", @"UIKit",
+            @"-framework", @"CoreGraphics", @"-framework", @"QuartzCore",
+            @"-framework", @"CoreFoundation",
+            @"-F", vendorFrameworks,
+            @"-F", [projectPath stringByAppendingPathComponent:@"Frameworks"],
+            @"-rpath", @"@executable_path/Frameworks",
+            @"-rpath", @"@executable_path/../../Frameworks"] mutableCopy];
+        NSArray<NSString *> *minimumParts =
+            [minimum componentsSeparatedByString:@"."];
+        NSInteger minimumMajor = minimumParts.count
+            ? minimumParts[0].integerValue : 0;
+        NSInteger minimumMinor = minimumParts.count > 1
+            ? minimumParts[1].integerValue : 0;
+        if (minimumMajor > 13 ||
+            (minimumMajor == 13 && minimumMinor >= 4))
+            [linkArguments addObject:@"-fixup_chains"];
+        NSSet *defaultFrameworks = [NSSet setWithArray:@[@"Foundation",
+            @"UIKit", @"CoreGraphics", @"QuartzCore", @"CoreFoundation"]];
+        NSSet *weakFrameworks = [NSSet setWithArray:@[@"ActivityKit",
+            @"WidgetKit", @"Translation", @"AppIntents", @"TipKit",
+            @"Charts", @"VisionKit", @"MusicKit", @"ShazamKit",
+            @"WeatherKit", @"FoundationModels", @"AlarmKit",
+            @"AccessorySetupKit", @"FinanceKit"]];
+        NSMutableOrderedSet<NSString *> *extFrameworks =
+            [NSMutableOrderedSet orderedSet];
+        for (NSString *framework in IPAAutoDetectFrameworks(sources))
+            [extFrameworks addObject:framework];
+        for (NSString *entry in IPAListValue(
+                 IPAConfigString(extConfig, @"frameworks", @"")))
+            [extFrameworks addObject:IPANormalizeFrameworkName(entry)];
+        NSMutableSet<NSString *> *extWeak = [NSMutableSet set];
+        for (NSString *entry in IPAListValue(
+                 IPAConfigString(extConfig, @"weakFrameworks", @""))) {
+            NSString *framework = IPANormalizeFrameworkName(entry);
+            [extWeak addObject:framework];
+            [extFrameworks addObject:framework];
+        }
+        for (NSString *framework in extFrameworks) {
+            if (!framework.length ||
+                [defaultFrameworks containsObject:framework]) continue;
+            BOOL exists = [fm fileExistsAtPath:
+                [[sdk stringByAppendingPathComponent:
+                    @"System/Library/Frameworks"]
+                    stringByAppendingPathComponent:
+                        [framework stringByAppendingPathExtension:@"framework"]]];
+            if (!exists) exists = [fm fileExistsAtPath:
+                [vendorFrameworks stringByAppendingPathComponent:
+                    [framework stringByAppendingPathExtension:@"framework"]]];
+            if (!exists) exists = [embedded[@"frameworkNames"]
+                                   containsObject:framework];
+            if (!exists) {
+                log([NSString stringWithFormat:
+                    @"إطار الامتداد الحديث %@ سيُحل وقت التشغيل على iOS الأحدث.",
+                    framework]);
+                continue;
+            }
+            BOOL weak = [weakFrameworks containsObject:framework] ||
+                        [extWeak containsObject:framework];
+            [linkArguments addObjectsFromArray:@[
+                weak ? @"-weak_framework" : @"-framework", framework]];
+        }
+        for (NSString *entry in IPAListValue(
+                 IPAConfigString(extConfig, @"libraries", @"")))
+            [linkArguments addObject:[@"-l" stringByAppendingString:
+                IPANormalizeFrameworkName(entry)]];
+        [linkArguments addObjectsFromArray:embedded[@"linkInputs"] ?: @[]];
+        [linkArguments addObjectsFromArray:objects];
+        [linkArguments addObjectsFromArray:@[@"-o", linkedPath]];
+        log([NSString stringWithFormat:@"ربط الامتداد %@ arm64...",
+             extensionName]);
+        NSString *linkOutput = nil;
+        int linkStatus = TMCRunCompilerTool(linkArguments, &linkOutput);
+        if (linkOutput.length) log(linkOutput);
+        if (linkStatus != 0 || ![fm fileExistsAtPath:linkedPath]) {
+            [linkArguments insertObjects:@[@"-undefined", @"dynamic_lookup"]
+                atIndexes:[NSIndexSet indexSetWithIndexesInRange:
+                    NSMakeRange(1, 2)]];
+            linkOutput = nil;
+            linkStatus = TMCRunCompilerTool(linkArguments, &linkOutput);
+            if (linkOutput.length) log(linkOutput);
+        }
+        if (linkStatus != 0 || ![fm fileExistsAtPath:linkedPath]) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"فشل ربط الامتداد %@. تأكد من الكلاس الرئيسي ومن الإطارات. راجع سجل البناء.",
+                extensionName];
+            return NO;
+        }
+        NSString *executablePath = [appexDir
+            stringByAppendingPathComponent:executableName];
+        [fm removeItemAtPath:executablePath error:nil];
+        if (![fm moveItemAtPath:linkedPath toPath:executablePath error:&error]) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"تعذر وضع ملف الامتداد %@ داخل PlugIns: %@", extensionName,
+                error.localizedDescription ?: @""];
+            return NO;
+        }
+        NSString *executableError = nil;
+        if (minimumMajor >= 14 &&
+            !IPAConvertLegacyFixupsToChained(executablePath, &executableError)) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"الامتداد %@: %@", extensionName, executableError ?: @""];
+            return NO;
+        }
+        if (!IPAReserveCodeSignatureSpace(executablePath, &executableError)) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"الامتداد %@: %@", extensionName, executableError ?: @""];
+            return NO;
+        }
+        id extEntitlements = extConfig[@"entitlements"];
+        if ([extEntitlements isKindOfClass:NSDictionary.class] &&
+            !IPAEmbedEntitlements(executablePath, extEntitlements,
+                                  &executableError)) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"الامتداد %@: %@", extensionName, executableError ?: @""];
+            return NO;
+        }
+        if (!IPAValidateGeneratedExecutable(executablePath, sdkVersion,
+                                            minimum, &executableError)) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"الامتداد %@: %@", extensionName, executableError ?: @""];
+            return NO;
+        }
+        [fm setAttributes:@{NSFilePosixPermissions: @0755}
+             ofItemAtPath:executablePath error:nil];
+        // Extension resources: non-source files, Resources/ flattened.
+        enumerator = [fm enumeratorAtPath:extensionDir];
+        while ((relative = [enumerator nextObject])) {
+            NSString *full = [extensionDir stringByAppendingPathComponent:relative];
+            NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+            if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
+            NSString *ext = relative.pathExtension.lowercaseString;
+            NSString *name = relative.lastPathComponent;
+            if (IPAIsNativeSourceExtension(ext) ||
+                [@[@"h", @"hh", @"hpp", @"md"] containsObject:ext] ||
+                [@[@"Info.plist", @"PkgInfo", @"Extension.json",
+                   @".DS_Store"] containsObject:name] ||
+                [name isEqual:executableName]) continue;
+            NSString *destinationRelative =
+                [relative hasPrefix:@"Resources/"]
+                    ? [relative substringFromIndex:[@"Resources/" length]]
+                    : relative;
+            NSString *destination = [appexDir
+                stringByAppendingPathComponent:destinationRelative];
+            if ([fm fileExistsAtPath:destination]) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                    @"يتكرر مورد الامتداد %@ داخل %@", relative, extensionName];
+                return NO;
+            }
+            if (![fm createDirectoryAtPath:
+                     destination.stringByDeletingLastPathComponent
+                withIntermediateDirectories:YES attributes:nil error:&error] ||
+                ![fm copyItemAtPath:full toPath:destination error:&error]) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                    @"تعذر نسخ مورد الامتداد %@: %@", relative,
+                    error.localizedDescription ?: @""];
+                return NO;
+            }
+        }
+        NSMutableDictionary *plist = [@{
+            @"CFBundleExecutable": executableName,
+            @"CFBundleIdentifier": bundleID,
+            @"CFBundleName": displayName,
+            @"CFBundleDisplayName": displayName,
+            @"CFBundleShortVersionString": version,
+            @"CFBundleVersion": buildNumber,
+            @"CFBundlePackageType": @"XPC!",
+            @"CFBundleSignature": @"????",
+            @"CFBundleInfoDictionaryVersion": @"6.0",
+            @"CFBundleSupportedPlatforms": @[@"iPhoneOS"],
+            @"MinimumOSVersion": minimum,
+            @"UIDeviceFamily": @[@1, @2],
+            @"UIRequiredDeviceCapabilities": @[@"arm64"],
+            @"DTPlatformName": @"iphoneos",
+            @"DTPlatformVersion": sdkVersion,
+            @"DTSDKName": [@"iphoneos" stringByAppendingString:sdkVersion],
+            @"NSExtension": @{
+                @"NSExtensionPointIdentifier": extensionPoint,
+                @"NSExtensionPrincipalClass": principalClass,
+            }
+        } mutableCopy];
+        id customPlist = extConfig[@"infoPlist"];
+        if ([customPlist isKindOfClass:NSDictionary.class]) {
+            for (id key in (NSDictionary *)customPlist) {
+                id value = ((NSDictionary *)customPlist)[key];
+                if ([key isKindOfClass:NSString.class] &&
+                    IPAIsPlistValue(value))
+                    plist[key] = value;
+                else
+                    log([NSString stringWithFormat:
+                        @"تجاهل مفتاح infoPlist غير صالح في الامتداد %@: %@",
+                        extensionName, key]);
+            }
+        }
+        plist[@"CFBundleExecutable"] = executableName;
+        plist[@"CFBundleIdentifier"] = bundleID;
+        plist[@"CFBundlePackageType"] = @"XPC!";
+        plist[@"MinimumOSVersion"] = minimum;
+        NSData *plistData = [NSPropertyListSerialization
+            dataWithPropertyList:plist
+                          format:NSPropertyListXMLFormat_v1_0
+                         options:0 error:&error];
+        if (!plistData ||
+            ![plistData writeToFile:[appexDir
+                stringByAppendingPathComponent:@"Info.plist"]
+                            options:NSDataWritingAtomic error:&error]) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"تعذر كتابة Info.plist للامتداد %@: %@", extensionName,
+                error.localizedDescription ?: @""];
+            return NO;
+        }
+        if (![@"XPC!????" writeToFile:[appexDir
+                stringByAppendingPathComponent:@"PkgInfo"]
+                            atomically:YES
+                              encoding:NSASCIIStringEncoding error:&error]) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"تعذر كتابة PkgInfo للامتداد %@: %@", extensionName,
+                error.localizedDescription ?: @""];
+            return NO;
+        }
+        NSString *codeResourcesError = nil;
+        if (!IPAWriteCodeResources(appexDir, executableName,
+                                   &codeResourcesError)) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"الامتداد %@: %@", extensionName, codeResourcesError ?: @""];
+            return NO;
+        }
+        log([NSString stringWithFormat:
+            @"اكتمل الامتداد: PlugIns/%@.appex (%@)",
+            executableName, bundleID]);
+    }
+    return YES;
+}
+
+static NSDictionary<NSString *,NSString *> *IPATemplateFiles(NSString *type, NSString *displayName){NSMutableDictionary *files=[NSMutableDictionary dictionary];files[@"README.md"]=[NSString stringWithFormat:@"# %@\n\nمشروع IPA بلغة %@ منظم مثل مشاريع GitHub.\n\n- `Sources/` شيفرة التطبيق\n- `Sources/Models/` النماذج\n- `Resources/` الموارد\n- `IPAProject.json` إعدادات المشروع\n- `Extensions/<الاسم>/` امتدادات تطبيق (مشاركة وغيرها) بلغة Objective-C أو C أو C++ مع `Extension.json` اختياري\n- `Frameworks/` إطارات ومكتبات مضمّنة (.framework و.dylib و.a) و`Libraries/` مكتبات ثابتة للربط\n- `entitlements` داخل IPAProject.json أو ملف `entitlements.plist`: استحقاقات التطبيق\n- `BridgingHeader.h`: جسر Swift إلى Objective-C، و`Assets.car` جاهز مع `iconName` في الإعدادات\n- `infoPlist` داخل IPAProject.json (اختياري): مفاتيح Info.plist مخصصة، مثل نص إذن الكاميرا NSCameraUsageDescription. أذونات الكاميرا والمايك والصور والموقع وغيرها تُضاف تلقائياً بنصوص عربية.\n",displayName,type];files[@"Resources/README.txt"]=@"ضع هنا الصور والملفات التي يحتاجها التطبيق.\n";
 
 if([type isEqualToString:@"objc"]||[type isEqualToString:@"objcxx"]){BOOL xx=[type isEqualToString:@"objcxx"];NSString *ext=xx?@"mm":@"m";files[@"Sources/AppDelegate.h"]=@"#import <UIKit/UIKit.h>\n@interface AppDelegate : UIResponder <UIApplicationDelegate>\n@end\n";files[@"Sources/SceneDelegate.h"]=@"#import <UIKit/UIKit.h>\n@interface SceneDelegate : UIResponder <UIWindowSceneDelegate>\n@property(nonatomic,strong) UIWindow *window;\n@end\n";files[[@"Sources/SceneDelegate." stringByAppendingString:ext]]=@"#import \"SceneDelegate.h\"\n#import \"ViewController.h\"\n@implementation SceneDelegate\n- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions{if(![scene isKindOfClass:UIWindowScene.class])return;self.window=[[UIWindow alloc]initWithWindowScene:(UIWindowScene *)scene];self.window.rootViewController=[ViewController new];[self.window makeKeyAndVisible];}\n@end\n";files[[@"Sources/AppDelegate." stringByAppendingString:ext]]=@"#import \"AppDelegate.h\"\n#import \"SceneDelegate.h\"\n@implementation AppDelegate\n- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options{return YES;}\n- (UISceneConfiguration *)application:(UIApplication *)application configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession options:(UISceneConnectionOptions *)options{UISceneConfiguration *configuration=[[UISceneConfiguration alloc]initWithName:@\"Default Configuration\" sessionRole:connectingSceneSession.role];configuration.delegateClass=SceneDelegate.class;return configuration;}\n@end\n";files[@"Sources/ViewController.h"]=@"#import <UIKit/UIKit.h>\n@interface ViewController : UIViewController\n@end\n";files[@"Sources/Models/Greeting.h"]=@"#import <Foundation/Foundation.h>\n@interface Greeting : NSObject\n+ (NSString *)text;\n@end\n";
 
@@ -1726,7 +2616,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:projectPath];
     NSString *relative = nil;
     while ((relative = [enumerator nextObject])) {
-        NSArray<NSString *> *relativeParts = relative.pathComponents; if ([relativeParts containsObject:@".ipa-build"] || [relativeParts containsObject:@"Output"] || [relativeParts containsObject:@".git"] || IPAIsKeyboardFolderName(relativeParts.firstObject)) { [enumerator skipDescendants]; continue; }
+        NSArray<NSString *> *relativeParts = relative.pathComponents; if ([relativeParts containsObject:@".ipa-build"] || [relativeParts containsObject:@"Output"] || [relativeParts containsObject:@".git"] || IPAIsKeyboardFolderName(relativeParts.firstObject) || [@[@"extensions", @"frameworks", @"libraries"] containsObject:relativeParts.firstObject.lowercaseString]) { [enumerator skipDescendants]; continue; }
         NSString *full = [projectPath stringByAppendingPathComponent:relative];
         NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
         if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
@@ -1886,6 +2776,16 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     if (swiftUIApp) log(@"دورة حياة المشهد يديرها SwiftUI @main؛ لا SceneDelegate احتياطي ولا UIApplicationSceneManifest مفروض.");
     else log([NSString stringWithFormat:@"SceneDelegate داخل التطبيق: %@", sceneDelegateClass]);
     log([NSString stringWithFormat:@"عدد ملفات المصدر: %lu", (unsigned long)(sources.count + (isSwiftProject ? languageSources.count : 0))]); if (progress) progress(@"تجهيز SDK", 0.08);
+    NSString *embeddedError = nil;
+    NSDictionary *embedded = IPAEmbeddedLibraries(projectPath, &embeddedError);
+    if (!embedded) { *errorMessage = embeddedError ?: @"تعذر فحص Frameworks وLibraries."; return NO; }
+    if ([embedded[@"frameworkNames"] count] || [embedded[@"linkInputs"] count])
+        log([NSString stringWithFormat:@"مكتبات مضمّنة: إطارات %@، مدخلات ربط %lu.",
+             [embedded[@"frameworkNames"] componentsJoinedByString:@", "],
+             (unsigned long)[embedded[@"linkInputs"] count]]);
+    NSMutableSet<NSString *> *configWeakFrameworks = [NSMutableSet set];
+    for (NSString *entry in IPAListValue(IPAConfigString(config, @"weakFrameworks", @"")))
+        [configWeakFrameworks addObject:IPANormalizeFrameworkName(entry)];
     NSMutableArray *manualFrameworks = [NSMutableArray array];
     NSMutableArray *manualLibraries = [NSMutableArray array];
     for (NSString *entry in IPAListValue(IPAConfigString(config, @"frameworks", @""))) {
@@ -1895,8 +2795,9 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
             *errorMessage = [NSString stringWithFormat:@"القيمة «%@» وضعت في إطارات المشروع؛ احذف رقم SDK؛ الأساس الوحيد SDK Zenith المطوّر 16.4.", framework];
             return NO;
         }
-        if (![IPAFrameworkNames() containsObject:framework]) {
-            *errorMessage = [NSString stringWithFormat:@"اسم الإطار غير معروف: %@.", framework];
+        if (![IPAFrameworkNames() containsObject:framework] &&
+            ![embedded[@"frameworkNames"] containsObject:framework]) {
+            *errorMessage = [NSString stringWithFormat:@"اسم الإطار غير معروف: %@. ضعه في Frameworks إن كان إطاراً مضمّناً.", framework];
             return NO;
         }
         if (![manualFrameworks containsObject:framework]) [manualFrameworks addObject:framework];
@@ -1956,6 +2857,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         if (![allFrameworks containsObject:framework]) [allFrameworks addObject:framework];
         BOOL exists = [sdkFileManager fileExistsAtPath:[[sdk stringByAppendingPathComponent:@"System/Library/Frameworks"] stringByAppendingPathComponent:[framework stringByAppendingPathExtension:@"framework"]]];
         if (!exists) exists = [sdkFileManager fileExistsAtPath:[[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"VendorFrameworks"] stringByAppendingPathComponent:[framework stringByAppendingPathExtension:@"framework"]]];
+        if (!exists) exists = [embedded[@"frameworkNames"] containsObject:framework];
         if (!exists) {
             if (isSwiftProject) {
                 log([NSString stringWithFormat:@"الإطار %@ غير موجود في SDK المنزَّل؛ لن يُربط.", framework]);
@@ -2044,6 +2946,34 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
             // whole-module invocation passes no such flag and no WMO flag:
             // plain inputs + single -o is whole-module mode.
             @"-parse-as-library"]];
+        // Bridging header (build 74): Swift sees the project's ObjC/C
+        // declarations. Config "bridgingHeader" path, else a root or
+        // Sources/ BridgingHeader.h. Native objects already link into
+        // the same executable; this adds the declaration surface.
+        NSString *bridgingHeader = IPAConfigString(config, @"bridgingHeader", @"");
+        if (bridgingHeader.length &&
+            ![bridgingHeader isAbsolutePath])
+            bridgingHeader = [projectPath stringByAppendingPathComponent:bridgingHeader];
+        if (!bridgingHeader.length) {
+            for (NSString *candidate in @[@"BridgingHeader.h",
+                                          @"Sources/BridgingHeader.h"]) {
+                NSString *full = [projectPath stringByAppendingPathComponent:candidate];
+                if ([fm fileExistsAtPath:full]) { bridgingHeader = full; break; }
+            }
+        }
+        if (bridgingHeader.length && [fm fileExistsAtPath:bridgingHeader]) {
+            [swiftArguments addObjectsFromArray:@[@"-import-objc-header",
+                bridgingHeader,
+                @"-Xcc", [@"-I" stringByAppendingString:projectPath],
+                @"-Xcc", [@"-I" stringByAppendingString:
+                    [projectPath stringByAppendingPathComponent:@"Sources"]],
+                @"-Xcc", [@"-I" stringByAppendingString:
+                    [projectPath stringByAppendingPathComponent:@"App"]],
+                @"-Xcc", [@"-I" stringByAppendingString:
+                    [projectPath stringByAppendingPathComponent:@"include"]]]];
+            log([NSString stringWithFormat:@"جسر Swift إلى Objective-C: %@",
+                 bridgingHeader.lastPathComponent]);
+        }
         // Remote-patch channel (build 70): safe Swift frontend flags
         // can be adjusted without a new IPA.
         NSArray *patchSwiftFlags = [ZSRemotePatch buildSettings][@"swiftFrontendFlags"];
@@ -2169,9 +3099,18 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     }
     NSSet *defaultFrameworks=[NSSet setWithArray:@[@"Foundation",@"UIKit",@"CoreGraphics",@"QuartzCore",@"CoreFoundation"]];
     NSSet *weakFrameworks=[NSSet setWithArray:@[@"ActivityKit",@"WidgetKit",@"Translation",@"AppIntents",@"TipKit",@"Charts",@"VisionKit",@"MusicKit",@"ShazamKit",@"WeatherKit",@"FoundationModels",@"AlarmKit",@"AccessorySetupKit",@"FinanceKit"]];
-    for (NSString *framework in allFrameworks) if (![defaultFrameworks containsObject:framework]) [linkArguments addObjectsFromArray:@[[weakFrameworks containsObject:framework]?@"-weak_framework":@"-framework", framework]];
+    for (NSString *framework in allFrameworks) if (![defaultFrameworks containsObject:framework]) [linkArguments addObjectsFromArray:@[([weakFrameworks containsObject:framework] || [configWeakFrameworks containsObject:framework])?@"-weak_framework":@"-framework", framework]];
     for (NSString *library in manualLibraries) [linkArguments addObject:[@"-l" stringByAppendingString:library]];
     [linkArguments addObjectsFromArray:[ZSRemotePatch buildSettings][@"linkerFlags"] ?: @[]];
+    // Embedded frameworks/dylibs/static libraries (build 74): link
+    // against Frameworks/ and pass dylib/.a paths as link inputs; the
+    // binaries themselves are copied into the app after linking.
+    [linkArguments addObjectsFromArray:@[@"-F",
+        [projectPath stringByAppendingPathComponent:@"Frameworks"]]];
+    for (NSString *framework in embedded[@"frameworkNames"])
+        if (![allFrameworks containsObject:framework])
+            [linkArguments addObjectsFromArray:@[@"-framework", framework]];
+    [linkArguments addObjectsFromArray:embedded[@"linkInputs"]];
     [linkArguments addObjectsFromArray:objects];
     [linkArguments addObjectsFromArray:@[@"-o", linkedExecutablePath]];
     log(@"ربط الملف التنفيذي arm64..."); if (progress) progress(@"ربط الملف التنفيذي", 0.80);
@@ -2212,6 +3151,15 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     log(isSwiftProject ? @"ختم SDK التطبيق 27.3 (SDK المنزَّل)." : @"ختم SDK التطبيق 16.4 صريح مثل النسخة الشغالة، وGlass بالبحث الديناميكي وقت التشغيل.");
     if (!IPAReserveCodeSignatureSpace(executablePath, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     log(@"تم حجز مساحة توقيع كاملة داخل الملف التنفيذي حتى يكتب الموقّع الاستحقاقات والتوقيع الحقيقي.");
+    {
+        NSString *entitlementsError = nil;
+        NSDictionary *entitlements = IPAProjectEntitlements(config, projectPath, &entitlementsError);
+        if (entitlementsError) { *errorMessage = entitlementsError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+        if (entitlements.count) {
+            if (!IPAEmbedEntitlements(executablePath, entitlements, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+            log([NSString stringWithFormat:@"ضُمّنت الاستحقاقات في التوقيع (%lu مفتاحاً)؛ قد يستبدلها الموقّع الخارجي من ملف التعريف.", (unsigned long)entitlements.count]);
+        }
+    }
     if (!IPAValidateGeneratedExecutable(executablePath, sdkVersion, minimum, &executableError)) { *errorMessage = executableError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     [fm setAttributes:@{NSFilePosixPermissions: @0755} ofItemAtPath:executablePath error:nil];
     if (progress) progress(@"تجهيز الحزمة", 0.86);
@@ -2230,6 +3178,18 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     }
     plist[@"UILaunchScreen"] = @{};
     if (hasIcon) plist[@"CFBundleIcons"] = @{@"CFBundlePrimaryIcon": @{@"CFBundleIconFiles": @[@"AppIcon"], @"UIPrerenderedIcon": @NO}};
+    {
+        // Precompiled Assets.car passthrough (build 74): copied verbatim
+        // by the resource passes; config "iconName" references its icon.
+        BOOL hasAssetsCar = [fm fileExistsAtPath:[appDir stringByAppendingPathComponent:@"Assets.car"]];
+        NSString *iconName = IPAConfigString(config, @"iconName", @"");
+        if (hasAssetsCar) log(@"وُجد Assets.car جاهز وسيُمرَّر كما هو داخل الحزمة.");
+        if (iconName.length) {
+            NSMutableDictionary *primaryIcon = [@{@"CFBundleIconName": iconName} mutableCopy];
+            if (hasIcon) primaryIcon[@"CFBundleIconFiles"] = @[@"AppIcon"];
+            plist[@"CFBundleIcons"] = @{@"CFBundlePrimaryIcon": primaryIcon};
+        }
+    }
     [plist addEntriesFromDictionary:IPADefaultUsageDescriptions()];
     id customPlist = config[@"infoPlist"];
     if ([customPlist isKindOfClass:NSDictionary.class]) {
@@ -2255,6 +3215,12 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     if (keyboardEnabled) {
         NSString *keyboardError = nil;
         if (!IPABuildKeyboardExtension(projectPath, buildDir, appDir, sdk, headers, include, vendorFrameworks, glassHeader, minimum, sdkVersion, version, buildNumber, bundleID, displayName, config, log, progress, &keyboardError)) { *errorMessage = keyboardError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+    }
+    {
+        NSString *embedError = nil;
+        if (!IPAEmbedFrameworks(embedded, appDir, log, &embedError)) { *errorMessage = embedError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
+        NSString *extensionsError = nil;
+        if (!IPABuildGenericExtensions(projectPath, buildDir, appDir, sdk, headers, include, vendorFrameworks, glassHeader, minimum, sdkVersion, isSwiftProject, embedded, version, buildNumber, bundleID, log, progress, &extensionsError)) { *errorMessage = extensionsError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
     }
     NSString *codeResourcesError = nil;
     if (!IPAWriteCodeResources(appDir, executableName, &codeResourcesError)) { *errorMessage = codeResourcesError; [fm removeItemAtPath:finalIPA error:nil]; return NO; }
