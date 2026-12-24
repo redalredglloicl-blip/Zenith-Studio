@@ -1,0 +1,89 @@
+name: Publish verified Zenith Studio Build 77 IPA
+on:
+  push:
+    branches:
+      - "publish/build-77-6750b2a"
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download and verify Build 77 IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh run download 51513852763 --repo "$GITHUB_REPOSITORY" --name "Zenith-Studio-ipa" --dir dist
+          test -f dist/Zenith-Studio.ipa
+          test "$(find dist -type f | wc -l | tr -d ' ')" = "1"
+          SIZE="$(stat -c %s dist/Zenith-Studio.ipa)"
+          SHA="$(sha256sum dist/Zenith-Studio.ipa | awk '{print $1}')"
+          echo "SIZE=$SIZE" >> "$GITHUB_ENV"
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
+          echo "IPA size: $SIZE bytes"
+          echo "IPA sha256: $SHA"
+          python3 - <<'PY'
+          import plistlib, zipfile
+          path = "dist/Zenith-Studio.ipa"
+          with zipfile.ZipFile(path) as z:
+              names = z.namelist()
+              assert not any((i.external_attr >> 16) & 0o170000 == 0o120000 for i in z.infolist()), "symlink found"
+              apps = sorted({n.split("/")[1] for n in names if n.startswith("Payload/") and len(n.split("/")) > 2 and n.split("/")[1].endswith(".app")})
+              assert apps == ["ZenithStudio.app"], apps
+              def bid(p):
+                  return plistlib.loads(z.read(p))["CFBundleIdentifier"]
+              assert bid("Payload/ZenithStudio.app/Info.plist") == "com.zenith.studio"
+              exts = {
+                  "Payload/ZenithStudio.app/PlugIns/ZenithStudioLiveActivity.appex/Info.plist": "com.zenith.studio.activity",
+                  "Payload/ZenithStudio.app/PlugIns/ZenithStudioShare.appex/Info.plist": "com.zenith.studio.share",
+              }
+              for p, expected in exts.items():
+                  assert bid(p) == expected, (p, bid(p))
+              low = [n.lower() for n in names]
+              assert any("toolchainkit" in n for n in low), "ToolchainKit missing"
+              assert not any("/macro/" in n or n.endswith("swiftuimacros") or "macroplugin" in n for n in low), "Apple macro plugin found"
+              assert not any("libclang_rt" in n for n in low), "libclang_rt found"
+              assert not any(n.endswith(".sdk") or "/plugins/" in n and n.endswith(".dylib") and "toolchain" not in n for n in low), "sdk/plugin found"
+              assert not any("dart" in n for n in low), "Dart remnant found"
+              # Build 77 isolation: old LLVM frameworks must export the
+              # renamed llvn namespace, never llvm (weak-def coalescing).
+              for fw in ("libLLVM", "clang", "lld"):
+                  blob = z.read(f"Payload/ZenithStudio.app/Frameworks/{fw}.framework/{fw}")
+                  assert b"_ZN4llvn" in blob, fw + " not isolated"
+                  assert b"_ZN4llvm" not in blob, fw + " still exports llvm symbols"
+          print("Verified IPA structure, bundle identifiers, ToolchainKit present, no Macro/libclang_rt/plugins/.sdk/Dart")
+          PY
+      - name: Create verified GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "build-77-6750b2a" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release build-77-6750b2a already exists"
+            exit 1
+          fi
+          cat > release-notes.md <<EOF
+          Zenith Studio Build 77
+
+          - Source commit: 6750b2a978e4f3d9b5bf68401e87966b58fd8e6d
+          - Build run: https://github.com/redalredglloicl-blip/Zenith-Studio/actions/runs/51513852763
+          - Asset: Zenith-Studio.ipa (direct IPA, unsigned)
+          - Size: $SIZE bytes
+          - SHA-256: $SHA
+          - App bundle ID: com.zenith.studio
+          - LiveActivity bundle ID: com.zenith.studio.activity
+          - ShareExtension bundle ID: com.zenith.studio.share
+          - Build 77 (v1.2.2 (292)): extension chained-fixups growth, embedded dylib signature room, import identity, project name reuse
+          - Small app extensions: when the chained-fixups blob (with every import symbol name) is larger than the legacy dyld-info region, it is placed at EOF and the ad-hoc signature is moved after it (LINKEDIT + codeLimit updated), fixing the build 74 share-extension device failure; host and extensions
+          - Embedded dylibs without LC_CODE_SIGNATURE get a synthesized ad-hoc signature placeholder in headerpad space, then full signer room reserved
+          - Archive import identity: importing IPAProject.json into an existing project now applies displayName/bundleID/version/build/minimumIOS/frameworks/libraries (unedited settings fields refresh from disk), single wrapper folder is unwrapped, imported sdkVersion is preserved
+          - Deleted project name reuse: creation is blocked only by a live project with the same display name; sanitized folder collisions (Arabic names) get a unique suffix and empty stale folders are cleaned on list
+          - Swift building device-proven in build 73; Studio-in-Studio is NOT proven yet (docs/SELF_BUILD.md)
+          - Rollback deletions stand: no in-Studio sign/install, certificate section, preview, or Dart
+          - Unsigned IPA out; signing/installing stays outside Studio as usual
+          EOF
+          gh release create "build-77-6750b2a" "dist/Zenith-Studio.ipa" --repo "$GITHUB_REPOSITORY" --target "6750b2a978e4f3d9b5bf68401e87966b58fd8e6d" --title "Zenith Studio Build 77 (6750b2a)" --notes-file release-notes.md --latest
+          gh release view "build-77-6750b2a" --repo "$GITHUB_REPOSITORY" --json tagName,name,isDraft,isPrerelease,url,assets
