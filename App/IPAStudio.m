@@ -149,6 +149,186 @@ static NSArray<NSString *> *IPAListValue(NSString *text) {
     }
     return items;
 }
+
+// MARK: - Build 79: per-project compile/link settings
+// IPAProject.json (and Extension.json) may carry "defines",
+// "includePaths", "compilerFlags" and "linkerFlags" as string lists
+// (a comma-separated string is also accepted). Everything is
+// allowlisted and shell metacharacters are rejected: these values end
+// up as compiler/linker arguments, never in a shell, but a pasted
+// "-o /etc/passwd" or "$(...)" must fail loudly instead of silently
+// changing the build. Include paths are project-relative only.
+static NSArray<NSString *> *IPAConfigStringList(NSDictionary *config,
+                                                NSString *key) {
+    id value = config[key];
+    NSMutableArray<NSString *> *items = [NSMutableArray array];
+    if ([value isKindOfClass:NSArray.class]) {
+        for (id item in (NSArray *)value)
+            if ([item isKindOfClass:NSString.class] &&
+                [IPATrim(item) length])
+                [items addObject:IPATrim(item)];
+    } else if ([value isKindOfClass:NSString.class]) {
+        for (NSString *item in [value componentsSeparatedByCharactersInSet:
+                 [NSCharacterSet characterSetWithCharactersInString:@",\n"]])
+            if ([IPATrim(item) length]) [items addObject:IPATrim(item)];
+    }
+    return items;
+}
+static BOOL IPAFlagTextIsClean(NSString *value) {
+    if (!value.length) return NO;
+    NSCharacterSet *bad = [NSCharacterSet
+        characterSetWithCharactersInString:@";&|$`<>(){}*?~#'\"\\ \t\r\n"];
+    return [value rangeOfCharacterFromSet:bad].location == NSNotFound;
+}
+static BOOL IPAValidDefine(NSString *value) {
+    if (!IPAFlagTextIsClean(value)) return NO;
+    NSRange equal = [value rangeOfString:@"="];
+    NSString *name = equal.location == NSNotFound
+        ? value : [value substringToIndex:equal.location];
+    if (!name.length) return NO;
+    for (NSUInteger i = 0; i < name.length; i++) {
+        unichar c = [name characterAtIndex:i];
+        BOOL ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                  c == '_' || (i && c >= '0' && c <= '9');
+        if (!ok) return NO;
+    }
+    if (equal.location != NSNotFound) {
+        NSString *rest = [value substringFromIndex:equal.location + 1];
+        if (!rest.length) return NO;
+        NSCharacterSet *allowed = [NSCharacterSet
+            characterSetWithCharactersInString:
+                @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                 "0123456789_.-+/:@,"];
+        if ([rest rangeOfCharacterFromSet:allowed.invertedSet].location
+                != NSNotFound)
+            return NO;
+    }
+    return YES;
+}
+static BOOL IPAValidRelativeInclude(NSString *value) {
+    if (!IPAFlagTextIsClean(value) || [value isAbsolutePath] ||
+        [value hasPrefix:@"~"])
+        return NO;
+    for (NSString *part in value.pathComponents)
+        if ([part isEqualToString:@".."]) return NO;
+    NSCharacterSet *allowed = [NSCharacterSet
+        characterSetWithCharactersInString:
+            @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+             "0123456789_.-+/"];
+    return [value rangeOfCharacterFromSet:allowed.invertedSet].location
+        == NSNotFound;
+}
+static BOOL IPAValidLinkName(NSString *value) {
+    if (!IPAFlagTextIsClean(value) ||
+        [value containsString:@"/"])
+        return NO;
+    NSCharacterSet *allowed = [NSCharacterSet
+        characterSetWithCharactersInString:
+            @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+             "0123456789_+.-"];
+    return [value rangeOfCharacterFromSet:allowed.invertedSet].location
+        == NSNotFound;
+}
+// Validated clang arguments from defines/includePaths/compilerFlags,
+// or nil with an Arabic error naming the rejected entry.
+static NSArray<NSString *> *IPAProjectCompileArguments(
+        NSDictionary *config, NSString *projectPath,
+        NSString **errorMessage) {
+    NSMutableArray<NSString *> *arguments = [NSMutableArray array];
+    for (NSString *define in IPAConfigStringList(config, @"defines")) {
+        if (!IPAValidDefine(define)) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"تعريف غير صالح في defines: %@ (المسموح: NAME أو NAME=value).",
+                define];
+            return nil;
+        }
+        [arguments addObject:[@"-D" stringByAppendingString:define]];
+    }
+    for (NSString *include in IPAConfigStringList(config, @"includePaths")) {
+        if (!IPAValidRelativeInclude(include)) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"مسار تضمين غير صالح في includePaths: %@ (يجب أن يكون نسبياً داخل المشروع).",
+                include];
+            return nil;
+        }
+        [arguments addObjectsFromArray:@[@"-I",
+            [projectPath stringByAppendingPathComponent:include]]];
+    }
+    NSArray<NSString *> *flags = IPAConfigStringList(config, @"compilerFlags");
+    NSSet *exact = [NSSet setWithArray:@[@"-fobjc-arc", @"-fno-objc-arc",
+        @"-fapplication-extension", @"-fno-application-extension",
+        @"-fblocks", @"-fno-blocks", @"-fexceptions", @"-fno-exceptions",
+        @"-fcxx-exceptions", @"-fno-cxx-exceptions"]];
+    NSSet *standards = [NSSet setWithArray:@[@"-std=gnu17", @"-std=c17",
+        @"-std=gnu11", @"-std=c11", @"-std=gnu++17", @"-std=c++17",
+        @"-std=gnu++14", @"-std=c++14"]];
+    for (NSUInteger i = 0; i < flags.count; i++) {
+        NSString *flag = flags[i];
+        if ([exact containsObject:flag] || [standards containsObject:flag]) {
+            [arguments addObject:flag];
+        } else if ([flag hasPrefix:@"-D"] &&
+                   IPAValidDefine([flag substringFromIndex:2])) {
+            [arguments addObject:flag];
+        } else if ([flag hasPrefix:@"-I"] && flag.length > 2 &&
+                   IPAValidRelativeInclude([flag substringFromIndex:2])) {
+            [arguments addObjectsFromArray:@[@"-I",
+                [projectPath stringByAppendingPathComponent:
+                    [flag substringFromIndex:2]]]];
+        } else if ([flag isEqualToString:@"-I"] && i + 1 < flags.count &&
+                   IPAValidRelativeInclude(flags[i + 1])) {
+            [arguments addObjectsFromArray:@[@"-I",
+                [projectPath stringByAppendingPathComponent:flags[++i]]]];
+        } else if ([flag hasPrefix:@"-Wno-"] &&
+                   IPAValidLinkName([flag substringFromIndex:5])) {
+            [arguments addObject:flag];
+        } else if (flag.length == 3 && [flag hasPrefix:@"-O"] &&
+                   [@"0123sz" containsString:[flag substringFromIndex:2]]) {
+            [arguments addObject:flag];
+        } else {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"علم مترجم غير مسموح في compilerFlags: %@ (المسموح: -D و-I نسبي و-Wno- و-fobjc-arc/-fno-objc-arc و-fapplication-extension و-std و-O).",
+                flag];
+            return nil;
+        }
+    }
+    return arguments;
+}
+// Validated linker arguments from linkerFlags, or nil with an error.
+static NSArray<NSString *> *IPAProjectLinkArguments(
+        NSDictionary *config, NSString **errorMessage) {
+    NSMutableArray<NSString *> *arguments = [NSMutableArray array];
+    NSArray<NSString *> *flags = IPAConfigStringList(config, @"linkerFlags");
+    NSSet *rpaths = [NSSet setWithArray:@[@"@executable_path/Frameworks",
+        @"@executable_path/../../Frameworks", @"/usr/lib/swift"]];
+    for (NSUInteger i = 0; i < flags.count; i++) {
+        NSString *flag = flags[i];
+        if ([flag hasPrefix:@"-Wl,-needed_framework,"] &&
+            IPAValidLinkName([flag substringFromIndex:22])) {
+            [arguments addObject:flag];
+        } else if ([flag hasPrefix:@"-Wl,-rpath,"] &&
+                   [rpaths containsObject:[flag substringFromIndex:11]]) {
+            [arguments addObject:flag];
+        } else if ([flag isEqualToString:@"-needed_framework"] &&
+                   i + 1 < flags.count && IPAValidLinkName(flags[i + 1])) {
+            [arguments addObjectsFromArray:@[flag, flags[++i]]];
+        } else if ([flag isEqualToString:@"-weak_framework"] &&
+                   i + 1 < flags.count && IPAValidLinkName(flags[i + 1])) {
+            [arguments addObjectsFromArray:@[flag, flags[++i]]];
+        } else if ([flag isEqualToString:@"-framework"] &&
+                   i + 1 < flags.count && IPAValidLinkName(flags[i + 1])) {
+            [arguments addObjectsFromArray:@[flag, flags[++i]]];
+        } else if ([flag hasPrefix:@"-l"] && flag.length > 2 &&
+                   IPAValidLinkName([flag substringFromIndex:2])) {
+            [arguments addObject:flag];
+        } else {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"علم رابط غير مسموح في linkerFlags: %@ (المسموح: -Wl,-needed_framework,NAME و-needed_framework NAME و-weak_framework NAME و-framework NAME و-lNAME و-Wl,-rpath لمسارات معروفة).",
+                flag];
+            return nil;
+        }
+    }
+    return arguments;
+}
 static NSSet<NSString *> *IPAFrameworkNames(void) {
     return [NSSet setWithArray:@[
         @"UIKit",@"Foundation",@"AVFoundation",@"CoreLocation",@"MapKit",@"CoreData",@"WebKit",
@@ -2364,6 +2544,7 @@ static NSDictionary *IPAEmbeddedLibraries(NSString *projectPath,
     NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableArray<NSString *> *frameworkNames = [NSMutableArray array];
     NSMutableArray<NSString *> *linkInputs = [NSMutableArray array];
+    NSMutableArray<NSString *> *linkInputNames = [NSMutableArray array];
     NSMutableArray<NSString *> *embedPaths = [NSMutableArray array];
     NSString *frameworksDir = [projectPath stringByAppendingPathComponent:@"Frameworks"];
     for (NSString *name in [fm contentsOfDirectoryAtPath:frameworksDir error:nil] ?: @[]) {
@@ -2403,10 +2584,12 @@ static NSDictionary *IPAEmbeddedLibraries(NSString *projectPath,
                     stringByAppendingPathExtension:@"tbd"], errorMessage);
             if (!linkInput) return nil;
             [linkInputs addObject:linkInput];
+            [linkInputNames addObject:name];
             [embedPaths addObject:full];
         } else if ([name.pathExtension.lowercaseString isEqualToString:@"a"] &&
                    [attrs[NSFileType] isEqualToString:NSFileTypeRegular]) {
             [linkInputs addObject:full]; // static: linked, never embedded
+            [linkInputNames addObject:name];
         }
     }
     NSString *librariesDir = [projectPath stringByAppendingPathComponent:@"Libraries"];
@@ -2414,19 +2597,22 @@ static NSDictionary *IPAEmbeddedLibraries(NSString *projectPath,
         NSString *full = [librariesDir stringByAppendingPathComponent:name];
         NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
         if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
-        if ([name.pathExtension.lowercaseString isEqualToString:@"a"])
+        if ([name.pathExtension.lowercaseString isEqualToString:@"a"]) {
             [linkInputs addObject:full];
-        else if ([name.pathExtension.lowercaseString
+            [linkInputNames addObject:name];
+        } else if ([name.pathExtension.lowercaseString
                      isEqualToString:@"dylib"]) {
             NSString *linkInput = IPADylibLinkInput(full, stubDir,
                 [name.stringByDeletingPathExtension
                     stringByAppendingPathExtension:@"tbd"], errorMessage);
             if (!linkInput) return nil;
             [linkInputs addObject:linkInput];
+            [linkInputNames addObject:name];
         }
     }
     return @{@"frameworkNames": frameworkNames,
              @"linkInputs": linkInputs,
+             @"linkInputNames": linkInputNames,
              @"embedPaths": embedPaths,
              @"stubDir": stubDir ?: @""};
 }
@@ -2515,8 +2701,15 @@ static BOOL IPAEmbedFrameworks(NSDictionary *embedded, NSString *appDir,
 // Built exactly like the keyboard appex (clang + ld64.lld
 // -application_extension -e _NSExtensionMain, chained fixups, reserved
 // signature room, own CodeResources) against the enhanced 16.4 SDK,
-// so it also works inside a Swift host. Swift extension sources are a
-// later phase and fail with a clear message.
+// so it also works inside a Swift host. Swift extensions compile with
+// the downloaded SDK through otc_frontend/otc_link and (build 79) work
+// under an Objective-C host too, not only a Swift host; the host then
+// links with the embedded lld so otc_link runs once, for the extension.
+// Extension.json also honours "minimumIOS" (e.g. Live Activity 16.1),
+// per-target embedded linking ("linkEmbedded": false, or
+// "embeddedFrameworks": "A,B" selecting a subset; default links every
+// embedded input, as before build 79), and the same
+// defines/includePaths/compilerFlags/linkerFlags allowlists as the host.
 static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
                                       NSString *appDir, NSString *hostSDK,
                                       NSString *headers, NSString *include,
@@ -2649,17 +2842,33 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
         NSString *baseSDK = sdk, *baseSDKVersion = sdkVersion;
         NSString *baseMinimum = minimum;
         NSString *swiftModuleName = nil;
-        if (isSwiftExt) {
-            if (!hostIsSwift ||
-                !ZSSwiftSDKManager.sharedManager.installedSDKPath) {
+        // Per-extension minimum (build 79): Extension.json
+        // "minimumIOS" wins over the host minimum, e.g. a Live
+        // Activity extension at 16.1 inside a 15.0 host.
+        NSString *extMinimumRaw =
+            IPAConfigString(extConfig, @"minimumIOS", @"");
+        NSString *extMinimum = nil;
+        if (extMinimumRaw.length) {
+            if (!IPAValidVersion(extMinimumRaw) ||
+                extMinimumRaw.doubleValue < 12.0 ||
+                extMinimumRaw.doubleValue > 27.3) {
                 if (errorMessage) *errorMessage = [NSString stringWithFormat:
-                    @"الامتداد %@ بلغة Swift ويحتاج مضيف Swift مع SDK منزَّل من الإعدادات ← البناء ← Swift SDK.",
+                    @"minimumIOS غير صالح في Extension.json للامتداد %@: %@.",
+                    extensionName, extMinimumRaw];
+                return NO;
+            }
+            extMinimum = extMinimumRaw;
+        }
+        if (isSwiftExt) {
+            if (!ZSSwiftSDKManager.sharedManager.installedSDKPath) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                    @"الامتداد %@ بلغة Swift ويحتاج SDK منزَّلاً من الإعدادات ← البناء ← Swift SDK (يعمل داخل مضيف Objective-C أيضاً).",
                     extensionName];
                 return NO;
             }
             sdk = ZSSwiftSDKManager.sharedManager.installedSDKPath;
             sdkVersion = @"27.3";
-            minimum = hostMinimum;
+            minimum = extMinimum ?: hostMinimum;
             NSMutableString *module = [NSMutableString string];
             for (NSUInteger i = 0; i < executableName.length; i++) {
                 unichar c = [executableName characterAtIndex:i];
@@ -2673,6 +2882,7 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
                 [module insertString:@"Ext" atIndex:0];
             swiftModuleName = module;
         }
+        if (!isSwiftExt && extMinimum) minimum = extMinimum;
         // Principal class: Extension.json, else the implemented class
         // whose interface declares a superclass.
         NSString *principalClass = IPAConfigString(extConfig,
@@ -2802,6 +3012,18 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
             displayName, bundleID, principalClass, extensionPoint]);
         log(@"تنبيه: كل امتداد يستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع.");
 
+        NSString *extSettingsError = nil;
+        NSArray<NSString *> *extCompileArguments =
+            IPAProjectCompileArguments(extConfig, projectPath,
+                                       &extSettingsError);
+        NSArray<NSString *> *extLinkArguments =
+            IPAProjectLinkArguments(extConfig, &extSettingsError);
+        if (!extCompileArguments || !extLinkArguments) {
+            if (errorMessage) *errorMessage = [NSString stringWithFormat:
+                @"الامتداد %@: %@", extensionName,
+                extSettingsError ?: @"إعدادات تجميع غير صالحة."];
+            return NO;
+        }
         NSMutableArray<NSString *> *objects = [NSMutableArray array];
         if (isSwiftExt) {
             NSString *swiftObject = [buildDir stringByAppendingPathComponent:
@@ -2929,6 +3151,9 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
                 [NSString stringWithFormat:@"-fobjc-runtime=ios-%@", minimum],
                 @"-fobjc-exceptions", @"-fexceptions"]];
             if (cpp) [arguments addObject:@"-fexceptions"];
+            // Extension.json defines/includePaths/compilerFlags last,
+            // so e.g. -fno-objc-arc wins over the default above.
+            [arguments addObjectsFromArray:extCompileArguments];
             [arguments addObjectsFromArray:@[@"-o", object, source]];
             log([NSString stringWithFormat:@"تجميع الامتداد %@ %lu/%lu: %@",
                  extensionName, (unsigned long)(index + 1),
@@ -3044,6 +3269,54 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
             [extWeak addObject:framework];
             [extFrameworks addObject:framework];
         }
+        // Per-target embedded linking (build 79). Default keeps the
+        // pre-79 behaviour (every embedded input links into every
+        // extension); "linkEmbedded": false links none, and
+        // "embeddedFrameworks": "A,B" (present, even when empty)
+        // selects only the named embedded frameworks/libraries.
+        // Names match the file name, its base name, or the base name
+        // without a leading "lib", case-insensitively.
+        BOOL linkEmbedded = YES;
+        id linkEmbeddedValue = extConfig[@"linkEmbedded"];
+        if ([linkEmbeddedValue isKindOfClass:NSNumber.class])
+            linkEmbedded = [linkEmbeddedValue boolValue];
+        BOOL hasEmbeddedSelection =
+            extConfig[@"embeddedFrameworks"] != nil;
+        NSMutableSet<NSString *> *embeddedSelection = [NSMutableSet set];
+        if (hasEmbeddedSelection)
+            for (NSString *entry in IPAListValue(
+                     IPAConfigString(extConfig, @"embeddedFrameworks", @"")))
+                [embeddedSelection addObject:entry.lowercaseString];
+        NSMutableArray<NSString *> *selectedLinkInputs = [NSMutableArray array];
+        NSMutableSet<NSString *> *selectedFrameworkNames = [NSMutableSet set];
+        if (linkEmbedded) {
+            NSArray<NSString *> *allInputs = embedded[@"linkInputs"] ?: @[];
+            NSArray<NSString *> *allNames = embedded[@"linkInputNames"] ?: @[];
+            for (NSUInteger inputIndex = 0;
+                 inputIndex < allInputs.count; inputIndex++) {
+                if (hasEmbeddedSelection) {
+                    NSString *name = inputIndex < allNames.count
+                        ? allNames[inputIndex] : @"";
+                    NSString *base = name.stringByDeletingPathExtension;
+                    NSString *bare = [base hasPrefix:@"lib"]
+                        ? [base substringFromIndex:3] : base;
+                    if (![embeddedSelection containsObject:name.lowercaseString] &&
+                        ![embeddedSelection containsObject:base.lowercaseString] &&
+                        ![embeddedSelection containsObject:bare.lowercaseString])
+                        continue;
+                }
+                [selectedLinkInputs addObject:allInputs[inputIndex]];
+            }
+            for (NSString *name in embedded[@"frameworkNames"] ?: @[])
+                if (!hasEmbeddedSelection ||
+                    [embeddedSelection containsObject:name.lowercaseString])
+                    [selectedFrameworkNames addObject:name];
+        }
+        if (hasEmbeddedSelection || !linkEmbedded)
+            log([NSString stringWithFormat:
+                @"الامتداد %@: مدخلات مضمّنة مختارة %lu من %lu.",
+                extensionName, (unsigned long)selectedLinkInputs.count,
+                (unsigned long)[embedded[@"linkInputs"] count]]);
         for (NSString *framework in extFrameworks) {
             if (!framework.length ||
                 [defaultFrameworks containsObject:framework]) continue;
@@ -3055,7 +3328,7 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
             if (!exists) exists = [fm fileExistsAtPath:
                 [vendorFrameworks stringByAppendingPathComponent:
                     [framework stringByAppendingPathExtension:@"framework"]]];
-            if (!exists) exists = [embedded[@"frameworkNames"]
+            if (!exists) exists = [selectedFrameworkNames
                                    containsObject:framework];
             if (!exists) {
                 log([NSString stringWithFormat:
@@ -3063,9 +3336,14 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
                     framework]);
                 continue;
             }
-            BOOL weak = !isSwiftExt &&
-                        ([weakFrameworks containsObject:framework] ||
-                         [extWeak containsObject:framework]);
+            // otc_link accepts -weak_framework like lld, so an
+            // explicit weakFrameworks entry is honoured for Swift
+            // extensions too; the automatic modern-framework set
+            // stays native-only so WidgetKit/ActivityKit keep
+            // linking strongly into a widget extension by default.
+            BOOL weak = [extWeak containsObject:framework] ||
+                        (!isSwiftExt &&
+                         [weakFrameworks containsObject:framework]);
             [linkArguments addObjectsFromArray:@[
                 weak ? @"-weak_framework" : @"-framework", framework]];
         }
@@ -3073,7 +3351,8 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
                  IPAConfigString(extConfig, @"libraries", @"")))
             [linkArguments addObject:[@"-l" stringByAppendingString:
                 IPANormalizeFrameworkName(entry)]];
-        [linkArguments addObjectsFromArray:embedded[@"linkInputs"] ?: @[]];
+        [linkArguments addObjectsFromArray:selectedLinkInputs];
+        [linkArguments addObjectsFromArray:extLinkArguments];
         [linkArguments addObjectsFromArray:objects];
         [linkArguments addObjectsFromArray:@[@"-o", linkedPath]];
         log([NSString stringWithFormat:@"ربط الامتداد %@ arm64...",
@@ -3258,7 +3537,7 @@ static BOOL IPABuildGenericExtensions(NSString *projectPath, NSString *buildDir,
     return YES;
 }
 
-static NSDictionary<NSString *,NSString *> *IPATemplateFiles(NSString *type, NSString *displayName){NSMutableDictionary *files=[NSMutableDictionary dictionary];files[@"README.md"]=[NSString stringWithFormat:@"# %@\n\nمشروع IPA بلغة %@ منظم مثل مشاريع GitHub.\n\n- `Sources/` شيفرة التطبيق\n- `Sources/Models/` النماذج\n- `Resources/` الموارد\n- `IPAProject.json` إعدادات المشروع\n- `Extensions/<الاسم>/` امتدادات تطبيق (مشاركة وWidgetKit/Live Activity وغيرها) بلغة Swift أو Objective-C أو C أو C++ مع `Extension.json` اختياري، و`Shared/*.swift` مشتركة مع المضيف\n- `Frameworks/` إطارات ومكتبات مضمّنة (.framework و.dylib و.a) و`Libraries/` مكتبات ثابتة للربط، مع `checksums.json` اختياري لتثبيت بصمات SHA-256\n- `entitlements` داخل IPAProject.json أو ملف `entitlements.plist`: استحقاقات التطبيق\n- `BridgingHeader.h`: جسر Swift إلى Objective-C، و`Assets.car` جاهز مع `iconName` في الإعدادات\n- `infoPlist` داخل IPAProject.json (اختياري): مفاتيح Info.plist مخصصة، مثل نص إذن الكاميرا NSCameraUsageDescription. أذونات الكاميرا والمايك والصور والموقع وغيرها تُضاف تلقائياً بنصوص عربية.\n",displayName,type];files[@"Resources/README.txt"]=@"ضع هنا الصور والملفات التي يحتاجها التطبيق.\n";
+static NSDictionary<NSString *,NSString *> *IPATemplateFiles(NSString *type, NSString *displayName){NSMutableDictionary *files=[NSMutableDictionary dictionary];files[@"README.md"]=[NSString stringWithFormat:@"# %@\n\nمشروع IPA بلغة %@ منظم مثل مشاريع GitHub.\n\n- `Sources/` شيفرة التطبيق\n- `Sources/Models/` النماذج\n- `Resources/` الموارد\n- `IPAProject.json` إعدادات المشروع\n- `Extensions/<الاسم>/` امتدادات تطبيق (مشاركة وWidgetKit/Live Activity وغيرها) بلغة Swift أو Objective-C أو C أو C++ مع `Extension.json` اختياري، و`Shared/*.swift` مشتركة مع المضيف\n- `Frameworks/` إطارات ومكتبات مضمّنة (.framework و.dylib و.a) و`Libraries/` مكتبات ثابتة للربط، مع `checksums.json` اختياري لتثبيت بصمات SHA-256\n- `entitlements` داخل IPAProject.json أو ملف `entitlements.plist`: استحقاقات التطبيق\n- `BridgingHeader.h`: جسر Swift إلى Objective-C، و`Assets.car` جاهز مع `iconName` في الإعدادات\n- `infoPlist` داخل IPAProject.json (اختياري): مفاتيح Info.plist مخصصة، مثل نص إذن الكاميرا NSCameraUsageDescription. أذونات الكاميرا والمايك والصور والموقع وغيرها تُضاف تلقائياً بنصوص عربية.\n- إعدادات بناء (نسخة 79): `defines` و`includePaths` (نسبية) و`compilerFlags` و`linkerFlags` قوائم نصية مسموحة محددة، وملفات `.swift` داخل مشروع Objective-C تُجمَّع في المضيف (بلا `@main`، وحدة `swiftModule`)، وامتداد Swift يعمل داخل مضيف Objective-C مع `minimumIOS` و`linkEmbedded`/`embeddedFrameworks` في Extension.json. مجلد `Resources/` للموارد فقط ولا يُجمَّع.\n",displayName,type];files[@"Resources/README.txt"]=@"ضع هنا الصور والملفات التي يحتاجها التطبيق.\n";
 
 if([type isEqualToString:@"objc"]||[type isEqualToString:@"objcxx"]){BOOL xx=[type isEqualToString:@"objcxx"];NSString *ext=xx?@"mm":@"m";files[@"Sources/AppDelegate.h"]=@"#import <UIKit/UIKit.h>\n@interface AppDelegate : UIResponder <UIApplicationDelegate>\n@end\n";files[@"Sources/SceneDelegate.h"]=@"#import <UIKit/UIKit.h>\n@interface SceneDelegate : UIResponder <UIWindowSceneDelegate>\n@property(nonatomic,strong) UIWindow *window;\n@end\n";files[[@"Sources/SceneDelegate." stringByAppendingString:ext]]=@"#import \"SceneDelegate.h\"\n#import \"ViewController.h\"\n@implementation SceneDelegate\n- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions{if(![scene isKindOfClass:UIWindowScene.class])return;self.window=[[UIWindow alloc]initWithWindowScene:(UIWindowScene *)scene];self.window.rootViewController=[ViewController new];[self.window makeKeyAndVisible];}\n@end\n";files[[@"Sources/AppDelegate." stringByAppendingString:ext]]=@"#import \"AppDelegate.h\"\n#import \"SceneDelegate.h\"\n@implementation AppDelegate\n- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options{return YES;}\n- (UISceneConfiguration *)application:(UIApplication *)application configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession options:(UISceneConnectionOptions *)options{UISceneConfiguration *configuration=[[UISceneConfiguration alloc]initWithName:@\"Default Configuration\" sessionRole:connectingSceneSession.role];configuration.delegateClass=SceneDelegate.class;return configuration;}\n@end\n";files[@"Sources/ViewController.h"]=@"#import <UIKit/UIKit.h>\n@interface ViewController : UIViewController\n@end\n";files[@"Sources/Models/Greeting.h"]=@"#import <Foundation/Foundation.h>\n@interface Greeting : NSObject\n+ (NSString *)text;\n@end\n";
 
@@ -3362,7 +3641,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         NSString *hostRel = nil;
         while ((hostRel = [hostEn nextObject])) {
             NSArray<NSString *> *parts = hostRel.pathComponents;
-            if ([parts containsObject:@".ipa-build"] || [parts containsObject:@"Output"] || [parts containsObject:@".git"] || IPAIsKeyboardFolderName(parts.firstObject)) { [hostEn skipDescendants]; continue; }
+            if ([parts containsObject:@".ipa-build"] || [parts containsObject:@"Output"] || [parts containsObject:@".git"] || IPAIsKeyboardFolderName(parts.firstObject) || [@[@"extensions", @"frameworks", @"libraries", @"resources"] containsObject:parts.firstObject.lowercaseString]) { [hostEn skipDescendants]; continue; }
             if (IPAIsNativeSourceExtension(hostRel.pathExtension.lowercaseString)) { hasHostSource = YES; break; }
         }
         if (!hasHostSource) {
@@ -3390,7 +3669,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:projectPath];
     NSString *relative = nil;
     while ((relative = [enumerator nextObject])) {
-        NSArray<NSString *> *relativeParts = relative.pathComponents; if ([relativeParts containsObject:@".ipa-build"] || [relativeParts containsObject:@"Output"] || [relativeParts containsObject:@".git"] || IPAIsKeyboardFolderName(relativeParts.firstObject) || [@[@"extensions", @"frameworks", @"libraries"] containsObject:relativeParts.firstObject.lowercaseString]) { [enumerator skipDescendants]; continue; }
+        NSArray<NSString *> *relativeParts = relative.pathComponents; if ([relativeParts containsObject:@".ipa-build"] || [relativeParts containsObject:@"Output"] || [relativeParts containsObject:@".git"] || IPAIsKeyboardFolderName(relativeParts.firstObject) || [@[@"extensions", @"frameworks", @"libraries", @"resources"] containsObject:relativeParts.firstObject.lowercaseString]) { [enumerator skipDescendants]; continue; }
         NSString *full = [projectPath stringByAppendingPathComponent:relative];
         NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
         if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
@@ -3412,9 +3691,10 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     }
     [sources sortUsingSelector:@selector(compare:)];
     [languageSources sortUsingSelector:@selector(compare:)];
-    if (isSwiftProject) {
+    if (!usesJavaScriptCoreHost) {
         // Extensions/<Name>/Shared/*.swift compiles into BOTH host and
         // extension (e.g. ActivityAttributes defined once, like Xcode).
+        // Build 79: this also applies to a mixed Objective-C host.
         NSString *extensionsRoot = [projectPath
             stringByAppendingPathComponent:@"Extensions"];
         for (NSString *extName in
@@ -3472,9 +3752,109 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     }
     if (!usesJavaScriptCoreHost && !isSwiftProject && !sources.count) { *errorMessage = @"لا توجد ملفات مصدر (.m أو .mm أو .c أو .cpp) في المشروع."; return NO; }
     if (isSwiftProject && !languageSources.count) { *errorMessage = @"لا توجد ملفات .swift في مشروع Swift."; return NO; }
-    for (NSString *source in languageSources) {
-        if (![source.pathExtension isEqual:projectType]) {
-            *errorMessage = [NSString stringWithFormat:@"ملف Swift في مشروع بلغة أخرى: %@.", source.lastPathComponent];
+    // Mixed host Swift (build 79): .swift files inside a native
+    // (Objective-C/C/C++) project compile whole-module with
+    // otc_frontend against the downloaded SDK and link into the host
+    // with the embedded lld, so a Swift extension in the same build
+    // still gets the single otc_link run. No @main in host Swift:
+    // the native main stays the entry point. Config
+    // "hostSwift": "stub" opts out (host Swift files are skipped;
+    // the project must then provide its own native replacements).
+    NSString *hostSwiftMode = IPAConfigString(config, @"hostSwift", @"");
+    BOOL nativeHost = [@[@"objc", @"objcxx", @"c", @"cpp"]
+        containsObject:projectType];
+    BOOL hasHostSwift = nativeHost && languageSources.count &&
+        ![hostSwiftMode isEqualToString:@"stub"];
+    NSString *hostSwiftModule = IPAConfigString(config, @"swiftModule",
+                                                @"ZenithApp");
+    if (languageSources.count && usesJavaScriptCoreHost) {
+        *errorMessage = @"ملفات Swift داخل مشروع JavaScript غير مدعومة؛ انقلها إلى امتداد أو غيّر نوع المشروع.";
+        return NO;
+    }
+    if (languageSources.count && nativeHost &&
+        [hostSwiftMode isEqualToString:@"stub"])
+        log(@"hostSwift=stub: تُخطى ملفات Swift في المضيف؛ يجب أن يوفر المشروع بدائل Objective-C بنفس الرموز.");
+    if (hasHostSwift) {
+        if (!ZSSwiftSDKManager.sharedManager.installedSDKPath) {
+            *errorMessage = @"في المشروع ملفات Swift داخل مضيف Objective-C؛ يلزم تنزيل iOS SDK من الإعدادات ← البناء ← Swift SDK بحساب Apple الخاص بك، ثم البناء من جديد.";
+            return NO;
+        }
+        if (!ZSSwiftResourceDirPath()) {
+            *errorMessage = @"إطار ToolchainKit غير موجود داخل هذه النسخة؛ لا يمكن تجميع Swift في المضيف.";
+            return NO;
+        }
+        BOOL moduleOK = hostSwiftModule.length > 0;
+        for (NSUInteger i = 0; i < hostSwiftModule.length && moduleOK; i++) {
+            unichar c = [hostSwiftModule characterAtIndex:i];
+            moduleOK = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                       c == '_' || (i && c >= '0' && c <= '9');
+        }
+        if (!moduleOK) {
+            *errorMessage = [NSString stringWithFormat:
+                @"swiftModule غير صالح: %@ (حروف وأرقام و_ فقط، ولا يبدأ برقم).",
+                hostSwiftModule];
+            return NO;
+        }
+        NSRegularExpression *hostMainRegex = [NSRegularExpression
+            regularExpressionWithPattern:@"(?m)^\s*@main\b"
+                                 options:0 error:nil];
+        for (NSString *source in languageSources) {
+            NSString *text = [NSString stringWithContentsOfFile:source
+                encoding:NSUTF8StringEncoding error:nil];
+            if (!text) {
+                *errorMessage = [NSString stringWithFormat:
+                    @"تعذر قراءة %@ (الترميز ليس UTF-8).",
+                    source.lastPathComponent];
+                return NO;
+            }
+            if ([hostMainRegex firstMatchInString:text options:0
+                    range:NSMakeRange(0, text.length)]) {
+                *errorMessage = [NSString stringWithFormat:
+                    @"@main في %@ غير مسموح داخل مضيف Objective-C؛ نقطة الدخول هي main الأصلية. احذف @main أو اجعل المشروع Swift كاملاً.",
+                    source.lastPathComponent];
+                return NO;
+            }
+            for (NSString *construct in @[@"@State", @"@Observable",
+                                          @"#Preview", @"@Model"]) {
+                NSString *pattern = [NSString stringWithFormat:
+                    @"%@(?![A-Za-z0-9_])",
+                    [NSRegularExpression
+                        escapedPatternForString:construct]];
+                NSRegularExpression *regex = [NSRegularExpression
+                    regularExpressionWithPattern:pattern
+                                         options:0 error:nil];
+                if ([regex firstMatchInString:text options:0
+                        range:NSMakeRange(0, text.length)]) {
+                    *errorMessage = [NSString stringWithFormat:
+                        @"%@ في %@ غير مدعوم في الوقت الحالي: يحتاج إضافات مترجم (macro plugins) غير مضمّنة.",
+                        construct, source.lastPathComponent];
+                    return NO;
+                }
+            }
+        }
+        log([NSString stringWithFormat:
+            @"Swift داخل مضيف Objective-C: %lu ملف، وحدة %@، أقل iOS %@ (SDK المنزَّل).",
+            (unsigned long)languageSources.count, hostSwiftModule, minimum]);
+    }
+    // A Swift extension links through otc_link, which runs once per
+    // Studio session; fail before compiling anything when it is spent.
+    {
+        NSString *extensionsRoot = [projectPath
+            stringByAppendingPathComponent:@"Extensions"];
+        NSDirectoryEnumerator *extEnum =
+            [fm enumeratorAtPath:extensionsRoot];
+        NSString *extRelative = nil;
+        BOOL hasSwiftExtension = NO;
+        while ((extRelative = [extEnum nextObject])) {
+            if ([extRelative.pathExtension.lowercaseString
+                    isEqualToString:@"swift"] &&
+                ![extRelative.pathComponents containsObject:@"Shared"]) {
+                hasSwiftExtension = YES;
+                break;
+            }
+        }
+        if (hasSwiftExtension && !ZSSwiftLinkerCanRunAgain()) {
+            *errorMessage = @"أعد تشغيل Zenith Studio ثم ابنِ من جديد (رابط Swift الداخلي لا يعمل مرة ثانية في نفس الجلسة، والامتداد يحتاجه).";
             return NO;
         }
     }
@@ -3549,9 +3929,6 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         NSString *generatedEntry = [buildDir stringByAppendingPathComponent:@"main.js"];
         if (![javascript writeToFile:generatedEntry atomically:YES encoding:NSUTF8StringEncoding error:&hostError]) { *errorMessage = [NSString stringWithFormat:@"تعذر كتابة JavaScript الناتج: %@", hostError.localizedDescription ?: @"خطأ غير معروف"]; return NO; }
     }
-    else if ([projectType isEqual:@"objc"] && languageSources.count) {
-        log(@"تم العثور على ملفات Swift لكن مشروع Objective-C لا يشغّلها؛ اختر قالب اللغة المناسب.");
-    }
     BOOL sceneAware = NO;
     NSString *sceneDelegateClass = swiftUIApp ? nil
         : IPADetectSceneDelegateClass(projectPath, sources, &sceneAware);
@@ -3571,7 +3948,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     if (keyboardEnabled) log([NSString stringWithFormat:@"وُجدت شيفرة لوحة مفاتيح في مجلد Keyboard: %@.keyboard — تنبيه: يستهلك معرّف تطبيق إضافياً (App ID) عند التوقيع.", bundleID]);
     if (swiftUIApp) log(@"دورة حياة المشهد يديرها SwiftUI @main؛ لا SceneDelegate احتياطي ولا UIApplicationSceneManifest مفروض.");
     else log([NSString stringWithFormat:@"SceneDelegate داخل التطبيق: %@", sceneDelegateClass]);
-    log([NSString stringWithFormat:@"عدد ملفات المصدر: %lu", (unsigned long)(sources.count + (isSwiftProject ? languageSources.count : 0))]); if (progress) progress(@"تجهيز SDK", 0.08);
+    log([NSString stringWithFormat:@"عدد ملفات المصدر: %lu", (unsigned long)(sources.count + ((isSwiftProject || hasHostSwift) ? languageSources.count : 0))]); if (progress) progress(@"تجهيز SDK", 0.08);
     NSString *embeddedError = nil;
     NSDictionary *embedded = IPAEmbeddedLibraries(projectPath,
         [buildDir stringByAppendingPathComponent:@"ZenithStubs"],
@@ -3581,6 +3958,20 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         log([NSString stringWithFormat:@"مكتبات مضمّنة: إطارات %@، مدخلات ربط %lu.",
              [embedded[@"frameworkNames"] componentsJoinedByString:@", "],
              (unsigned long)[embedded[@"linkInputs"] count]]);
+    NSString *settingsError = nil;
+    NSArray<NSString *> *hostCompileArguments =
+        IPAProjectCompileArguments(config, projectPath, &settingsError);
+    NSArray<NSString *> *hostLinkArguments =
+        IPAProjectLinkArguments(config, &settingsError);
+    if (!hostCompileArguments || !hostLinkArguments) {
+        *errorMessage = settingsError ?: @"إعدادات تجميع المشروع غير صالحة.";
+        return NO;
+    }
+    if (hostCompileArguments.count || hostLinkArguments.count)
+        log([NSString stringWithFormat:
+            @"إعدادات مشروع: %lu علم تجميع، %lu علم ربط.",
+            (unsigned long)hostCompileArguments.count,
+            (unsigned long)hostLinkArguments.count]);
     NSMutableSet<NSString *> *configWeakFrameworks = [NSMutableSet set];
     for (NSString *entry in IPAListValue(IPAConfigString(config, @"weakFrameworks", @"")))
         [configWeakFrameworks addObject:IPANormalizeFrameworkName(entry)];
@@ -3619,7 +4010,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
             [manualFrameworks addObject:framework];
     for (NSString *library in remoteBuild[@"libraries"] ?: @[])
         if (![manualLibraries containsObject:library]) [manualLibraries addObject:library];
-    NSMutableArray *detectedFrameworks = [IPAAutoDetectFrameworks(isSwiftProject ? [sources arrayByAddingObjectsFromArray:languageSources] : sources) mutableCopy];
+    NSMutableArray *detectedFrameworks = [IPAAutoDetectFrameworks((isSwiftProject || hasHostSwift) ? [sources arrayByAddingObjectsFromArray:languageSources] : sources) mutableCopy];
     if (detectedFrameworks.count) {
         log([NSString stringWithFormat:@"الإطارات المكتشفة تلقائياً من المصدر: %@.", [detectedFrameworks componentsJoinedByString:@", "]]);
     }
@@ -3656,6 +4047,14 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         BOOL exists = [sdkFileManager fileExistsAtPath:[[sdk stringByAppendingPathComponent:@"System/Library/Frameworks"] stringByAppendingPathComponent:[framework stringByAppendingPathExtension:@"framework"]]];
         if (!exists) exists = [sdkFileManager fileExistsAtPath:[[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"VendorFrameworks"] stringByAppendingPathComponent:[framework stringByAppendingPathExtension:@"framework"]]];
         if (!exists) exists = [embedded[@"frameworkNames"] containsObject:framework];
+        if (!exists && hasHostSwift &&
+            ZSSwiftSDKManager.sharedManager.installedSDKPath)
+            exists = [sdkFileManager fileExistsAtPath:
+                [[ZSSwiftSDKManager.sharedManager.installedSDKPath
+                    stringByAppendingPathComponent:
+                        @"System/Library/Frameworks"]
+                    stringByAppendingPathComponent:
+                        [framework stringByAppendingPathExtension:@"framework"]]];
         if (!exists) {
             if (isSwiftProject) {
                 log([NSString stringWithFormat:@"الإطار %@ غير موجود في SDK المنزَّل؛ لن يُربط.", framework]);
@@ -3695,7 +4094,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         NSString *object = [buildDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%lu.o", (unsigned long)index]];
         NSMutableArray *arguments = [@[@"clang", @"-cc1", @"-ferror-limit", @"20", @"-fdiagnostics-parseable-fixits", @"-triple", [NSString stringWithFormat:@"arm64-apple-ios%@", minimum], @"-emit-obj", @"-target-cpu", @"apple-a7", @"-target-feature", @"+neon", @"-target-feature", @"+fp-armv8", @"-target-abi", @"darwinpcs", @"-fgnuc-version=4.2.1", @"-mrelocation-model", @"pic", @"-pic-level", @"2", @"-fblocks", @"-isysroot", sdk, @"-internal-isystem", headers] mutableCopy];
         if (cpp) [arguments addObjectsFromArray:@[@"-stdlib=libc++", @"-std=gnu++17", @"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include/c++/v1"]]];
-        [arguments addObjectsFromArray:@[@"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"], @"-I", include, @"-I", projectPath, @"-I", source.stringByDeletingLastPathComponent, @"-I", [projectPath stringByAppendingPathComponent:@"Sources"], @"-I", [projectPath stringByAppendingPathComponent:@"App"], @"-I", [projectPath stringByAppendingPathComponent:@"include"], @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-mframe-pointer=non-leaf", @"-funwind-tables=1"]];
+        [arguments addObjectsFromArray:@[@"-internal-isystem", [sdk stringByAppendingPathComponent:@"usr/include"], @"-I", include, @"-I", projectPath, @"-I", source.stringByDeletingLastPathComponent, @"-I", [projectPath stringByAppendingPathComponent:@"Sources"], @"-I", [projectPath stringByAppendingPathComponent:@"App"], @"-I", [projectPath stringByAppendingPathComponent:@"include"], @"-F", [sdk stringByAppendingPathComponent:@"System/Library/Frameworks"], @"-F", [projectPath stringByAppendingPathComponent:@"Frameworks"], @"-mframe-pointer=non-leaf", @"-funwind-tables=1"]];
         if (!isSwiftProject) [arguments addObjectsFromArray:@[@"-include", glassHeader]]; if (!cpp) [arguments addObject:@"-std=gnu17"];
         [arguments addObject:[ZSRemotePatch buildSettings][@"optimization"] ?: @"-O2"];
         [arguments addObjectsFromArray:[ZSRemotePatch buildSettings][@"compilerFlags"] ?: @[]];
@@ -3704,6 +4103,9 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         else [arguments addObjectsFromArray:@[@"-x", @"c"]];
         if (objc) [arguments addObjectsFromArray:@[@"-fobjc-arc", [NSString stringWithFormat:@"-fobjc-runtime=ios-%@", minimum], @"-fobjc-exceptions", @"-fexceptions"]];
         if (cpp) [arguments addObject:@"-fexceptions"];
+        // IPAProject.json defines/includePaths/compilerFlags last, so
+        // e.g. -fno-objc-arc wins over the default above.
+        [arguments addObjectsFromArray:hostCompileArguments];
         [arguments addObjectsFromArray:@[@"-o", object, source]];
         log([NSString stringWithFormat:@"تجميع %lu/%lu: %@", (unsigned long)(index + 1), (unsigned long)sources.count, source.lastPathComponent]); if (progress) progress([NSString stringWithFormat:@"تجميع %lu/%lu: %@", (unsigned long)(index + 1), (unsigned long)sources.count, source.lastPathComponent], 0.15 + 0.65 * (totalSourceWeight > 0 ? completedSourceWeight / totalSourceWeight : 0));
         NSString *toolOutput = nil;
@@ -3712,7 +4114,7 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         if (status != 0 || ![fm fileExistsAtPath:object]) { *errorMessage = [NSString stringWithFormat:@"فشل تجميع %@. راجع سجل البناء.", source.lastPathComponent]; [fm removeItemAtPath:finalIPA error:nil]; return NO; } completedSourceWeight += sourceWeights[index].doubleValue; if (progress) progress([NSString stringWithFormat:@"تجميع %lu/%lu: %@", (unsigned long)(index + 1), (unsigned long)sources.count, source.lastPathComponent], 0.15 + 0.65 * (totalSourceWeight > 0 ? completedSourceWeight / totalSourceWeight : 1));
         [objects addObject:object];
     }
-    if (isSwiftProject) {
+    if (isSwiftProject || hasHostSwift) {
         // Whole-module in-process frontend (otc_frontend). The stage is
         // opaque: report the stage-start fraction, then the completion
         // fraction only after success; elapsed time is shown by the bar.
@@ -3726,13 +4128,19 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
             NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
         NSString *swiftModuleCache = [[appSupport stringByAppendingPathComponent:@"ZenithStudio"]
             stringByAppendingPathComponent:@"SwiftModuleCache-27.3"];
+        // A mixed host compiles its Swift against the downloaded SDK
+        // while its Objective-C compiles against enhanced 16.4; a
+        // pure Swift host uses the downloaded SDK for both.
+        NSString *swiftSDKPath = isSwiftProject ? sdk
+            : ZSSwiftSDKManager.sharedManager.installedSDKPath;
         NSMutableArray<NSString *> *swiftArguments = [NSMutableArray arrayWithObject:@"-c"];
         [swiftArguments addObjectsFromArray:languageSources];
         [swiftArguments addObjectsFromArray:@[
             @"-target", [NSString stringWithFormat:@"arm64-apple-ios%@", minimum],
-            @"-sdk", sdk,
+            @"-sdk", swiftSDKPath,
             @"-resource-dir", ZSSwiftResourceDirPath(),
-            @"-module-name", @"ZenithApp",
+            @"-module-name", isSwiftProject ? @"ZenithApp" : hostSwiftModule,
+            @"-F", [projectPath stringByAppendingPathComponent:@"Frameworks"],
             @"-Onone", @"-swift-version", @"5",
             @"-module-cache-path", swiftModuleCache,
             @"-diagnostic-style", @"llvm", @"-no-color-diagnostics",
@@ -3769,6 +4177,19 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
                     [projectPath stringByAppendingPathComponent:@"App"]],
                 @"-Xcc", [@"-I" stringByAppendingString:
                     [projectPath stringByAppendingPathComponent:@"include"]]]];
+            // Project defines/include paths reach the bridging
+            // header's clang importer as -Xcc arguments.
+            for (NSUInteger flagIndex = 0;
+                 flagIndex < hostCompileArguments.count; flagIndex++) {
+                NSString *flag = hostCompileArguments[flagIndex];
+                if ([flag hasPrefix:@"-D"])
+                    [swiftArguments addObjectsFromArray:@[@"-Xcc", flag]];
+                else if ([flag isEqualToString:@"-I"] &&
+                         flagIndex + 1 < hostCompileArguments.count)
+                    [swiftArguments addObjectsFromArray:@[@"-Xcc",
+                        [@"-I" stringByAppendingString:
+                            hostCompileArguments[++flagIndex]]]];
+            }
             log([NSString stringWithFormat:@"جسر Swift إلى Objective-C: %@",
                  bridgingHeader.lastPathComponent]);
         }
@@ -3783,7 +4204,9 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         // rejected above instead of failing obscurely in the frontend.
         [fm createDirectoryAtPath:swiftModuleCache
             withIntermediateDirectories:YES attributes:nil error:nil];
-        log(@"تجميع Swift (وحدة كاملة) داخل العملية...");
+        log(hasHostSwift
+            ? @"تجميع Swift المضيف (وحدة كاملة) داخل العملية..."
+            : @"تجميع Swift (وحدة كاملة) داخل العملية...");
         if (progress) progress(@"تجميع Swift", 0.55);
         NSDate *swiftStart = NSDate.date;
         NSString *swiftOutput = nil;
@@ -3870,30 +4293,42 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
     // "library not found for -lc++").
     if (!isSwiftProject) [linkArguments addObject:@"-lc++"];
     if (usesJavaScriptCoreHost) [linkArguments addObjectsFromArray:@[@"-framework", @"JavaScriptCore"]];
-    if (isSwiftProject) {
+    if (isSwiftProject || hasHostSwift) {
         // Selected Swift runtime libraries from the downloaded SDK;
         // at run time they resolve from /usr/lib/swift on the device.
-        // No libswift dylibs are embedded in the IPA.
+        // No libswift dylibs are embedded in the IPA. A mixed host
+        // still links with the embedded lld against enhanced 16.4;
+        // the downloaded SDK is only a fallback framework/library
+        // search path (appended after the 16.4 -F above), which is
+        // what keeps otc_link free for a Swift extension.
+        NSString *swiftLinkSDK = isSwiftProject ? linkSDK
+            : ZSSwiftSDKManager.sharedManager.installedSDKPath;
         [linkArguments addObjectsFromArray:@[
-            @"-L", [linkSDK stringByAppendingPathComponent:@"usr/lib/swift"],
+            @"-L", [swiftLinkSDK stringByAppendingPathComponent:@"usr/lib/swift"],
             @"-rpath", @"/usr/lib/swift"]];
+        if (hasHostSwift)
+            [linkArguments addObjectsFromArray:@[@"-F",
+                [swiftLinkSDK stringByAppendingPathComponent:
+                    @"System/Library/Frameworks"]]];
         for (NSString *library in @[@"swiftCore", @"swiftFoundation", @"swiftDispatch",
                                     @"swiftObjectiveC", @"swiftUIKit", @"swiftSwiftUI",
                                     @"swift_Concurrency", @"swiftXPC", @"swiftos",
                                     @"swiftDarwin", @"swift_errno", @"swift_math",
                                     @"swift_StringProcessing", @"swiftRegexBuilder",
                                     @"swiftObservation", @"swiftSynchronization"]) {
-            NSString *path = [[linkSDK stringByAppendingPathComponent:@"usr/lib/swift"]
+            NSString *path = [[swiftLinkSDK stringByAppendingPathComponent:@"usr/lib/swift"]
                 stringByAppendingPathComponent:[NSString stringWithFormat:@"lib%@.tbd", library]];
-            NSString *dylibPath = [[linkSDK stringByAppendingPathComponent:@"usr/lib/swift"]
+            NSString *dylibPath = [[swiftLinkSDK stringByAppendingPathComponent:@"usr/lib/swift"]
                 stringByAppendingPathComponent:[NSString stringWithFormat:@"lib%@.dylib", library]];
             if ([fm fileExistsAtPath:path] || [fm fileExistsAtPath:dylibPath])
                 [linkArguments addObject:[@"-l" stringByAppendingString:library]];
         }
         // SwiftUI/Combine are not in the default set; link what the
         // sources import (auto-detected above) plus SwiftUI for @main apps.
-        if (![allFrameworks containsObject:@"SwiftUI"]) [allFrameworks addObject:@"SwiftUI"];
-        if (![allFrameworks containsObject:@"Combine"]) [allFrameworks addObject:@"Combine"];
+        if (isSwiftProject) {
+            if (![allFrameworks containsObject:@"SwiftUI"]) [allFrameworks addObject:@"SwiftUI"];
+            if (![allFrameworks containsObject:@"Combine"]) [allFrameworks addObject:@"Combine"];
+        }
     }
     NSSet *defaultFrameworks=[NSSet setWithArray:@[@"Foundation",@"UIKit",@"CoreGraphics",@"QuartzCore",@"CoreFoundation"]];
     NSSet *weakFrameworks=[NSSet setWithArray:@[@"ActivityKit",@"WidgetKit",@"Translation",@"AppIntents",@"TipKit",@"Charts",@"VisionKit",@"MusicKit",@"ShazamKit",@"WeatherKit",@"FoundationModels",@"AlarmKit",@"AccessorySetupKit",@"FinanceKit"]];
@@ -3911,6 +4346,10 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         if (![allFrameworks containsObject:framework])
             [linkArguments addObjectsFromArray:@[@"-framework", framework]];
     [linkArguments addObjectsFromArray:embedded[@"linkInputs"]];
+    // IPAProject.json linkerFlags (allowlisted), e.g.
+    // -Wl,-needed_framework,libLLVM for a framework that must load
+    // even when no host symbol references it directly.
+    [linkArguments addObjectsFromArray:hostLinkArguments];
     [linkArguments addObjectsFromArray:objects];
     [linkArguments addObjectsFromArray:@[@"-o", linkedExecutablePath]];
     log(@"ربط الملف التنفيذي arm64..."); if (progress) progress(@"ربط الملف التنفيذي", 0.80);
