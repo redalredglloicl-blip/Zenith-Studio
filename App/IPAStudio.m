@@ -453,15 +453,35 @@ static BOOL IPAWriteCodeResources(NSString *appDir, NSString *executableName, NS
         NSString *full = [appDir stringByAppendingPathComponent:relative];
         NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
         if (![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
-        NSData *data = [NSData dataWithContentsOfFile:full];
-        if (!data) {
-            if (errorMessage) *errorMessage = [NSString stringWithFormat:@"تعذر قراءة الملف أثناء إنشاء CodeResources: %@", relative];
-            return NO;
-        }
+        // Streamed hashing (build 75 payload): never load a whole
+        // 187 MB framework just to hash it.
         unsigned char sha1[CC_SHA1_DIGEST_LENGTH];
         unsigned char sha256[CC_SHA256_DIGEST_LENGTH];
-        CC_SHA1(data.bytes, (CC_LONG)data.length, sha1);
-        CC_SHA256(data.bytes, (CC_LONG)data.length, sha256);
+        {
+            NSInputStream *input =
+                [NSInputStream inputStreamWithFileAtPath:full];
+            if (!input) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:@"تعذر قراءة الملف أثناء إنشاء CodeResources: %@", relative];
+                return NO;
+            }
+            [input open];
+            CC_SHA1_CTX sha1Context; CC_SHA1_Init(&sha1Context);
+            CC_SHA256_CTX sha256Context; CC_SHA256_Init(&sha256Context);
+            uint8_t buffer[1024 * 1024];
+            NSInteger read = 0;
+            while ((read = [input read:buffer
+                             maxLength:sizeof(buffer)]) > 0) {
+                CC_SHA1_Update(&sha1Context, buffer, (CC_LONG)read);
+                CC_SHA256_Update(&sha256Context, buffer, (CC_LONG)read);
+            }
+            [input close];
+            if (read < 0) {
+                if (errorMessage) *errorMessage = [NSString stringWithFormat:@"تعذر قراءة الملف أثناء إنشاء CodeResources: %@", relative];
+                return NO;
+            }
+            CC_SHA1_Final(sha1, &sha1Context);
+            CC_SHA256_Final(sha256, &sha256Context);
+        }
         BOOL optional = [relative.pathExtension.lowercaseString isEqualToString:@"lproj"] ||
                         [relative rangeOfString:@".lproj/"].location != NSNotFound;
         if (optional) {
@@ -1903,18 +1923,6 @@ static BOOL IPAMachOFacts(NSString *path, uint32_t *fileType,
 // -fixup_chains. For such binaries, synthesize a .tbd stub from the
 // export trie and link against the stub; the binary itself is still
 // embedded verbatim.
-static BOOL IPAReadULEB(const uint8_t *bytes, NSUInteger length,
-                        NSUInteger *position, uint64_t *value) {
-    uint64_t result = 0;
-    unsigned shift = 0;
-    while (*position < length && shift < 64) {
-        uint8_t byte = bytes[(*position)++];
-        result |= (uint64_t)(byte & 0x7f) << shift;
-        if (!(byte & 0x80)) { *value = result; return YES; }
-        shift += 7;
-    }
-    return NO;
-}
 static BOOL IPAWalkExportTrie(const uint8_t *trie, NSUInteger length,
                               NSUInteger position, NSMutableString *prefix,
                               NSMutableArray *symbols,
