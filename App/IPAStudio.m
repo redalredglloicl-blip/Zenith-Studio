@@ -1371,7 +1371,60 @@ static BOOL IPAValidateGeneratedExecutable(NSString *path, NSString *expectedSDK
     return YES;
 }
 static NSString *IPAFallbackSceneDelegateSource(NSString *className) {
-    return [NSString stringWithFormat:@"#import <UIKit/UIKit.h>\n@interface %@ : UIResponder <UIWindowSceneDelegate>\n@property(nonatomic,strong) UIWindow *window;\n@end\n@implementation %@\n- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {\n    if (![scene isKindOfClass:UIWindowScene.class]) return;\n    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];\n    id appDelegate = UIApplication.sharedApplication.delegate;\n    UIWindow *legacyWindow = [appDelegate respondsToSelector:@selector(window)] ? [appDelegate window] : nil;\n    UIViewController *root = legacyWindow.rootViewController;\n    if (!root) { root = [UIViewController new]; root.view.backgroundColor = UIColor.systemBackgroundColor; }\n    self.window.rootViewController = root;\n    if ([appDelegate respondsToSelector:@selector(setWindow:)]) [appDelegate setWindow:self.window];\n    [self.window makeKeyAndVisible];\n}\n- (void)sceneDidBecomeActive:(UIScene *)scene { [self.window makeKeyAndVisible]; }\n@end\n", className, className];
+    // Legacy AppDelegate-window apps: the injected scene manifest makes
+    // UIKit connect a scene, so the app delegate's own window (created in
+    // didFinishLaunching, not attached to any scene) never displays and
+    // the user sees a black screen. Attach that very window to the
+    // connecting scene instead of moving its root view controller into a
+    // new window; retry on activation in case the legacy window appears
+    // after connection.
+    NSString *body =
+        @"#import <UIKit/UIKit.h>\n"
+        @"@interface %1$@ : UIResponder <UIWindowSceneDelegate>\n"
+        @"@property(nonatomic,strong) UIWindow *window;\n"
+        @"@end\n"
+        @"@implementation %1$@\n"
+        @"- (UIWindow *)zenithLegacyWindow {\n"
+        @"    id appDelegate = UIApplication.sharedApplication.delegate;\n"
+        @"    if ([appDelegate respondsToSelector:@selector(window)]) {\n"
+        @"        UIWindow *window = [appDelegate window];\n"
+        @"        if (window.rootViewController) return window;\n"
+        @"    }\n"
+        @"    for (UIWindow *window in UIApplication.sharedApplication.windows) {\n"
+        @"        if (window.rootViewController && window != self.window) return window;\n"
+        @"    }\n"
+        @"    return nil;\n"
+        @"}\n"
+        @"- (void)zenithAttachToScene:(UIWindowScene *)scene {\n"
+        @"    UIWindow *legacyWindow = [self zenithLegacyWindow];\n"
+        @"    if (legacyWindow) {\n"
+        @"        legacyWindow.windowScene = scene;\n"
+        @"        legacyWindow.frame = scene.coordinateSpace.bounds;\n"
+        @"        self.window = legacyWindow;\n"
+        @"    } else if (!self.window) {\n"
+        @"        self.window = [[UIWindow alloc] initWithWindowScene:scene];\n"
+        @"        UIViewController *root = [UIViewController new];\n"
+        @"        root.view.backgroundColor = UIColor.systemBackgroundColor;\n"
+        @"        self.window.rootViewController = root;\n"
+        @"    } else {\n"
+        @"        self.window.windowScene = scene;\n"
+        @"    }\n"
+        @"    id appDelegate = UIApplication.sharedApplication.delegate;\n"
+        @"    if ([appDelegate respondsToSelector:@selector(setWindow:)]) [appDelegate setWindow:self.window];\n"
+        @"    [self.window makeKeyAndVisible];\n"
+        @"}\n"
+        @"- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {\n"
+        @"    if (![scene isKindOfClass:UIWindowScene.class]) return;\n"
+        @"    [self zenithAttachToScene:(UIWindowScene *)scene];\n"
+        @"}\n"
+        @"- (void)sceneDidBecomeActive:(UIScene *)scene {\n"
+        @"    if (![scene isKindOfClass:UIWindowScene.class]) return;\n"
+        @"    if (!self.window.rootViewController || [self zenithLegacyWindow])\n"
+        @"        [self zenithAttachToScene:(UIWindowScene *)scene];\n"
+        @"    else [self.window makeKeyAndVisible];\n"
+        @"}\n"
+        @"@end\n";
+    return [NSString stringWithFormat:body, className];
 }
 // MARK: - Keyboard app extension (PlugIns/<Name>.appex)
 //
