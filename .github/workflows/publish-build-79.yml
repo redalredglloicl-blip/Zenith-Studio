@@ -1,0 +1,86 @@
+name: Publish verified Zenith Studio Build 79 IPA
+on:
+  push:
+    branches:
+      - "publish/build-79-493bfec"
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download and verify Build 79 IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh run download 51521884901 --repo "$GITHUB_REPOSITORY" --name "Zenith-Studio-ipa" --dir dist
+          test -f dist/Zenith-Studio.ipa
+          test "$(find dist -type f | wc -l | tr -d ' ')" = "1"
+          SIZE="$(stat -c %s dist/Zenith-Studio.ipa)"
+          SHA="$(sha256sum dist/Zenith-Studio.ipa | awk '{print $1}')"
+          echo "SIZE=$SIZE" >> "$GITHUB_ENV"
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
+          echo "IPA size: $SIZE bytes"
+          echo "IPA sha256: $SHA"
+          python3 - <<'PY'
+          import plistlib, zipfile
+          path = "dist/Zenith-Studio.ipa"
+          with zipfile.ZipFile(path) as z:
+              names = z.namelist()
+              assert not any((i.external_attr >> 16) & 0o170000 == 0o120000 for i in z.infolist()), "symlink found"
+              apps = sorted({n.split("/")[1] for n in names if n.startswith("Payload/") and len(n.split("/")) > 2 and n.split("/")[1].endswith(".app")})
+              assert apps == ["ZenithStudio.app"], apps
+              def bid(p):
+                  return plistlib.loads(z.read(p))["CFBundleIdentifier"]
+              assert bid("Payload/ZenithStudio.app/Info.plist") == "com.zenith.studio"
+              exts = {
+                  "Payload/ZenithStudio.app/PlugIns/ZenithStudioLiveActivity.appex/Info.plist": "com.zenith.studio.activity",
+                  "Payload/ZenithStudio.app/PlugIns/ZenithStudioShare.appex/Info.plist": "com.zenith.studio.share",
+              }
+              for p, expected in exts.items():
+                  assert bid(p) == expected, (p, bid(p))
+              low = [n.lower() for n in names]
+              assert any("toolchainkit" in n for n in low), "ToolchainKit missing"
+              assert not any("/macro/" in n or n.endswith("swiftuimacros") or "macroplugin" in n for n in low), "Apple macro plugin found"
+              assert not any("libclang_rt" in n for n in low), "libclang_rt found"
+              assert not any(n.endswith(".sdk") or "/plugins/" in n and n.endswith(".dylib") and "toolchain" not in n for n in low), "sdk/plugin found"
+              assert not any("dart" in n for n in low), "Dart remnant found"
+              # Build 79 isolation: old LLVM frameworks must export the
+              # renamed llvn namespace, never llvm (weak-def coalescing).
+              for fw in ("libLLVM", "clang", "lld"):
+                  blob = z.read(f"Payload/ZenithStudio.app/Frameworks/{fw}.framework/{fw}")
+                  assert b"_ZN4llvn" in blob, fw + " not isolated"
+                  assert b"_ZN4llvm" not in blob, fw + " still exports llvm symbols"
+          print("Verified IPA structure, bundle identifiers, ToolchainKit present, no Macro/libclang_rt/plugins/.sdk/Dart")
+          PY
+      - name: Create verified GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "build-79-493bfec" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release build-79-493bfec already exists"
+            exit 1
+          fi
+          cat > release-notes.md <<EOF
+          Zenith Studio Build 79
+
+          - Source commit: 493bfeca0acde2f91cadef3cf129100c524d0b74
+          - Build run: https://github.com/redalredglloicl-blip/Zenith-Studio/actions/runs/51521884901
+          - Asset: Zenith-Studio.ipa (direct IPA, unsigned)
+          - Size: $SIZE bytes
+          - SHA-256: $SHA
+          - App bundle ID: com.zenith.studio
+          - LiveActivity bundle ID: com.zenith.studio.activity
+          - ShareExtension bundle ID: com.zenith.studio.share
+          - Build 79 (v1.2.5 (295)): self-build enablers - Swift extensions under an Objective-C host, per-extension minimumIOS, per-target embedded linking (linkEmbedded/embeddedFrameworks), mixed host Swift (whole-module, no @main, swiftModule), project defines/includePaths/compilerFlags/linkerFlags allowlists, -F project Frameworks in host compile, Resources/ excluded from host source scan
+          - scripts/make_selfbuild_project.py assembles ZenithStudio-SelfBuild.zip in CI (sources, extensions, isolated frameworks, pinned static libraries, payload resources); package published separately as selfbuild-<shortsha>
+          - Studio-in-Studio is NOT device-proven yet (docs/SELF_BUILD.md); restart Studio before a build with a Swift extension (otc_link runs once per session)
+          - Rollback deletions stand: no in-Studio sign/install, certificate section, preview, or Dart
+          - Unsigned IPA out; signing/installing stays outside Studio as usual
+          EOF
+          gh release create "build-79-493bfec" "dist/Zenith-Studio.ipa" --repo "$GITHUB_REPOSITORY" --target "493bfeca0acde2f91cadef3cf129100c524d0b74" --title "Zenith Studio Build 79 (493bfec)" --notes-file release-notes.md --latest
+          gh release view "build-79-493bfec" --repo "$GITHUB_REPOSITORY" --json tagName,name,isDraft,isPrerelease,url,assets
