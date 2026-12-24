@@ -2085,22 +2085,22 @@ static BOOL IPABuildProject(NSString *projectPath, IPALogBlock log, IPAProgressB
         NSString *shimSource = [buildDir stringByAppendingPathComponent:@"ZenithAvailability.c"];
         NSString *shimObject = [buildDir stringByAppendingPathComponent:@"zenith-availability.o"];
         NSString *shimCode =
-            "typedef unsigned int uint32_t;\n"
-            "typedef long NSInteger;\n"
-            "struct ZenithOSVersion { NSInteger major; NSInteger minor; NSInteger patch; };\n"
-            "extern void *objc_getClass(const char *name);\n"
-            "extern void *sel_registerName(const char *name);\n"
-            "extern void *objc_msgSend(void *self, void *op, ...);\n"
-            "int __isPlatformVersionAtLeast(uint32_t platform, uint32_t major, uint32_t minor, uint32_t subminor) {\n"
-            "    (void)platform;\n"
-            "    void *cls = objc_getClass(\"NSProcessInfo\");\n"
-            "    void *info = objc_msgSend(cls, sel_registerName(\"processInfo\"));\n"
-            "    struct ZenithOSVersion v = ((struct ZenithOSVersion (*)(void *, void *))objc_msgSend)"
-            "(info, sel_registerName(\"operatingSystemVersion\"));\n"
-            "    if (v.major != (NSInteger)major) return v.major > (NSInteger)major;\n"
-            "    if (v.minor != (NSInteger)minor) return v.minor > (NSInteger)minor;\n"
-            "    return v.patch >= (NSInteger)subminor;\n"
-            "}\n";
+            @"typedef unsigned int uint32_t;\n"
+            @"typedef long NSInteger;\n"
+            @"struct ZenithOSVersion { NSInteger major; NSInteger minor; NSInteger patch; };\n"
+            @"extern void *objc_getClass(const char *name);\n"
+            @"extern void *sel_registerName(const char *name);\n"
+            @"extern void *objc_msgSend(void *self, void *op, ...);\n"
+            @"int __isPlatformVersionAtLeast(uint32_t platform, uint32_t major, uint32_t minor, uint32_t subminor) {\n"
+            @"    (void)platform;\n"
+            @"    void *cls = objc_getClass(\"NSProcessInfo\");\n"
+            @"    void *info = objc_msgSend(cls, sel_registerName(\"processInfo\"));\n"
+            @"    struct ZenithOSVersion v = ((struct ZenithOSVersion (*)(void *, void *))objc_msgSend)"
+            @"(info, sel_registerName(\"operatingSystemVersion\"));\n"
+            @"    if (v.major != (NSInteger)major) return v.major > (NSInteger)major;\n"
+            @"    if (v.minor != (NSInteger)minor) return v.minor > (NSInteger)minor;\n"
+            @"    return v.patch >= (NSInteger)subminor;\n"
+            @"}\n";
         if ([shimCode writeToFile:shimSource atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
             NSArray *shimArguments = @[@"clang", @"-cc1", @"-triple",
                 [NSString stringWithFormat:@"arm64-apple-ios%@", minimum],
